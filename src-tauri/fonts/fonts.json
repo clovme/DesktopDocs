@@ -1,0 +1,39 @@
+[
+  {
+    "id": "noto-sans-sc",
+    "name": "思源黑体",
+    "kind": "sans",
+    "desc": "Noto Sans SC · 界面与正文通用黑体",
+    "files": [
+      { "file": "notosanssc-400.woff2", "weight": 400 },
+      { "file": "notosanssc-700.woff2", "weight": 700 }
+    ]
+  },
+  {
+    "id": "noto-serif-sc",
+    "name": "思源宋体",
+    "kind": "serif",
+    "desc": "Noto Serif SC · 长篇阅读的宋体",
+    "files": [
+      { "file": "notoserifsc-400.woff2", "weight": 400 },
+      { "file": "notoserifsc-700.woff2", "weight": 700 }
+    ]
+  },
+  {
+    "id": "lxgw-wenkai",
+    "name": "霞鹜文楷",
+    "kind": "kai",
+    "desc": "LXGW WenKai · 楷体，写作手感更轻",
+    "files": [{ "file": "lxgwwenkai-regular.woff2", "weight": 400 }]
+  },
+  {
+    "id": "jetbrains-mono",
+    "name": "JetBrains Mono",
+    "kind": "mono",
+    "desc": "等宽字体 · 代码块与行内代码",
+    "files": [
+      { "file": "jetbrainsmono-400.woff2", "weight": 400 },
+      { "file": "jetbrainsmono-700.woff2", "weight": 700 }
+    ]
+  }
+]

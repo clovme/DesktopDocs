@@ -1,0 +1,265 @@
+// ==========================================================================
+// DesktopDocs · 正文排版（Milkdown / ProseMirror）
+// ==========================================================================
+@use "tokens" as t;
+
+.paper {
+  .milkdown {
+    outline: none;
+  }
+
+  .ProseMirror {
+    font-family: var(--editor-font);
+    font-size: var(--editor-size);
+    line-height: var(--editor-line);
+    color: var(--text);
+    outline: none;
+    caret-color: var(--brand);
+    word-break: break-word;
+
+    h1 {
+      font-size: 1.8em;
+      line-height: 1.3;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      margin: 0 0 0.55em;
+    }
+
+    h2 {
+      font-size: 1.22em;
+      line-height: 1.4;
+      font-weight: 600;
+      margin: 2.1em 0 0.5em;
+      letter-spacing: -0.01em;
+    }
+
+    h3 {
+      font-size: 0.97em;
+      font-weight: 600;
+      margin: 1.5em 0 0.4em;
+    }
+
+    h4 {
+      font-size: 0.875em;
+      font-weight: 600;
+      margin: 1.2em 0 0.3em;
+      color: var(--text-2);
+    }
+
+    p {
+      margin: 0 0 var(--editor-gap);
+      color: var(--text);
+
+      & + p {
+        margin-top: 0;
+      }
+    }
+
+    strong {
+      font-weight: 600;
+    }
+
+    em {
+      font-style: italic;
+      color: var(--text-2);
+    }
+
+    a {
+      color: var(--brand);
+      text-decoration: none;
+      border-bottom: 1px solid var(--brand-ring);
+
+      &:hover {
+        border-color: var(--brand);
+      }
+    }
+
+    ul,
+    ol {
+      margin: 0 0 var(--editor-gap);
+      padding-left: 1.5em;
+    }
+
+    li {
+      margin: 0.25em 0;
+
+      &::marker {
+        color: var(--text-3);
+      }
+
+      &[data-checked="true"] {
+        color: var(--text-3);
+      }
+    }
+
+    /* 任务清单：li 由自定义 nodeView 渲染，勾选框代替项目符号 */
+    .dd-li {
+      &.task {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        list-style: none;
+        margin-left: -1.35em;
+      }
+
+      .dd-check {
+        flex: none;
+        margin-top: 0.28em;
+        width: 15px;
+        height: 15px;
+        accent-color: var(--brand);
+        cursor: pointer;
+      }
+
+      .dd-li-body {
+        flex: 1;
+        min-width: 0;
+
+        p {
+          margin: 0;
+        }
+      }
+
+      &.done .dd-li-body p,
+      &:has(.dd-check:checked) .dd-li-body p {
+        color: var(--text-3);
+        text-decoration: line-through;
+        text-decoration-thickness: 1px;
+        text-decoration-color: currentColor;
+      }
+    }
+
+    blockquote {
+      margin: 1.1em 0;
+      padding: 0.75em 1.1em;
+      border-left: 2px solid var(--brand);
+      background: var(--panel);
+      border-radius: 0 8px 8px 0;
+      color: var(--text-2);
+      font-size: 0.906em;
+
+      p {
+        margin: 0;
+        color: var(--text-2);
+      }
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.78em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--panel-2);
+      color: var(--text-2);
+      border: 1px solid var(--line);
+    }
+
+    pre {
+      margin: 1.1em 0;
+      padding: 1em 1.15em;
+      border-radius: 10px;
+      background: t.$code-bg;
+      color: t.$code-fg;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.78em;
+      line-height: 1.75;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+
+      code {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: inherit;
+        font-size: inherit;
+      }
+    }
+
+    hr {
+      border: 0;
+      height: 1px;
+      background: var(--line);
+      margin: 30px 0;
+    }
+
+    img {
+      max-width: 100%;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      margin: 8px 0;
+      display: block;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1.1em 0;
+      font-family: var(--sans);
+      font-size: 0.78em;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+
+      th {
+        text-align: left;
+        font-weight: 500;
+        color: var(--text-2);
+        background: var(--panel);
+        padding: 9px 12px;
+        border-bottom: 1px solid var(--line);
+        white-space: nowrap;
+      }
+
+      td {
+        padding: 9px 12px;
+        border-bottom: 1px solid var(--line);
+        border-right: 1px solid var(--line);
+        color: var(--text-2);
+
+        &:last-child {
+          border-right: 0;
+        }
+      }
+
+      tr:last-child td {
+        border-bottom: 0;
+      }
+    }
+
+    input[type="checkbox"] {
+      accent-color: var(--brand);
+      margin-right: 7px;
+      transform: translateY(1px);
+    }
+
+    .ProseMirror-selectednode {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+
+    // 空文档提示
+    p.is-editor-empty:first-child::before {
+      content: attr(data-placeholder);
+      color: var(--text-3);
+      float: left;
+      height: 0;
+      pointer-events: none;
+    }
+  }
+
+  .ProseMirror-gapcursor:after {
+    border-top-color: var(--brand);
+  }
+}
+
+// 段首缩进两字：只影响顶层正文段落，图片段、列表、引用不动
+[data-indent="on"] .paper .ProseMirror > p:not(:has(> img:only-child)) {
+  text-indent: 2em;
+}
+
+[data-theme="dark"] .paper .ProseMirror pre {
+  background: #101014;
+  border-color: var(--line);
+}
+

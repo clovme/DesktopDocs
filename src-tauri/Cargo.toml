@@ -1,0 +1,58 @@
+[package]
+name = "DesktopDocs"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "desktop_docs_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-single-instance = "2.4.4"
+tauri-plugin-prevent-default = "6.0.1"
+tauri-plugin-global-shortcut = "2"
+window-shadows-v2 = "0.1.1"
+tauri-plugin-window-state = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 数据库密码记进 Windows 凭据管理器（本地模式的「记住这台机器」）
+keyring = { version = "3", features = ["windows-native"] }
+# 正文/附件落盘加密：AES-256-GCM，密钥由 库内 salt + 文件 id 派生（与数据库密码无关）
+aes-gcm = "0.10"
+sha2 = "0.10"
+getrandom = "0.2"
+# 凭据管理器里的口令再加一层：先 DPAPI（绑定当前用户+本机）包一次，凭据里只存密文
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
+
+[features]
+default = []
+# 正式发布才启用：bundled SQLCipher + 自带 OpenSSL（本机 Strawberry Perl 提供构建期 perl）
+# 普通 dev / build 不带这个特性，仍然编译普通 SQLite，速度不受影响
+sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

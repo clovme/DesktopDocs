@@ -1,0 +1,279 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { listen } from "@tauri-apps/api/event";
+import TitleBar from "./components/TitleBar.vue";
+import SideBar from "./components/SideBar.vue";
+import EditorPane from "./components/EditorPane.vue";
+import Inspector from "./components/Inspector.vue";
+import CommandPalette from "./components/CommandPalette.vue";
+import ContextMenu from "./components/ContextMenu.vue";
+import ConfirmDialog from "./components/ConfirmDialog.vue";
+import LockView from "./views/LockView.vue";
+import WelcomeView from "./views/WelcomeView.vue";
+import Icon from "./components/Icon.vue";
+import AttachmentsView from "./views/AttachmentsView.vue";
+import SettingsView from "./views/SettingsView.vue";
+import * as api from "./lib/api";
+import {
+  app,
+  activeTab,
+  applyAttachmentRefs,
+  boot,
+  copyDocText,
+  importDocs,
+  lockNow,
+  newDoc,
+  saveActive,
+  saveAll,
+  togglePanel,
+  touchActivity,
+} from "./lib/store";
+
+const palette = ref(false);
+const savedAt = ref("刚刚");
+
+/* ---------------- 左右面板宽度（拖动分界线改变，双击复位） ---------------- */
+
+const SIDE_MIN = 210;
+const SIDE_MAX = 460;
+const INS_MIN = 220;
+const INS_MAX = 520;
+const SIDE_DEF = 292;
+const INS_DEF = 306;
+/** 中间正文至少留这么多，拖到头也不会把编辑区挤没 */
+const EDITOR_MIN = 360;
+
+function clamp(v: number, lo: number, hi: number) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+const sideW = ref(clamp(app.settings.sideWidth ?? SIDE_DEF, SIDE_MIN, SIDE_MAX));
+const insW = ref(clamp(app.settings.insWidth ?? INS_DEF, INS_MIN, INS_MAX));
+const dragging = ref<"" | "side" | "ins">("");
+
+let dragStartX = 0;
+let dragStartW = 0;
+
+function beginDrag(which: "side" | "ins", e: PointerEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  dragging.value = which;
+  dragStartX = e.clientX;
+  dragStartW = which === "side" ? sideW.value : insW.value;
+  document.body.style.cursor = "col-resize";
+  window.addEventListener("pointermove", onDragMove);
+  window.addEventListener("pointerup", endDrag, { once: true });
+}
+
+function onDragMove(e: PointerEvent) {
+  if (!dragging.value) return;
+  const dx = e.clientX - dragStartX;
+  const win = window.innerWidth;
+  if (dragging.value === "side") {
+    const hi = Math.max(SIDE_MIN, Math.min(SIDE_MAX, win - (app.settings.inspector ? insW.value : 24) - EDITOR_MIN));
+    sideW.value = clamp(dragStartW + dx, SIDE_MIN, hi);
+  } else {
+    const hi = Math.max(INS_MIN, Math.min(INS_MAX, win - (app.settings.sidebar ? sideW.value : 24) - EDITOR_MIN));
+    insW.value = clamp(dragStartW - dx, INS_MIN, hi);
+  }
+}
+
+function commitWidths() {
+  app.settings.sideWidth = sideW.value;
+  app.settings.insWidth = insW.value;
+  api.saveSettings(app.settings).catch(() => {});
+}
+
+function endDrag() {
+  if (dragging.value) {
+    dragging.value = "";
+    document.body.style.cursor = "";
+    window.removeEventListener("pointermove", onDragMove);
+  }
+  commitWidths();
+}
+
+function resetWidth(which: "side" | "ins") {
+  if (which === "side") sideW.value = SIDE_DEF;
+  else insW.value = INS_DEF;
+  commitWidths();
+}
+
+const words = computed(() => {
+  const md = activeTab.value?.content ?? "";
+  const plain = md.replace(/```[\s\S]*?```/g, "").replace(/[#>*_`~\-\[\]()!]/g, " ");
+  const cjk = (plain.match(/\p{Script=Han}/gu) ?? []).length;
+  const w = plain.split(/\s+/).filter((x) => x && !/\p{Script=Han}/u.test(x)).length;
+  return cjk + w;
+});
+const lines = computed(() => (activeTab.value?.content ?? "").split("\n").length);
+
+let lastTouch = 0;
+function activity() {
+  const t = Date.now();
+  if (t - lastTouch < 1500) return;
+  lastTouch = t;
+  touchActivity();
+}
+
+function onKey(e: KeyboardEvent) {
+  const ctrl = e.ctrlKey || e.metaKey;
+  const k = e.key.toLowerCase();
+  // 屏蔽引擎自带的系统快捷键：F5 / Ctrl+R 重载会丢编辑状态，F7 光标浏览、
+  // Ctrl+P 打印、Ctrl+U 看源码、Ctrl+J 下载列表都不该出现在桌面程序里。
+  // Ctrl+O 只挡不带 Shift 的（应用自己用 Ctrl+Shift+O 导入文档）。
+  if (e.key === "F5" || e.key === "F7") {
+    e.preventDefault();
+    return;
+  }
+  if (ctrl && (k === "r" || k === "p" || k === "u" || k === "j")) {
+    e.preventDefault();
+    return;
+  }
+  if (ctrl && !e.shiftKey && k === "o") {
+    e.preventDefault();
+    return;
+  }
+  if (ctrl && k === "k") {
+    e.preventDefault();
+    palette.value = !palette.value;
+    return;
+  }
+  if (ctrl && k === "s") {
+    e.preventDefault();
+    saveActive(false).then((ok) => {
+      if (ok) savedAt.value = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    });
+    return;
+  }
+  if (ctrl && k === "n") {
+    e.preventDefault();
+    newDoc();
+    return;
+  }
+  if (ctrl && e.shiftKey && k === "c") {
+    e.preventDefault();
+    copyDocText();
+    return;
+  }
+  if (ctrl && e.shiftKey && k === "o") {
+    e.preventDefault();
+    importDocs();
+    return;
+  }
+  if (ctrl && e.shiftKey && k === "a") {
+    e.preventDefault();
+    app.view = "attachments";
+    return;
+  }
+  if (ctrl && e.key === ",") {
+    e.preventDefault();
+    app.view = "settings";
+    return;
+  }
+  if (ctrl && k === "l") {
+    e.preventDefault();
+    lockNow();
+    return;
+  }
+  if (e.key === "Escape" && (app.view === "settings" || app.view === "attachments")) {
+    app.view = "workspace";
+  }
+}
+
+onMounted(async () => {
+  await boot();
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("mousemove", activity);
+  window.addEventListener("keydown", activity);
+  // 后台线程算完附件引用会推过来，附件面板直接跟着更新
+  if (api.isTauri) {
+    listen<[string, number][]>("attachment-refs", (e) => applyAttachmentRefs(e.payload));
+  }
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKey);
+  window.removeEventListener("mousemove", activity);
+  window.removeEventListener("keydown", activity);
+  saveAll();
+});
+</script>
+
+<template>
+  <div class="shell">
+    <div v-if="app.settings.bgImage" class="app-bg" aria-hidden="true"></div>
+    <TitleBar @search="palette = true" @open-settings="app.view = 'settings'" />
+
+    <div class="body">
+      <div
+        v-if="app.view === 'workspace'"
+        class="workspace"
+        :class="{ 'no-side': !app.settings.sidebar, 'no-ins': !app.settings.inspector, dragging: !!dragging }"
+        :style="{ '--side-w': sideW + 'px', '--ins-w': insW + 'px' }"
+      >
+        <template v-if="app.settings.sidebar">
+          <SideBar />
+        </template>
+        <button v-else class="rail left" title="展开导航树" @click="togglePanel('sidebar')">
+          <Icon name="chev" size="sm" />
+        </button>
+
+        <!-- 拖这条分界线改左栏宽度，双击复位 -->
+        <div
+          v-if="app.settings.sidebar"
+          class="grab left"
+          title="拖动改变左栏宽度，双击恢复默认"
+          @pointerdown="beginDrag('side', $event)"
+          @dblclick="resetWidth('side')"
+        ></div>
+
+        <EditorPane />
+
+        <template v-if="app.settings.inspector">
+          <Inspector />
+        </template>
+        <button v-else class="rail right" title="展开大纲面板" @click="togglePanel('inspector')">
+          <Icon name="chev" size="sm" />
+        </button>
+
+        <div
+          v-if="app.settings.inspector"
+          class="grab right"
+          title="拖动改变右侧栏宽度，双击恢复默认"
+          @pointerdown="beginDrag('ins', $event)"
+          @dblclick="resetWidth('ins')"
+        ></div>
+      </div>
+      <LockView v-else-if="app.view === 'lock'" />
+      <WelcomeView v-else-if="app.view === 'welcome'" />
+      <AttachmentsView v-else-if="app.view === 'attachments'" />
+      <SettingsView v-else />
+    </div>
+
+    <div class="statusbar">
+      <template v-if="app.view === 'workspace' && activeTab">
+        <span>Markdown</span>
+        <span>UTF-8</span>
+        <span>{{ words.toLocaleString() }} 字</span>
+        <span>{{ lines }} 行</span>
+        <span class="spacer"></span>
+        <span class="ok-dot">{{ activeTab.dirty ? "有未保存改动" : "自动保存" }}</span>
+        <span>{{ savedAt }}</span>
+      </template>
+      <template v-else>
+        <span>{{
+          app.view === "attachments" ? "附件库" : app.view === "settings" ? "设置" : app.view === "lock" ? "已锁定" : "文档库"
+        }}</span>
+        <span class="spacer"></span>
+        <span class="ok-dot">本地 · 未联网</span>
+      </template>
+    </div>
+
+    <CommandPalette :open="palette" @close="palette = false" />
+    <ContextMenu />
+    <ConfirmDialog />
+
+    <div v-if="app.toast" class="toast fade-up">{{ app.toast }}</div>
+  </div>
+</template>

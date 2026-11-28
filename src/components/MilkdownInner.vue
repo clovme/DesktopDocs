@@ -1,0 +1,175 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, watch } from "vue";
+import { Milkdown, useEditor } from "@milkdown/vue";
+import { Editor, rootCtx, defaultValueCtx } from "@milkdown/kit/core";
+import { commonmark } from "@milkdown/kit/preset/commonmark";
+import { gfm } from "@milkdown/kit/preset/gfm";
+import { history } from "@milkdown/kit/plugin/history";
+import { clipboard } from "@milkdown/kit/plugin/clipboard";
+import { cursor } from "@milkdown/kit/plugin/cursor";
+import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
+import { resolveAsset, attachmentUrl, importAttachmentBytes } from "../lib/api";
+import { app, refreshAttachments, toast } from "../lib/store";
+import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
+import { ddTaskList } from "../lib/tasklist";
+
+import "@milkdown/kit/prose/view/style/prosemirror.css";
+import "@milkdown/kit/prose/gapcursor/style/gapcursor.css";
+
+const props = defineProps<{ markdown: string; docPath: string }>();
+const emit = defineEmits<{ (e: "change", md: string): void; (e: "ready"): void }>();
+
+let rootEl: HTMLDivElement | null = null;
+let lastMd = props.markdown ?? "";
+
+const { loading, get } = useEditor((root) => {
+  rootEl = root;
+  return Editor.make()
+    .config((ctx) => {
+      ctx.set(rootCtx, root);
+      ctx.set(defaultValueCtx, props.markdown);
+      ctx.get(listenerCtx).markdownUpdated((_ctx, md) => {
+        if (md === lastMd) return;
+        lastMd = md;
+        emit("change", md);
+      });
+    })
+    .use(commonmark)
+    .use(gfm)
+    .use(history)
+    .use(clipboard)
+    .use(cursor)
+    .use(ddTaskList)
+    .use(listener);
+});
+
+watch(loading, (v) => {
+  if (!v) onReady();
+});
+
+onMounted(() => {
+  // 兜底：部分时序下 loading 可能已是 false
+  setTimeout(() => {
+    if (!loading.value) onReady();
+  }, 0);
+});
+
+/** 把手交给外层，并按当前模式决定是否可编辑 */
+let lastEditor: any = null;
+function onReady() {
+  const ed = get();
+  if (!ed) return;
+  lastEditor = ed;
+  setEditor(ed);
+  applyEditable(app.mode);
+  syncSpellcheck();
+  emit("ready");
+  fixImages();
+  bindPaste();
+}
+
+/** 设置里的拼写检查落到 ProseMirror 的 contenteditable 上 */
+function syncSpellcheck() {
+  const dom = rootEl?.querySelector(".ProseMirror") as HTMLElement | null;
+  if (dom) dom.spellcheck = !!app.settings.spellcheck;
+}
+
+watch(() => app.settings.spellcheck, syncSpellcheck);
+
+/* ------------------------------- 粘贴图片 ------------------------------- */
+
+let pasteBound = false;
+
+function extOf(mime: string) {
+  if (mime === "image/jpeg") return "jpg";
+  if (mime === "image/gif") return "gif";
+  if (mime === "image/webp") return "webp";
+  if (mime === "image/bmp") return "bmp";
+  if (mime === "image/svg+xml") return "svg";
+  if (mime === "image/avif") return "avif";
+  return "png";
+}
+
+function pastedName(mime: string, i: number) {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  const ts = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  return `粘贴图片-${ts}${i ? `-${i + 1}` : ""}.${extOf(mime)}`;
+}
+
+/** 剪贴板里的图片先入附件库，正文里只放 docimg://@id，不塞 base64 */
+async function onPaste(ev: ClipboardEvent) {
+  if (app.mode !== "edit") return;
+  const dt = ev.clipboardData;
+  if (!dt) return;
+  const files: File[] = [];
+  for (const it of Array.from(dt.items ?? [])) {
+    if (it.kind === "file" && it.type.startsWith("image/")) {
+      const f = it.getAsFile();
+      if (f) files.push(f);
+    }
+  }
+  if (!files.length) return;
+
+  ev.preventDefault();
+  ev.stopPropagation();
+
+  let inserted = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    try {
+      const bytes = Array.from(new Uint8Array(await f.arrayBuffer()));
+      const att = await importAttachmentBytes(pastedName(f.type || "image/png", i), bytes);
+      await refreshAttachments();
+      const id = att.id;
+      if (!id) throw new Error("没有拿到附件 id");
+      if (insertImage(attachmentUrl(id), att.name)) inserted++;
+    } catch (e: any) {
+      toast(`图片保存失败：${e?.message ?? e}`);
+    }
+  }
+  if (inserted) toast(`已保存 ${inserted} 张图片到附件库`);
+}
+
+function bindPaste() {
+  if (pasteBound || !rootEl) return;
+  rootEl.addEventListener("paste", onPaste, true);
+  pasteBound = true;
+}
+
+// 阅读/编辑切换时实时同步（不依赖外层事件）
+watch(
+  () => app.mode,
+  (m) => applyEditable(m)
+);
+
+onBeforeUnmount(() => {
+  if (rootEl) rootEl.removeEventListener("paste", onPaste, true);
+  pasteBound = false;
+  if (lastEditor) clearEditor(lastEditor);
+});
+
+/* 把 markdown 里的 attachments/xxx 相对路径换成可显示的绝对地址 */
+async function fixImages() {
+  if (!rootEl) return;
+  const run = async () => {
+    const imgs = rootEl!.querySelectorAll('img[src^="attachments/"]');
+    for (const img of Array.from(imgs)) {
+      const rel = img.getAttribute("src") ?? "";
+      const url = await resolveAsset(rel);
+      if (url) img.setAttribute("src", url);
+    }
+  };
+  run();
+  const ob = new MutationObserver(() => run());
+  ob.observe(rootEl, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+}
+
+defineExpose({ getEditor: get });
+</script>
+
+<template>
+  <div class="milkdown-wrap" :class="{ loading }">
+    <Milkdown />
+  </div>
+</template>

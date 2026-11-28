@@ -1,0 +1,1965 @@
+// DesktopDocs · 文档库数据库层
+//
+// 设计：数据库只存元数据，正文与附件二进制都落在数据文件夹里、按 id 加密成密文文件：
+//   docs        目录结构 + 元信息（id / salt / 名称 / 标题 / 大小…），正文在 documents/<文件夹>/<id>.dd
+//   folders     目录（任意层级，独立于磁盘存在）
+//   attachments 附件元信息 + 相对路径 + 扩展名 + salt；二进制在 <vault>/attachments/images/年/月/日/<id>.dd（与正文同一套密文）
+//   drafts      编辑中的临时内容（缓存区，崩溃后可以恢复）
+//   meta        版本号等元信息
+//
+// 密钥 = SHA256(域 ‖ salt ‖ id)，salt 与 id 都在库里：换数据库密码不必重写任何文件。
+// 老库兼容：docs.content / attachments.data 保留列，首次打开时搬进密文文件并清空。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::docfile;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS meta (
+  k TEXT PRIMARY KEY,
+  v TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS folders (
+  path TEXT PRIMARY KEY,
+  created INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS docs (
+  path TEXT PRIMARY KEY,
+  folder TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  id TEXT,
+  salt BLOB,
+  size INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL DEFAULT 0,
+  updated INTEGER NOT NULL DEFAULT 0,
+  tags TEXT NOT NULL DEFAULT '',
+  starred INTEGER NOT NULL DEFAULT 0,
+  opens INTEGER NOT NULL DEFAULT 0,
+  api INTEGER NOT NULL DEFAULT 0,
+  api_copy INTEGER NOT NULL DEFAULT 1,
+  api_download INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_docs_folder ON docs(folder);
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  ext TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL,
+  sha TEXT NOT NULL DEFAULT '',
+  salt BLOB,
+  data BLOB,
+  created INTEGER NOT NULL DEFAULT 0,
+  path TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS drafts (
+  path TEXT PRIMARY KEY,
+  content TEXT NOT NULL,
+  updated INTEGER NOT NULL DEFAULT 0
+);
+-- 接口连接：一条连接一个令牌；主机名只做默认显示名，可改可吊销
+CREATE TABLE IF NOT EXISTS api_clients (
+  id TEXT PRIMARY KEY,
+  token TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  host TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL DEFAULT 0,
+  last_seen INTEGER NOT NULL DEFAULT 0,
+  imports INTEGER NOT NULL DEFAULT 0
+);
+-- 门锁：访问密码与密保问题的派生值只存在库里（库一加密，它们就一起被加密）
+CREATE TABLE IF NOT EXISTS security (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  created INTEGER NOT NULL DEFAULT 0,
+  access_salt TEXT,
+  access_hash TEXT,
+  access_iter INTEGER,
+  rec_question TEXT,
+  rec_salt TEXT,
+  rec_hash TEXT,
+  rec_iter INTEGER
+);
+"#;
+
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/* ------------------------------- 行结构 ------------------------------- */
+
+#[derive(Clone, Debug)]
+pub struct DocRow {
+    pub path: String,
+    pub folder: String,
+    pub name: String,
+    pub mtime: i64,
+    pub size: i64,
+    /// JSON 数组形式的标签，例如 ["架构","灵感"]；空串表示没有标签
+    pub tags: String,
+    pub starred: i64,
+    /// 被打开过的次数（排序里的「使用频率」）
+    pub opens: i64,
+    /// 是否允许外部 API 调用（1 = 在「接口」视图里露出）
+    pub api: i64,
+    /// 是否允许把整篇正文拷走（1 = 可拷贝；0 = 只能被看到名字和属性）
+    pub api_copy: i64,
+    /// 是否允许下载原文件与附件（前提是 api_copy 也是 1）
+    pub api_download: i64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiClientRow {
+    pub id: String,
+    /// 给外部脚本的令牌（含 ddkey_ 前缀）
+    pub token: String,
+    /// 显示名：初次握手时取对端主机名，之后可以随便改
+    pub name: String,
+    /// 最近一次握手时对端自报的主机名
+    pub host: String,
+    pub created: i64,
+    /// 0 表示还没连过
+    pub last_seen: i64,
+    pub imports: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AttachRow {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    /// 扩展名（带点，例如 ".png"）；导出文档时用它给文件起名
+    pub ext: String,
+    /// 文件密钥的 salt（空表示还没迁移的老库明文文件）
+    pub salt: Vec<u8>,
+    pub size: i64,
+    pub mtime: i64,
+    /// 相对数据文件夹的落盘路径：attachments/images/2026/11/28/<id>，老库为空
+    pub path: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftRow {
+    pub content: String,
+    pub updated: i64,
+}
+
+/* ------------------------------- 工具 ------------------------------- */
+
+pub fn split_path(path: &str) -> (String, String) {
+    match path.rsplit_once('/') {
+        Some((f, n)) => (f.to_string(), n.to_string()),
+        None => (String::new(), path.to_string()),
+    }
+}
+
+pub fn join_path(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn stem(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".markdown") {
+        name[..name.len() - 9].to_string()
+    } else if lower.ends_with(".md") {
+        name[..name.len() - 3].to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+pub fn mime_of(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "ogg" => "audio/ogg",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "markdown" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn join_rel(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    if rel.split(['/', '\\']).any(|p| p == "..") || rel.contains(':') {
+        return Err("非法路径".into());
+    }
+    Ok(base.join(rel.trim_start_matches(['/', '\\'])))
+}
+
+/// 今天的年月日（UTC+8 的本地日历就用秒数换算，够用）
+fn ymd_today() -> (i64, i64, i64) {
+    let days = now_secs().div_euclid(86400);
+    // Howard Hinnant 的 civil_from_days
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 }.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+/// 从 from_dir 到 to_abs 的相对链接（都用 / 分隔），用于镜像里的图片地址
+fn rel_link(from_dir: &Path, to_abs: &Path) -> String {
+    let mut base = from_dir.to_path_buf();
+    let mut ups = 0usize;
+    let rest: Vec<String> = loop {
+        if let Ok(rest) = to_abs.strip_prefix(&base) {
+            break rest
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .collect();
+        }
+        match base.parent() {
+            Some(p) if !p.as_os_str().is_empty() => {
+                base = p.to_path_buf();
+                ups += 1;
+            }
+            _ => {
+                break to_abs
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().to_string())
+                    .collect();
+            }
+        }
+    };
+    let mut out = "../".repeat(ups);
+    out.push_str(&rest.join("/"));
+    out
+}
+
+
+/* ------------------------------- 库 ------------------------------- */
+
+pub struct Library {
+    pub conn: Connection,
+    /// 数据文件夹根：正文与附件的密文文件都相对它定位
+    pub vault: PathBuf,
+}
+
+impl Library {
+    /// 把 WAL 里已提交的事务并回主库、并把 WAL 清空。
+    /// 整目录进 Git 前必须先跑这一下：这样 library.db 自己就是完整的，
+    /// 少量正在写的 -wal/-shm 才可以安全地不进版本库。
+    pub fn checkpoint(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| format!("合并数据库日志失败：{e}"))
+    }
+
+    /// 明文库打开（加密版里只有测试与迁移用到）
+    #[cfg_attr(feature = "sqlcipher", allow(dead_code))]
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).map_err(|e| format!("创建元数据目录失败：{e}"))?;
+        }
+        let conn = Connection::open(path).map_err(|e| format!("打开数据库失败：{e}"))?;
+        Self::prepare(conn, path)
+    }
+
+    /// 用口令打开（加密版）：已是密文库就校验口令，明文库就地转成密文，新库直接建成密文库
+    #[cfg(feature = "sqlcipher")]
+    pub fn open_with_pass(path: &Path, pass: &str) -> Result<Self, String> {
+        if pass.is_empty() {
+            return Err("数据库密码不能为空".into());
+        }
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).map_err(|e| format!("创建元数据目录失败：{e}"))?;
+        }
+        let pragma_key = format!("PRAGMA key = '{}';", pass.replace('\'', "''"));
+        let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+
+        // 1) 已经有文件、而且不是明文：按密文库校验口令
+        if size > 0 && !is_plain_db(path) {
+            let conn = Connection::open(path).map_err(|e| format!("打开数据库失败：{e}"))?;
+            let _ = conn.execute_batch(&pragma_key);
+            if conn
+                .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+                .is_ok()
+            {
+                return Self::prepare(conn, path);
+            }
+            return Err("数据库密码不对，打不开这个文档库".into());
+        }
+
+        // 2) 明文库：用 sqlcipher_export 导出到临时密文库，再整文件替换
+        //    （PRAGMA rekey 对「还没有密钥的明文库」并不可靠，会静默无效）
+        if size > 0 && is_plain_db(path) {
+            let readable = {
+                let conn = Connection::open(path).map_err(|e| format!("打开数据库失败：{e}"))?;
+                conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+                    .is_ok()
+            };
+            if readable {
+                convert_file(path, None, Some(pass))?;
+            }
+        }
+
+        // 3) 新库
+        let conn = Connection::open(path).map_err(|e| format!("打开数据库失败：{e}"))?;
+        conn.execute_batch(&pragma_key)
+            .map_err(|e| format!("设置密钥失败：{e}"))?;
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+            .map_err(|_| "数据库密码不对，打不开这个文档库".to_string())?;
+        Self::prepare(conn, path)
+    }
+
+    fn prepare(conn: Connection, db_path: &Path) -> Result<Self, String> {
+        let _: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+            .unwrap_or_default();
+        let _ = conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;");
+        conn.execute_batch(SCHEMA)
+            .map_err(|e| format!("初始化数据库失败：{e}"))?;
+        // 库在 <vault>/.desktopdocs/library.db：往上两级就是数据文件夹
+        let vault = db_path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| db_path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        // 老库没有 path 列：补上，默认空串（表示还躺在 data BLOB 里）
+        let has_path: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('attachments') WHERE name = 'path'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_path == 0 {
+            let _ = conn.execute("ALTER TABLE attachments ADD COLUMN path TEXT NOT NULL DEFAULT ''", []);
+        }
+        // 老库没有 tags / starred：补列，标签存 JSON 数组，星标存 0/1
+        let has_tags: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('docs') WHERE name = 'tags'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_tags == 0 {
+            let _ = conn.execute("ALTER TABLE docs ADD COLUMN tags TEXT NOT NULL DEFAULT ''", []);
+        }
+        let has_star: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('docs') WHERE name = 'starred'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_star == 0 {
+            let _ = conn.execute("ALTER TABLE docs ADD COLUMN starred INTEGER NOT NULL DEFAULT 0", []);
+        }
+        // 打开次数：给「按使用频率排序」用，打开文档时自增
+        let has_opens: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('docs') WHERE name = 'opens'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_opens == 0 {
+            let _ = conn.execute("ALTER TABLE docs ADD COLUMN opens INTEGER NOT NULL DEFAULT 0", []);
+        }
+        // 接口可见：标记成「可被 API 调用」的文档，侧栏「接口」视图里集中展示
+        let has_api: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('docs') WHERE name = 'api'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_api == 0 {
+            let _ = conn.execute("ALTER TABLE docs ADD COLUMN api INTEGER NOT NULL DEFAULT 0", []);
+        }
+        // 是否允许拷贝：能查看是前提，拷走整份正文要这一条单独放行
+        let has_api_copy: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('docs') WHERE name = 'api_copy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_api_copy == 0 {
+            // 老库默认给 1：标记接口本就是为了把内容交出去，想收紧的人在属性里点掉即可
+            let _ = conn.execute(
+                "ALTER TABLE docs ADD COLUMN api_copy INTEGER NOT NULL DEFAULT 1",
+                [],
+            );
+        }
+
+        // 是否允许下载原文件与附件：比「拷贝正文」更进一步，默认也给上，能单独收紧
+        let has_api_download: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('docs') WHERE name = 'api_download'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_api_download == 0 {
+            let _ = conn.execute(
+                "ALTER TABLE docs ADD COLUMN api_download INTEGER NOT NULL DEFAULT 1",
+                [],
+            );
+        }
+        // 老库 data 是 NOT NULL：图片搬走后就写不回 NULL 了，重建一张 data 可空的表
+        let data_notnull: i64 = conn
+            .query_row(
+                "SELECT \"notnull\" FROM pragma_table_info('attachments') WHERE name = 'data'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if data_notnull != 0 {
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE attachments_new(
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   mime TEXT NOT NULL,
+                   ext TEXT NOT NULL DEFAULT '',
+                   size INTEGER NOT NULL,
+                   sha TEXT NOT NULL DEFAULT '',
+                   salt BLOB,
+                   data BLOB,
+                   created INTEGER NOT NULL DEFAULT 0,
+                   path TEXT NOT NULL DEFAULT ''
+                 );
+                 INSERT INTO attachments_new(id,ext,name,mime,size,sha,salt,data,created,path)
+                   SELECT id,'',name,mime,size,sha,NULL,data,created,path FROM attachments;
+                 DROP TABLE attachments;
+                 ALTER TABLE attachments_new RENAME TO attachments;
+                 COMMIT;",
+            )
+            .map_err(|e| format!("升级附件表失败：{e}"))?;
+        }
+        // 正文搬出库：每篇带一个 id（NanoID）与 salt；附件同样带 salt + 扩展名
+        let need_doc_cols: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('docs') WHERE name IN ('id','salt')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if need_doc_cols < 2 {
+            let _ = conn.execute("ALTER TABLE docs ADD COLUMN id TEXT", []);
+            let _ = conn.execute("ALTER TABLE docs ADD COLUMN salt BLOB", []);
+        }
+        let need_att_cols: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('attachments') WHERE name IN ('salt','ext')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if need_att_cols < 2 {
+            let _ = conn.execute("ALTER TABLE attachments ADD COLUMN salt BLOB", []);
+            let _ = conn.execute("ALTER TABLE attachments ADD COLUMN ext TEXT NOT NULL DEFAULT ''", []);
+        }
+        let lib = Self { conn, vault };
+        lib.migrate_media()?;
+        Ok(lib)
+    }
+
+    /* --------------------------- 正文/附件的密文文件 --------------------------- */
+
+    /// documents/<文件夹>/<id>.dd 的绝对路径
+    pub fn doc_file(&self, folder: &str, id: &str) -> PathBuf {
+        let dir = docfile::safe_folder(folder);
+        let mut p = self.vault.join("documents");
+        if !dir.is_empty() {
+            for part in dir.split('/') {
+                p.push(part);
+            }
+        }
+        p.join(docfile::doc_file_name(id))
+    }
+
+    /// 读整条记录（正文 file 需要 id / salt / folder）
+    fn doc_meta(&self, path: &str) -> Option<(String, String, Vec<u8>, String, String)> {
+        self.conn
+            .query_row(
+                "SELECT coalesce(folder, ''), coalesce(id, ''), coalesce(salt, x''), \
+                 coalesce(content, ''), path FROM docs WHERE path = ?1",
+                params![path],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// 某篇文档正文文件的绝对路径（不存在返回 None）
+    pub fn doc_abs_path(&self, path: &str) -> Option<PathBuf> {
+        let (folder, id, _, _, _) = self.doc_meta(path)?;
+        if id.is_empty() {
+            return None;
+        }
+        let p = self.doc_file(&folder, &id);
+        if p.is_file() { Some(p) } else { None }
+    }
+
+    /// 给一篇文档补上 id / salt（老库或新插入的行），返回两者
+    fn ensure_doc_keys(&self, path: &str, folder: &str) -> Result<(String, Vec<u8>), String> {
+        match self.doc_meta(path) {
+            Some((_, id, salt, _, _)) if !id.is_empty() && salt.len() >= 8 => Ok((id, salt)),
+            other => {
+                let id = match other.as_ref().map(|o| o.1.clone()) {
+                    Some(v) if !v.is_empty() => v,
+                    _ => docfile::new_id(),
+                };
+                let salt = match other.as_ref().map(|o| o.2.clone()) {
+                    Some(v) if v.len() >= 8 => v,
+                    _ => docfile::new_salt(),
+                };
+                self.conn
+                    .execute(
+                        "UPDATE docs SET id = ?2, salt = ?3, folder = ?4 WHERE path = ?1",
+                        params![path, id, salt, folder],
+                    )
+                    .map_err(|e| format!("写入文档标识失败：{e}"))?;
+                Ok((id, salt))
+            }
+        }
+    }
+
+    /// 写正文：加密落到 documents/<folder>/<id>.dd，库里只留大小与时间
+    fn store_content(&self, path: &str, content: &str, updated: i64) -> Result<(), String> {
+        let folder = self
+            .doc_meta(path)
+            .map(|m| m.0)
+            .unwrap_or_else(|| split_path(path).0);
+        let (id, salt) = self.ensure_doc_keys(path, &folder)?;
+        let abs = self.doc_file(&folder, &id);
+        let blob = docfile::seal(docfile::DOC_DOMAIN, &salt, &id, content.as_bytes())?;
+        docfile::write_atomic(&abs, &blob)?;
+        self.conn
+            .execute(
+                "UPDATE docs SET content = '', size = ?2, updated = ?3 WHERE path = ?1",
+                params![path, content.chars().count() as i64, updated],
+            )
+            .map_err(|e| format!("写入文档失败：{e}"))?;
+        Ok(())
+    }
+
+    /// 老库迁移：正文写进 documents/ 并把 content 清空；附件明文文件就地重新加密
+    fn migrate_media(&self) -> Result<(), String> {
+        let docs: Vec<(String, String, String, Vec<u8>, String)> = {
+            let mut st = match self.conn.prepare(
+                "SELECT path, coalesce(content, ''), coalesce(id, ''), coalesce(salt, x''), \
+                 coalesce(folder, '') FROM docs",
+            ) {
+                Ok(s) => s,
+                Err(_) => return Ok(()),
+            };
+            st.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+        };
+        let mut flattened = false;
+        for (path, content, id, salt, folder) in docs {
+            let (nid, nsalt) = if id.is_empty() || salt.len() < 8 {
+                let nid = if id.is_empty() { docfile::new_id() } else { id };
+                let nsalt = if salt.len() < 8 { docfile::new_salt() } else { salt };
+                let _ = self.conn.execute(
+                    "UPDATE docs SET id = ?2, salt = ?3 WHERE path = ?1",
+                    params![path, nid, nsalt],
+                );
+                (nid, nsalt)
+            } else {
+                (id, salt)
+            };
+            if content.is_empty() {
+                continue;
+            }
+            let abs = self.doc_file(&folder, &nid);
+            let blob = docfile::seal(docfile::DOC_DOMAIN, &nsalt, &nid, content.as_bytes())?;
+            docfile::write_atomic(&abs, &blob)?;
+            let _ = self.conn.execute(
+                "UPDATE docs SET content = '', size = ?2 WHERE path = ?1",
+                params![path, content.chars().count() as i64],
+            );
+            flattened = true;
+        }
+        if flattened {
+            // 正文搬走后库里留下大量空页，压实一次把库文件体积降下来
+            let _ = self.conn.execute_batch("VACUUM;");
+        }
+
+        // 附件：补 ext / salt，并把还没加密的明文文件就地转成密文
+        let atts: Vec<(String, String, String, Vec<u8>)> = {
+            let mut st = match self.conn.prepare(
+                "SELECT id, coalesce(name, ''), coalesce(path, ''), coalesce(salt, x'') FROM attachments",
+            ) {
+                Ok(s) => s,
+                Err(_) => return Ok(()),
+            };
+            st.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+        };
+        for (id, name, rel, salt) in atts {
+            let has_salt = salt.len() >= 8;
+            let salt = if has_salt { salt } else { docfile::new_salt() };
+            let ext = docfile::ext_of(&name);
+            if !has_salt {
+                let _ = self.conn.execute(
+                    "UPDATE attachments SET salt = ?2, ext = ?3 WHERE id = ?1",
+                    params![id, salt, ext],
+                );
+            } else if ext.is_empty() {
+                let _ = self.conn.execute(
+                    "UPDATE attachments SET ext = ?2 WHERE id = ?1",
+                    params![id, ext],
+                );
+            }
+            if has_salt || rel.is_empty() {
+                continue;
+            }
+            let abs = match join_rel(&self.vault, &rel) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            let Ok(raw) = fs::read(&abs) else { continue };
+            let blob = docfile::seal(docfile::ATT_DOMAIN, &salt, &id, &raw)?;
+            let _ = docfile::write_atomic(&abs, &blob);
+        }
+        Ok(())
+    }
+
+    /* ---- 文档 ---- */
+
+    #[allow(dead_code)] // 仅测试与统计使用
+    pub fn doc_count(&self) -> i64 {
+        self.conn
+            .query_row("SELECT count(*) FROM docs", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    pub fn docs(&self) -> Vec<DocRow> {
+        let mut st = match self
+            .conn
+            .prepare("SELECT path, folder, name, updated, size, coalesce(tags, ''), coalesce(starred, 0), coalesce(opens, 0), coalesce(api, 0), coalesce(api_copy, 1), coalesce(api_download, 1) FROM docs")
+        {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let rows = st.query_map([], |r| {
+            Ok(DocRow {
+                path: r.get(0)?,
+                folder: r.get(1)?,
+                name: r.get(2)?,
+                mtime: r.get(3)?,
+                size: r.get(4)?,
+                tags: r.get(5)?,
+                starred: r.get(6)?,
+                opens: r.get(7)?,
+                api: r.get(8)?,
+                api_copy: r.get(9)?,
+                api_download: r.get(10)?,
+            })
+        });
+        match rows {
+            Ok(it) => it.flatten().collect(),
+            Err(_) => vec![],
+        }
+    }
+
+    pub fn doc_content(&self, path: &str) -> Option<String> {
+        let (folder, id, salt, content, _) = self.doc_meta(path)?;
+        if !id.is_empty() && salt.len() >= 8 {
+            let abs = self.doc_file(&folder, &id);
+            if let Ok(blob) = fs::read(&abs) {
+                if let Ok(bytes) = docfile::open(docfile::DOC_DOMAIN, &salt, &id, &blob) {
+                    return Some(String::from_utf8_lossy(&bytes).to_string());
+                }
+            }
+        }
+        // 老库还没搬走的正文，回落读列
+        if content.is_empty() {
+            None
+        } else {
+            Some(content)
+        }
+    }
+
+    pub fn doc_exists(&self, path: &str) -> bool {
+        self.conn
+            .query_row("SELECT 1 FROM docs WHERE path = ?1", params![path], |_| Ok(()))
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// 记一次「打开」：使用频率排序靠这个计数
+    pub fn bump_open(&self, path: &str) {
+        let _ = self
+            .conn
+            .execute("UPDATE docs SET opens = coalesce(opens, 0) + 1 WHERE path = ?1", params![path]);
+    }
+
+    /// 保存标签（JSON 数组字符串）
+    pub fn set_tags(&self, path: &str, tags: &str) -> Result<(), String> {
+        self.conn
+            .execute("UPDATE docs SET tags = ?2 WHERE path = ?1", params![path, tags])
+            .map(|_| ())
+            .map_err(|e| format!("保存标签失败：{e}"))
+    }
+
+    /// 标记 / 取消星标
+    pub fn set_star(&self, path: &str, on: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE docs SET starred = ?2 WHERE path = ?1",
+                params![path, if on { 1 } else { 0 }],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("保存星标失败：{e}"))
+    }
+
+    /// 标记 / 取消「可被 API 调用」
+    pub fn set_api(&self, path: &str, on: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE docs SET api = ?2 WHERE path = ?1",
+                params![path, if on { 1 } else { 0 }],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("保存接口标记失败：{e}"))
+    }
+
+    /// 能不能拷走正文；关掉拷贝时下载一并关掉（下载出来的也是正文，不该留后门）
+    pub fn set_api_copy(&self, path: &str, on: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE docs SET api_copy = ?2, api_download = CASE WHEN ?2 = 1 THEN api_download ELSE 0 END WHERE path = ?1",
+                params![path, if on { 1 } else { 0 }],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("保存拷贝设置失败：{e}"))
+    }
+
+    /// 能不能下载原文件与附件；打开下载就等于允许拿正文，所以顺手把拷贝也打开
+    pub fn set_api_download(&self, path: &str, on: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE docs SET api_download = ?2, api_copy = CASE WHEN ?2 = 1 THEN 1 ELSE api_copy END WHERE path = ?1",
+                params![path, if on { 1 } else { 0 }],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("保存下载设置失败：{e}"))
+    }
+
+    /// 所有接口连接（按创建时间倒序，新的在前）
+    pub fn api_clients(&self) -> Vec<ApiClientRow> {
+        let mut st = match self.conn.prepare(
+            "SELECT id, token, name, host, created, last_seen, coalesce(imports, 0)
+             FROM api_clients ORDER BY created DESC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let rows = st.query_map([], |r| {
+            Ok(ApiClientRow {
+                id: r.get(0)?,
+                token: r.get(1)?,
+                name: r.get(2)?,
+                host: r.get(3)?,
+                created: r.get(4)?,
+                last_seen: r.get(5)?,
+                imports: r.get(6)?,
+            })
+        });
+        match rows {
+            Ok(it) => it.flatten().collect(),
+            Err(_) => vec![],
+        }
+    }
+
+    /// 新建一条连接并发一个令牌；名字留空就先用「未命名连接」，等对端握手时再换成主机名
+    pub fn api_client_new(&self, name: &str) -> Result<ApiClientRow, String> {
+        let id = docfile::new_id();
+        // 令牌比 id 长一倍，尽量避免靠猜
+        let token = format!("ddkey_{}{}", docfile::new_id(), docfile::new_id());
+        let name = match name.trim() {
+            "" => "未命名连接".to_string(),
+            v => v.to_string(),
+        };
+        let now = now_secs();
+        self.conn
+            .execute(
+                "INSERT INTO api_clients(id, token, name, host, created, last_seen, imports)
+                 VALUES(?1, ?2, ?3, '', ?4, 0, 0)",
+                params![id, token, name, now],
+            )
+            .map_err(|e| format!("新建接口连接失败：{e}"))?;
+        Ok(ApiClientRow {
+            id,
+            token,
+            name,
+            host: String::new(),
+            created: now,
+            last_seen: 0,
+            imports: 0,
+        })
+    }
+
+    /// 改名（只改显示名，令牌不动）
+    pub fn api_client_rename(&self, id: &str, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("名字不能为空".into());
+        }
+        self.conn
+            .execute(
+                "UPDATE api_clients SET name = ?2 WHERE id = ?1",
+                params![id, name],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("改名失败：{e}"))
+    }
+
+    /// 删掉一条连接（等于吊销它的令牌）
+    pub fn api_client_delete(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM api_clients WHERE id = ?1", params![id])
+            .map(|_| ())
+            .map_err(|e| format!("删除连接失败：{e}"))
+    }
+
+    /// 对端握手：令牌对上就记下主机名（display 名字只在还没改过时跟随主机名）
+    #[allow(dead_code)] // HTTP 层接上后由握手调用
+    pub fn api_client_touch(&self, token: &str, host: &str) -> Option<ApiClientRow> {
+        let now = now_secs();
+        let host = host.trim();
+        let mut st = self.conn.prepare(
+            "SELECT id, token, name, host, created, last_seen, coalesce(imports, 0)
+             FROM api_clients WHERE token = ?1",
+        ).ok()?;
+        let row: ApiClientRow = st
+            .query_row(params![token], |r| {
+                Ok(ApiClientRow {
+                    id: r.get(0)?,
+                    token: r.get(1)?,
+                    name: r.get(2)?,
+                    host: r.get(3)?,
+                    created: r.get(4)?,
+                    last_seen: r.get(5)?,
+                    imports: r.get(6)?,
+                })
+            })
+            .ok()?;
+        drop(st);
+        // 名字还停在默认值时，跟着主机名走；用户改过就不再覆盖
+        let rename = if row.host.is_empty() && !host.is_empty() && row.name == "未命名连接" {
+            Some(host.to_string())
+        } else {
+            None
+        };
+        let _ = self.conn.execute(
+            "UPDATE api_clients SET host = ?2, last_seen = ?3, name = coalesce(?4, name) WHERE id = ?1",
+            params![row.id, host, now, rename],
+        );
+        self.api_clients().into_iter().find(|c| c.id == row.id)
+    }
+
+
+    /// 保存正文（保留 created）：元信息进库，正文加密落盘
+    pub fn put_doc(&self, path: &str, content: &str) -> Result<(), String> {
+        let (folder, name) = split_path(path);
+        let title = stem(&name);
+        let now = now_secs();
+        let id = docfile::new_id();
+        let salt = docfile::new_salt();
+        self.conn
+            .execute(
+                "INSERT INTO docs(path, folder, name, title, content, id, salt, size, created, updated)
+                 VALUES(?1, ?2, ?3, ?4, '', ?5, ?6, 0, ?7, ?7)
+                 ON CONFLICT(path) DO UPDATE SET
+                   size = excluded.size,
+                   updated = excluded.updated",
+                params![path, folder, name, title, id, salt, now],
+            )
+            .map_err(|e| format!("写入文档失败：{e}"))?;
+        self.store_content(path, content, now)
+    }
+
+    /* ---- 目录 ---- */
+
+    pub fn folders(&self) -> Vec<String> {
+        let mut st = match self.conn.prepare("SELECT path FROM folders") {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        match st.query_map([], |r| r.get::<_, String>(0)) {
+            Ok(it) => it.flatten().collect(),
+            Err(_) => vec![],
+        }
+    }
+
+    pub fn folder_exists(&self, path: &str) -> bool {
+        self.conn
+            .query_row("SELECT 1 FROM folders WHERE path = ?1", params![path], |_| Ok(()))
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    pub fn add_folder(&self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        let _ = self.conn.execute(
+            "INSERT OR IGNORE INTO folders(path, created) VALUES(?1, ?2)",
+            params![path, now_secs()],
+        );
+    }
+
+    /// 补齐 a/b/c 的每一层
+    pub fn ensure_chain(&self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        let mut acc = String::new();
+        for part in path.split('/') {
+            if part.is_empty() {
+                continue;
+            }
+            if acc.is_empty() {
+                acc = part.to_string();
+            } else {
+                acc = format!("{acc}/{part}");
+            }
+            self.add_folder(&acc);
+        }
+    }
+
+    /// 目录整体改前缀（文件夹与文档一起搬；正文文件跟着文件夹走）
+    fn rewrite_prefix(&self, old: &str, new: &str) -> Result<(), String> {
+        if old.is_empty() || old == new {
+            return Ok(());
+        }
+        let is_inside = |p: &str| p == old || p.starts_with(&format!("{old}/"));
+
+        for f in self.folders().into_iter().filter(|f| is_inside(f)) {
+            let np = format!("{new}{}", &f[old.len()..]);
+            let _ = self.conn.execute(
+                "UPDATE folders SET path = ?1 WHERE path = ?2",
+                params![np, f],
+            );
+        }
+
+        let targets: Vec<DocRow> = self.docs().into_iter().filter(|d| is_inside(&d.folder)).collect();
+        for d in targets {
+            let np = format!("{new}{}", &d.path[old.len()..]);
+            let nf = format!("{new}{}", &d.folder[old.len()..]);
+            let id = self
+                .conn
+                .query_row(
+                    "SELECT coalesce(id, '') FROM docs WHERE path = ?1",
+                    params![d.path],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap_or_default();
+            let _ = self.conn.execute(
+                "UPDATE docs SET path = ?1, folder = ?2 WHERE path = ?3",
+                params![np, nf, d.path],
+            );
+            if !id.is_empty() {
+                self.move_doc_file(&d.folder, &nf, &id);
+            }
+        }
+        Ok(())
+    }
+
+    /// 正文文件跟着文件夹搬（文件名是 id，不随标题变）
+    fn move_doc_file(&self, from_folder: &str, to_folder: &str, id: &str) {
+        let from = self.doc_file(from_folder, id);
+        let to = self.doc_file(to_folder, id);
+        if from == to || to.is_file() || !from.is_file() {
+            return;
+        }
+        if let Some(p) = to.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let _ = fs::rename(&from, &to);
+    }
+
+    pub fn rename_folder(&self, path: &str, new_name: &str) -> Result<String, String> {
+        let (parent, _) = split_path(path);
+        let np = join_path(&parent, new_name);
+        if self.folder_exists(&np) || self.doc_exists(&np) {
+            return Err("同名文件夹已存在".into());
+        }
+        self.rewrite_prefix(path, &np)?;
+        Ok(np)
+    }
+
+    pub fn rename_doc(&self, path: &str, new_name: &str) -> Result<String, String> {
+        let (folder, _) = split_path(path);
+        let np = join_path(&folder, new_name);
+        if np != path && (self.doc_exists(&np) || self.folder_exists(&np)) {
+            return Err("同名文件已存在".into());
+        }
+        let title = stem(new_name);
+        self.conn
+            .execute(
+                "UPDATE docs SET path = ?1, name = ?2, title = ?3, updated = ?4 WHERE path = ?5",
+                params![np, new_name, title, now_secs(), path],
+            )
+            .map_err(|e| format!("重命名失败：{e}"))?;
+        Ok(np)
+    }
+
+    pub fn unique_doc_path(&self, dir: &str, name: &str) -> String {
+        let candidate = join_path(dir, name);
+        if !self.doc_exists(&candidate) && !self.folder_exists(&candidate) {
+            return candidate;
+        }
+        let (st, ext) = match name.rsplit_once('.') {
+            Some((a, b)) => (a.to_string(), format!(".{b}")),
+            None => (name.to_string(), String::new()),
+        };
+        for i in 1..1000 {
+            let c = join_path(dir, &format!("{st} ({i}){ext}"));
+            if !self.doc_exists(&c) && !self.folder_exists(&c) {
+                return c;
+            }
+        }
+        candidate
+    }
+
+    pub fn unique_dir_path(&self, dir: &str, name: &str) -> String {
+        let candidate = join_path(dir, name);
+        if !self.folder_exists(&candidate) && !self.doc_exists(&candidate) {
+            return candidate;
+        }
+        for i in 1..1000 {
+            let c = join_path(dir, &format!("{name} ({i})"));
+            if !self.folder_exists(&c) && !self.doc_exists(&c) {
+                return c;
+            }
+        }
+        candidate
+    }
+
+    pub fn move_doc(&self, path: &str, target_dir: &str) -> Result<String, String> {
+        let (_, name) = split_path(path);
+        let (cur_dir, _) = split_path(path);
+        if cur_dir == target_dir {
+            return Ok(path.to_string());
+        }
+        let np = self.unique_doc_path(target_dir, &name);
+        let id = self
+            .conn
+            .query_row(
+                "SELECT coalesce(id, '') FROM docs WHERE path = ?1",
+                params![path],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_default();
+        self.conn
+            .execute(
+                "UPDATE docs SET path = ?1, folder = ?2, updated = ?3 WHERE path = ?4",
+                params![np, target_dir, now_secs(), path],
+            )
+            .map_err(|e| format!("移动失败：{e}"))?;
+        if !id.is_empty() {
+            self.move_doc_file(&cur_dir, target_dir, &id);
+        }
+        self.ensure_chain(target_dir);
+        Ok(np)
+    }
+
+    pub fn move_folder(&self, path: &str, target_dir: &str) -> Result<String, String> {
+        if target_dir == path || target_dir.starts_with(&format!("{path}/")) {
+            return Err("不能把文件夹移动到它自己内部".into());
+        }
+        let (parent, name) = split_path(path);
+        if parent == target_dir {
+            return Ok(path.to_string());
+        }
+        let np = join_path(target_dir, &name);
+        if self.folder_exists(&np) {
+            return Err("目标位置已有同名文件夹".into());
+        }
+        self.rewrite_prefix(path, &np)?;
+        self.ensure_chain(target_dir);
+        Ok(np)
+    }
+
+    pub fn delete_doc(&self, path: &str) {
+        // 正文文件跟着一起删，否则会留下解不开的孤儿密文
+        if let Some((folder, id, _, _, _)) = self.doc_meta(path) {
+            if !id.is_empty() {
+                let _ = fs::remove_file(self.doc_file(&folder, &id));
+            }
+        }
+        let _ = self.conn.execute("DELETE FROM docs WHERE path = ?1", params![path]);
+        let _ = self
+            .conn
+            .execute("DELETE FROM drafts WHERE path = ?1", params![path]);
+    }
+
+    pub fn delete_folder(&self, path: &str) {
+        let prefix = format!("{path}/");
+        let ids: Vec<String> = self
+            .docs()
+            .into_iter()
+            .filter(|d| d.path == path || d.path.starts_with(&prefix))
+            .map(|d| d.path)
+            .collect();
+        for id in ids {
+            self.delete_doc(&id);
+        }
+        for f in self.folders().into_iter().filter(|f| *f == path || f.starts_with(&prefix)) {
+            let _ = self.conn.execute("DELETE FROM folders WHERE path = ?1", params![f]);
+        }
+    }
+
+    /* ---- 附件 ---- */
+
+    pub fn attachments(&self) -> Vec<AttachRow> {
+        let mut st = match self.conn.prepare(
+            "SELECT id, name, mime, size, created, coalesce(path, ''), coalesce(ext, ''), coalesce(salt, x'') FROM attachments ORDER BY created DESC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let rows = st.query_map([], |r| {
+            Ok(AttachRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                mime: r.get(2)?,
+                size: r.get(3)?,
+                mtime: r.get(4)?,
+                path: r.get(5)?,
+                ext: r.get(6)?,
+                salt: r.get(7)?,
+            })
+        });
+        match rows {
+            Ok(it) => it.flatten().collect(),
+            Err(_) => vec![],
+        }
+    }
+
+    pub fn attachment_by_name(&self, name: &str) -> Option<AttachRow> {
+        self.conn
+            .query_row(
+                "SELECT id, name, mime, size, created, coalesce(path, ''), coalesce(ext, ''), coalesce(salt, x'') FROM attachments WHERE name = ?1 LIMIT 1",
+                params![name],
+                |r| {
+                    Ok(AttachRow {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        mime: r.get(2)?,
+                        size: r.get(3)?,
+                        mtime: r.get(4)?,
+                        path: r.get(5)?,
+                        ext: r.get(6)?,
+                        salt: r.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn attachment_by_id(&self, id: &str) -> Option<AttachRow> {
+        self.conn
+            .query_row(
+                "SELECT id, name, mime, size, created, coalesce(path, ''), coalesce(ext, ''), coalesce(salt, x'') FROM attachments WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(AttachRow {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        mime: r.get(2)?,
+                        size: r.get(3)?,
+                        mtime: r.get(4)?,
+                        path: r.get(5)?,
+                        ext: r.get(6)?,
+                        salt: r.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// 附件在磁盘上的绝对路径（新库看 path，老库还没搬的返回 None）
+    pub fn attachment_file(&self, vault: &Path, id: &str) -> Option<PathBuf> {
+        let row = self.attachment_by_id(id)?;
+        if row.path.is_empty() {
+            return None;
+        }
+        join_rel(vault, &row.path).ok().filter(|p| p.is_file())
+    }
+
+    /// 读附件字节：读盘并解密；老库（path 为空）回落到 BLOB
+    pub fn attachment_bytes(&self, vault: &Path, id: &str) -> Option<Vec<u8>> {
+        let row = self.attachment_by_id(id)?;
+        if let Some(p) = self.attachment_file(vault, id) {
+            if let Ok(blob) = fs::read(&p) {
+                if row.salt.is_empty() {
+                    // 还没迁移的老库明文文件
+                    return Some(blob);
+                }
+                if let Ok(plain) = docfile::open(docfile::ATT_DOMAIN, &row.salt, id, &blob) {
+                    return Some(plain);
+                }
+            }
+        }
+        self.conn
+            .query_row(
+                "SELECT data FROM attachments WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
+    fn unique_attach_id(&self) -> String {
+        let mut n = 0;
+        loop {
+            let id = format!("a{:x}{:02x}", now_millis(), n);
+            if self.attachment_by_id(&id).is_none() {
+                return id;
+            }
+            n += 1;
+        }
+    }
+
+    fn unique_attach_name(&self, name: &str) -> String {
+        if self.attachment_by_name(name).is_none() {
+            return name.to_string();
+        }
+        let (st, ext) = match name.rsplit_once('.') {
+            Some((a, b)) => (a.to_string(), format!(".{b}")),
+            None => (name.to_string(), String::new()),
+        };
+        for i in 1..1000 {
+            let c = format!("{st} ({i}){ext}");
+            if self.attachment_by_name(&c).is_none() {
+                return c;
+            }
+        }
+        name.to_string()
+    }
+
+    /// 附件落盘的相对路径：attachments/images/年/月/日/<id>.dd
+    /// 和正文同一套密文文件、同一个扩展名
+    fn attach_rel_path(id: &str) -> String {
+        let (y, m, d) = ymd_today();
+        format!("attachments/images/{y:04}/{m:02}/{d:02}/{id}.dd")
+    }
+
+    /// 新附件：加密写盘 + 只记元信息，库体积不跟着图片涨
+    pub fn add_attachment(&self, vault: &Path, name: &str, mime: &str, data: &[u8]) -> AttachRow {
+        let id = self.unique_attach_id();
+        let name = self.unique_attach_name(name);
+        let ext = docfile::ext_of(&name);
+        let rel = Self::attach_rel_path(&id);
+        let abs = match join_rel(vault, &rel) {
+            Ok(p) => p,
+            Err(_) => vault.join("attachments").join(&name),
+        };
+        if let Some(p) = abs.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let salt = docfile::new_salt();
+        if let Ok(blob) = docfile::seal(docfile::ATT_DOMAIN, &salt, &id, data) {
+            let _ = docfile::write_atomic(&abs, &blob);
+        }
+        let now = now_secs();
+        let _ = self.conn.execute(
+            "INSERT INTO attachments(id, name, mime, ext, size, sha, salt, data, created, path)
+             VALUES(?1, ?2, ?3, ?4, ?5, '', ?6, NULL, ?7, ?8)",
+            params![id, name, mime, ext, data.len() as i64, salt, now, rel],
+        );
+        AttachRow {
+            id,
+            name,
+            mime: mime.to_string(),
+            ext,
+            salt,
+            size: data.len() as i64,
+            mtime: now,
+            path: rel,
+        }
+    }
+
+    /// 老库迁移：把 data BLOB 搬到 attachments/images/…，写回 path，并清空 BLOB
+    /// 老附件补 `.dd`：早期附件是按 `<id>` 裸名落盘的，统一改名成 `<id>.dd` 并把 path 写回。
+    /// 只动「旧文件确实在、新文件还不存在」的行；改不动的保留原 path，读取照样按 path 走。
+    pub fn normalize_attachment_paths(&self, vault: &Path) -> usize {
+        let rows: Vec<(String, String)> = {
+            let mut st = match self.conn.prepare(
+                "SELECT id, path FROM attachments
+                 WHERE coalesce(path, '') <> '' AND path NOT LIKE '%.dd'",
+            ) {
+                Ok(s) => s,
+                Err(_) => return 0,
+            };
+            st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        };
+        let mut moved = 0;
+        for (id, rel) in rows {
+            let Ok(old) = join_rel(vault, &rel) else { continue };
+            let new_rel = format!("{rel}.dd");
+            let Ok(new) = join_rel(vault, &new_rel) else { continue };
+            if new.exists() || !old.is_file() {
+                continue;
+            }
+            if let Some(p) = new.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            if fs::rename(&old, &new).is_ok() {
+                let _ = self.conn.execute(
+                    "UPDATE attachments SET path = ?2 WHERE id = ?1",
+                    params![id, new_rel],
+                );
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// 老库迁移：把 data BLOB 加密搬到 attachments/images/…，写回 path，并清空 BLOB
+    pub fn migrate_attachments(&self, vault: &Path) -> usize {
+        let rows: Vec<(String, Vec<u8>)> = {
+            let mut st = match self.conn.prepare(
+                "SELECT id, data FROM attachments
+                 WHERE data IS NOT NULL AND length(data) > 0 AND coalesce(path, '') = ''",
+            ) {
+                Ok(s) => s,
+                Err(_) => return 0,
+            };
+            st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        };
+        let mut moved = 0;
+        for (id, data) in rows {
+            let rel = Self::attach_rel_path(&id);
+            let abs = match join_rel(vault, &rel) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            if let Some(p) = abs.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            let salt = self
+                .attachment_by_id(&id)
+                .map(|a| if a.salt.is_empty() { docfile::new_salt() } else { a.salt })
+                .unwrap_or_else(docfile::new_salt);
+            let Ok(blob) = docfile::seal(docfile::ATT_DOMAIN, &salt, &id, &data) else {
+                continue;
+            };
+            if abs.is_file() || docfile::write_atomic(&abs, &blob).is_ok() {
+                let _ = self.conn.execute(
+                    "UPDATE attachments SET path = ?2, data = NULL, salt = ?3 WHERE id = ?1",
+                    params![id, rel, salt],
+                );
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            // BLOB 挪走后把库里腾出来的页真正还给磁盘
+            let _ = self.conn.execute_batch("VACUUM;");
+        }
+        moved
+    }
+
+    pub fn delete_attachment(&self, vault: &Path, id: &str) {
+        if let Some(p) = self.attachment_file(vault, id) {
+            let _ = fs::remove_file(p);
+        }
+        let _ = self
+            .conn
+            .execute("DELETE FROM attachments WHERE id = ?1", params![id]);
+    }
+
+    /* ---- 引用统计 ---- */
+
+    /// 全库正文（算引用只用内容，不必取别的列）
+    pub fn doc_contents(&self) -> Vec<String> {
+        let mut st = match self.conn.prepare("SELECT path FROM docs") {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let paths: Vec<String> = match st.query_map([], |r| r.get::<_, String>(0)) {
+            Ok(it) => it.flatten().collect(),
+            Err(_) => return vec![],
+        };
+        paths
+            .iter()
+            .filter_map(|p| self.doc_content(p))
+            .collect()
+    }
+
+    /// 正文是否引用了这个附件：新写法 docimg://@id、WebView 地址、老写法 attachments/<文件名> 都算
+    pub fn refers_to(content: &str, a: &AttachRow) -> bool {
+        if content.contains(&format!("docimg://@{}", a.id))
+            || content.contains(&format!("docimg://{}", a.id))
+            || content.contains(&format!("docimg.localhost/att/{}", a.id))
+        {
+            return true;
+        }
+        !a.name.is_empty() && content.contains(&format!("attachments/{}", a.name))
+    }
+
+    /// 每个附件被多少篇文档引用（按文档篇数计，同一篇里用两次只算一篇）
+    pub fn ref_counts(&self) -> Vec<(String, i64)> {
+        let docs = self.doc_contents();
+        self.attachments()
+            .into_iter()
+            .map(|a| {
+                let n = docs.iter().filter(|c| Self::refers_to(c, &a)).count() as i64;
+                (a.id, n)
+            })
+            .collect()
+    }
+
+    /// 某目录下的所有文档路径（含子目录）；`dir` 为空表示全库
+    pub fn doc_paths_under(&self, dir: &str) -> Vec<String> {
+        let dir = dir.trim_matches('/');
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        let mut st = match self.conn.prepare("SELECT path FROM docs") {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        match st.query_map([], |r| r.get::<_, String>(0)) {
+            Ok(it) => it
+                .flatten()
+                .filter(|p| dir.is_empty() || *p == dir || p.starts_with(&prefix))
+                .collect(),
+            Err(_) => vec![],
+        }
+    }
+
+    /// 删文档之后收拾现场：这些附件如果全库再没人引用，连文件一起删掉
+    pub fn purge_unused(&self, vault: &Path, ids: &[String]) -> Vec<String> {        let docs = self.doc_contents();
+        let mut gone = vec![];
+        for id in ids {
+            let a = match self.attachment_by_id(id) {
+                Some(a) => a,
+                None => continue,
+            };
+            if docs.iter().any(|c| Self::refers_to(c, &a)) {
+                continue;
+            }
+            self.delete_attachment(vault, id);
+            gone.push(a.name);
+        }
+        gone
+    }
+
+    /// 附件库里「清理未引用」：全库扫一遍，把零引用的全删掉
+    pub fn purge_orphans(&self, vault: &Path) -> Vec<String> {
+        let ids: Vec<String> = self
+            .ref_counts()
+            .into_iter()
+            .filter(|(_, n)| *n == 0)
+            .map(|(id, _)| id)
+            .collect();
+        self.purge_unused(vault, &ids)
+    }
+
+    /* ---- 草稿（缓存） ---- */
+
+    pub fn draft_put(&self, path: &str, content: &str) {
+        let _ = self.conn.execute(
+            "INSERT INTO drafts(path, content, updated) VALUES(?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET content = excluded.content, updated = excluded.updated",
+            params![path, content, now_secs()],
+        );
+    }
+
+    pub fn draft_get(&self, path: &str) -> Option<DraftRow> {
+        self.conn
+            .query_row(
+                "SELECT content, updated FROM drafts WHERE path = ?1",
+                params![path],
+                |r| {
+                    Ok(DraftRow {
+                        content: r.get(0)?,
+                        updated: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn draft_clear(&self, path: &str) {
+        let _ = self
+            .conn
+            .execute("DELETE FROM drafts WHERE path = ?1", params![path]);
+    }
+
+    pub fn draft_count(&self) -> i64 {
+        self.conn
+            .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    /* ---- 统计 ---- */
+
+    pub fn stats(&self) -> (i64, i64, i64) {
+        let docs: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM docs", [], |r| r.get(0))
+            .unwrap_or(0);
+        let size: i64 = self
+            .conn
+            .query_row("SELECT coalesce(sum(size), 0) FROM docs", [], |r| r.get(0))
+            .unwrap_or(0)
+            + self
+                .conn
+                .query_row("SELECT coalesce(sum(size), 0) FROM attachments", [], |r| r.get(0))
+                .unwrap_or(0);
+        let attach: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM attachments", [], |r| r.get(0))
+            .unwrap_or(0);
+        (docs, size, attach)
+    }
+
+    /* ---- 与磁盘互转 ---- */
+    /* ---- 导出为可读 Markdown ---- */
+
+    /// 把整库导出成普通 Markdown：<dest>/<原路径>.md，附件解密成 <dest>/attachments/images/<id><扩展名>
+    /// documents/ 现在是密文正文存储，想拿出去看/给别的编辑器用就走这里
+    pub fn export_bundle(&self, dest: &Path) -> Result<(u32, u32), String> {
+        fs::create_dir_all(dest).map_err(|e| format!("创建导出目录失败：{e}"))?;
+        let atts = self.attachments();
+        let att_root = dest.join("attachments").join("images");
+        let mut files = 0u32;
+        for a in &atts {
+            let Some(bytes) = self.attachment_bytes(&self.vault, &a.id) else {
+                continue;
+            };
+            let name = format!("{}{}", a.id, if a.ext.is_empty() { String::new() } else { a.ext.clone() });
+            let to = att_root.join(&name);
+            if let Some(p) = to.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            if fs::write(&to, bytes).is_ok() {
+                files += 1;
+            }
+        }
+
+        let mut docs = 0u32;
+        for d in self.docs() {
+            let content = self.doc_content(&d.path).unwrap_or_default();
+            let abs = join_rel(dest, &d.path)?;
+            let md_dir = abs.parent().unwrap_or(dest).to_path_buf();
+            let mut out = content;
+            for a in &atts {
+                let canon = format!("docimg://@{}", a.id);
+                let bare = format!("docimg://{}", a.id);
+                if !out.contains(&canon) && !out.contains(&bare) {
+                    continue;
+                }
+                let name = format!("{}{}", a.id, if a.ext.is_empty() { String::new() } else { a.ext.clone() });
+                let link = if a.path.is_empty() {
+                    format!("attachments/{}", a.name)
+                } else {
+                    rel_link(&md_dir, &att_root.join(&name))
+                };
+                out = out.replace(&canon, &link);
+                out = out.replace(&bare, &link);
+            }
+            if let Some(p) = abs.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            fs::write(&abs, out).map_err(|e| format!("写入 {} 失败：{e}", d.path))?;
+            docs += 1;
+        }
+        Ok((docs, files))
+    }
+}
+
+/// 只在加密版编译/运行时验证：明文库就地加密、错密钥打不开、对密钥可重开
+#[cfg(all(test, feature = "sqlcipher"))]
+mod crypto_tests {
+    use super::*;
+
+    const KEY: &str = "8f1c2a9b4ed3075a6c1f0b9d2e846a35c7d91b04f6a2e85c3d7019b4a6e2c80f";
+    const WRONG: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    #[test]
+    fn plaintext_db_is_rekeyed_and_needs_the_key() {
+        let dir = std::env::temp_dir().join(format!("dd-crypto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("library.db");
+
+        // 1) 先造一个明文库
+        {
+            let lib = Library::open(&p).unwrap();
+            lib.put_doc("a.md", "# 明文").unwrap();
+            assert_eq!(lib.doc_count(), 1);
+        }
+
+        // 2) 带密钥打开：应当就地 rekey 成密文，且内容还在
+        {
+            let lib = Library::open_with_pass(&p, KEY).unwrap();
+            assert_eq!(lib.doc_count(), 1);
+            assert_eq!(lib.doc_content("a.md").as_deref(), Some("# 明文"));
+        }
+
+        // 3) 文件头已经不是明文 SQLite
+        let head = std::fs::read(&p).unwrap();
+        assert_ne!(&head[..16], b"SQLite format 3\0", "库没有被加密");
+
+        // 4) 错误密钥必须打不开
+        assert!(Library::open_with_pass(&p, WRONG).is_err(), "错密钥竟然打开了密文库");
+
+        // 5) 正确密钥可以再次打开
+        let lib = Library::open_with_pass(&p, KEY).unwrap();
+        assert_eq!(lib.doc_count(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+}
+
+/// 附件引用统计与「删文档顺手回收没人用的图」
+/* ------------------------------- 门锁（库内） ------------------------------- */
+
+/// 访问密码与密保：只存派生值，不存明文；整行存在库内，库一加密就跟着加密
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Security {
+    #[serde(default)]
+    pub created: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_salt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_iter: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rec_question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rec_salt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rec_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rec_iter: Option<i64>,
+}
+
+impl Library {
+    pub fn security_get(&self) -> Option<Security> {
+        self.conn
+            .query_row(
+                "SELECT created, access_salt, access_hash, access_iter, \
+                 rec_question, rec_salt, rec_hash, rec_iter FROM security WHERE id = 1",
+                [],
+                |r| {
+                    Ok(Security {
+                        created: r.get(0)?,
+                        access_salt: r.get(1)?,
+                        access_hash: r.get(2)?,
+                        access_iter: r.get(3)?,
+                        rec_question: r.get(4)?,
+                        rec_salt: r.get(5)?,
+                        rec_hash: r.get(6)?,
+                        rec_iter: r.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn security_set(&self, s: &Security) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO security (id, created, access_salt, access_hash, access_iter, \
+                 rec_question, rec_salt, rec_hash, rec_iter) VALUES (1,?,?,?,?,?,?,?,?) \
+                 ON CONFLICT(id) DO UPDATE SET created=excluded.created, \
+                 access_salt=excluded.access_salt, access_hash=excluded.access_hash, \
+                 access_iter=excluded.access_iter, rec_question=excluded.rec_question, \
+                 rec_salt=excluded.rec_salt, rec_hash=excluded.rec_hash, rec_iter=excluded.rec_iter",
+                params![
+                    s.created,
+                    s.access_salt,
+                    s.access_hash,
+                    s.access_iter,
+                    s.rec_question,
+                    s.rec_salt,
+                    s.rec_hash,
+                    s.rec_iter,
+                ],
+            )
+            .map_err(|e| format!("保存门锁失败：{e}"))?;
+        Ok(())
+    }
+}
+
+/* --------------------------- 加密 / 解密 / 换密码 --------------------------- */
+
+/// 库文件头是不是明文 SQLite（16 字节魔数）
+pub fn is_plain_db(path: &Path) -> bool {
+    use std::io::Read;
+    let mut f = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let mut head = [0u8; 16];
+    if f.read_exact(&mut head).is_err() {
+        return false;
+    }
+    &head == b"SQLite format 3\0"
+}
+
+/// 加密库文件头里的 16 字节 salt（base64）；明文库 / 空文件返回 None
+pub fn db_salt_of(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).ok()?;
+    let mut head = [0u8; 16];
+    f.read_exact(&mut head).ok()?;
+    if &head == b"SQLite format 3\0" {
+        return None;
+    }
+    const B: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(24);
+    for c in head.chunks(3) {
+        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(B[(n >> 18) as usize & 63] as char);
+        out.push(B[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { B[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { B[n as usize & 63] as char } else { '=' });
+    }
+    Some(out)
+}
+
+fn sql_quote(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+/// 用一个口令试着打开库并读一下结构：能读通才是真口令
+pub fn verify_file(path: &Path, pass: &str) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let conn = match Connection::open(path) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let _ = conn.execute_batch(&format!("PRAGMA key = '{}';", sql_quote(pass)));
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .is_ok()
+}
+
+/// 把一个库文件从「明文 / 某口令」转成「明文 / 另一口令」：
+/// `from = None` 表示现在没有密码，`to = None` 表示转成明文。
+/// 走 sqlcipher_export 到临时文件再整文件替换，避免 PRAGMA rekey 在 WAL 下的坑。
+#[cfg(feature = "sqlcipher")]
+pub fn convert_file(path: &Path, from: Option<&str>, to: Option<&str>) -> Result<(), String> {
+    let conn = Connection::open(path).map_err(|e| format!("打开数据库失败：{e}"))?;
+    if let Some(p) = from {
+        if p.is_empty() {
+            return Err("旧密码不能为空".into());
+        }
+        conn.execute_batch(&format!("PRAGMA key = '{}';", sql_quote(p)))
+            .map_err(|e| format!("设置旧密钥失败：{e}"))?;
+    }
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_err(|_| "原密码不对，打不开这个文档库".to_string())?;
+    // WAL 里还有没落盘的内容，先 checkpoint 成单文件
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let _: String = conn
+        .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+        .unwrap_or_default();
+
+    let tmp = path.with_extension("rekey-tmp");
+    let _ = fs::remove_file(&tmp);
+    let tmp_s = tmp.to_string_lossy().replace('\'', "''");
+    let key_clause = match to {
+        Some(p) if !p.is_empty() => format!("KEY '{}'", sql_quote(p)),
+        _ => "KEY ''".to_string(),
+    };
+    let sql = format!(
+        "ATTACH DATABASE '{tmp_s}' AS target {key_clause};\n\
+         SELECT sqlcipher_export('target');\n\
+         DETACH DATABASE target;"
+    );
+    conn.execute_batch(&sql)
+        .map_err(|e| format!("转换数据库失败：{e}"))?;
+    drop(conn);
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{suffix}", path.to_string_lossy()));
+    }
+    fs::rename(&tmp, path).map_err(|e| format!("替换库文件失败：{e}"))?;
+
+    // 转完立刻验一遍，别把打不开的文件留在原地
+    let ok = match to {
+        Some(p) => verify_file(path, p),
+        None => is_plain_db(path),
+    };
+    if !ok {
+        return Err("转换后校验失败，库文件没有被正确写入".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod attach_tests {
+    use super::*;
+
+    #[test]
+    fn drop_only_attachments_nobody_else_uses() {
+        let dir = std::env::temp_dir().join(format!("dd-orphan-{}", now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = dir.join("vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        let lib = Library::open(&dir.join("library.db")).unwrap();
+
+        let a = lib.add_attachment(&vault, "a.png", "image/png", b"12345678");
+        let b = lib.add_attachment(&vault, "b.png", "image/png", b"abcdefgh");
+        let file_a = lib.attachment_file(&vault, &a.id).unwrap();
+        let file_b = lib.attachment_file(&vault, &b.id).unwrap();
+
+        lib.put_doc("笔记/one.md", &format!("![a](docimg://@{})", a.id))
+            .unwrap();
+        lib.put_doc(
+            "笔记/two.md",
+            &format!("![a](docimg://@{})![b](docimg://@{})", a.id, b.id),
+        )
+        .unwrap();
+
+        // a 被两篇引用、b 只被 two 引用
+        let counts: Vec<(String, i64)> = lib.ref_counts();
+        assert_eq!(counts.iter().find(|(id, _)| id == &a.id).unwrap().1, 2);
+        assert_eq!(counts.iter().find(|(id, _)| id == &b.id).unwrap().1, 1);
+
+        // 删掉 two：b 没人要了，a 还有 one 在用
+        lib.delete_doc("笔记/two.md");
+        let gone = lib.purge_unused(&vault, &[a.id.clone(), b.id.clone()]);
+        assert_eq!(gone.len(), 1, "只该回收 b");
+        assert!(file_a.is_file(), "还被引用的 a 不能删文件");
+        assert!(!file_b.is_file(), "没人引用的 b 文件应被删除");
+        assert!(lib.attachment_by_id(&b.id).is_none(), "b 记录也应删除");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 附件密文文件与正文统一用 .dd，老的无扩展名文件在打开库时补名
+#[cfg(test)]
+mod attach_dd_tests {
+    use super::*;
+
+    #[test]
+    fn attachment_files_use_dd_and_legacy_names_are_fixed() {
+        let dir = std::env::temp_dir().join(format!("dd-att-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = dir.join("vault");
+        let db = vault.join(".desktopdocs").join("library.db");
+        let lib = Library::open(&db).unwrap();
+
+        // 1) 新附件落盘就带 .dd，能读回原字节
+        let a = lib.add_attachment(&vault, "pic.png", "image/png", b"hello");
+        assert!(a.path.ends_with(".dd"), "新附件没带 .dd：{}", a.path);
+        let abs = join_rel(&vault, &a.path).unwrap();
+        assert!(abs.is_file());
+        assert_eq!(lib.attachment_bytes(&vault, &a.id).as_deref(), Some(&b"hello"[..]));
+
+        // 2) 造一个老命名（裸 id）的附件：文件去掉 .dd，库里 path 也回写
+        let legacy_rel = a.path.trim_end_matches(".dd").to_string();
+        let legacy_abs = join_rel(&vault, &legacy_rel).unwrap();
+        std::fs::rename(&abs, &legacy_abs).unwrap();
+        lib.conn
+            .execute(
+                "UPDATE attachments SET path = ?2 WHERE id = ?1",
+                params![a.id, legacy_rel],
+            )
+            .unwrap();
+        assert!(lib.attachment_file(&vault, &a.id).is_some(), "老命名文件应当仍能读");
+
+        // 3) 补名：裸 id -> id.dd，库里的 path 跟着改，字节还读得出来
+        assert_eq!(lib.normalize_attachment_paths(&vault), 1);
+        assert!(!legacy_abs.exists());
+        let now = lib.attachment_by_id(&a.id).unwrap().path;
+        assert!(now.ends_with(".dd"), "补名后 path 应带 .dd：{now}");
+        assert_eq!(lib.attachment_bytes(&vault, &a.id).as_deref(), Some(&b"hello"[..]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

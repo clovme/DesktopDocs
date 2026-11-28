@@ -1,0 +1,939 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type {
+  ApiClient,
+  Attachment,
+  DataDirs,
+  GitInfo,
+  GitRepoState,
+  GitSyncInfo,
+  Security,
+  Settings,
+  SyncOutcome,
+  TreeNode,
+  VaultProbe,
+} from "./types";
+
+export const isTauri =
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/* ==========================================================================
+   浏览器演示数据（pnpm dev 直接开网页也能看到完整界面）
+   ========================================================================== */
+
+const DEMO_MD: Record<string, string> = {
+  "笔记/技术/Milkdown 集成方案.md": `# Milkdown 集成方案
+
+**作者**：我 · **阅读**约 6 分钟 · **标签** 编辑器 架构
+
+本地优先：所有文档、附件、索引与日志都存放在用户选定的数据文件夹内，随时可以整体拷走或迁移到另一块硬盘。桌面端以 Tauri 2 + Vue 3 搭建，编辑器内核选择 Milkdown，看重它对 ProseMirror 的封装与 Markdown 的双向保真。
+
+目标很明确：像写纸一样写 Markdown，看不见语法符号，也不丢失格式。
+
+## 一、背景
+
+团队长期用 Typora 记笔记，最大的痛点是：
+
+- 一次只能开一个窗口，多文档来回切成本高；
+- 目录只有一层，项目资料和日记混在一起；
+- 附件散落在各个文件夹，迁移时经常断链。
+
+> 我们要的不是另一个 Markdown 编辑器，而是一个能装下整座资料库的桌面工作台。
+
+## 二、方案对比
+
+| 方案 | 渲染质量 | 扩展成本 | 结论 |
+| --- | --- | --- | --- |
+| Milkdown | 所见即所得，中文排版好 | 插件体系清晰 | 采用 |
+| TipTap | 需自行维护 Markdown 序列化 | 较低 | 备选 |
+| CodeMirror 6 双栏 | 源码 + 预览，割裂感强 | 低 | 不采用 |
+
+## 三、核心接入
+
+初始化只需三件事：\`rootCtx\` 指定挂载节点、\`defaultValueCtx\` 注入文档内容、再挂上主题与插件。
+
+\`\`\`ts
+import { Editor, rootCtx, defaultValueCtx } from "@milkdown/kit/core";
+import { commonmark } from "@milkdown/kit/preset/commonmark";
+
+const editor = await Editor.make()
+  .config((ctx) => {
+    ctx.set(rootCtx, "#editor");
+    ctx.set(defaultValueCtx, markdown);
+  })
+  .use(commonmark)
+  .create();
+\`\`\`
+
+需要注意的两点：
+
+1. 首次渲染是异步的，容器必须已经挂载；
+2. 切换文档时重建实例，比反复 \`replaceAll\` 更稳。
+
+## 四、待办
+
+- [x] 目录多层级与拖拽移动
+- [x] 附件库与引用追踪
+- [x] 数据库加密与访问密钥
+- [ ] 全文检索（倒排索引 + 中文分词）
+- [ ] 版本历史与差异对比
+
+## 五、风险
+
+- Markdown 与 ProseMirror 模型并非完全等价，复杂表格可能丢格式；
+- 中文断行与标点挤压需要额外配置 \`linebreak\`；
+- 大文档（> 5000 行）需要分片渲染，否则首次加载偏慢。
+`,
+  "笔记/技术/产品需求文档.md": `# 产品需求文档 · v0.2
+
+## 一句话定位
+
+给写作者用的本地文档工作台：所有内容留在自己的硬盘上，不联网也能完整工作。
+
+## 核心需求
+
+- 目录任意层级，支持拖拽与批量移动
+- 编辑器所见即所得，Markdown 双向保真
+- 附件统一管理，图片直接粘贴入库
+- 数据文件夹可整体迁移，换电脑即插即用
+- 数据库加密，启动需解锁
+
+## 不做的事
+
+1. 不做多人实时协作
+2. 不做云端同步（只提供手动备份）
+3. 不做移动端
+`,
+  "笔记/技术/UI 设计规范.md": `# UI 设计规范
+
+## 色彩
+
+主色墨紫 \`#5F53D6\`，纸白底 \`#FFFFFF\`，面板 \`#F8F6F2\`，分隔线 \`#E5E1D8\`。
+
+## 字号
+
+- 正文 16px / 行高 1.85
+- 界面文字 12–13px
+- 标题使用衬线体，界面使用无衬线体
+
+## 间距
+
+以 4 为基数：4 / 8 / 12 / 16 / 24 / 32。
+
+> 克制的意思不是少放东西，而是每个元素都有理由。
+`,
+  "笔记/日常/快捷键清单.md": `# 快捷键清单
+
+| 操作 | Windows | macOS |
+| --- | --- | --- |
+| 搜索文档 | Ctrl + K | ⌘ + K |
+| 新建文档 | Ctrl + N | ⌘ + N |
+| 快速保存 | Ctrl + S | ⌘ + S |
+| 切换主题 | Ctrl + Shift + T | ⌘ + ⇧ + T |
+| 附件库 | Ctrl + Shift + A | ⌘ + ⇧ + A |
+
+选中多篇文档后按 Ctrl 点击可批量移动，右键菜单里也有“移动到…”。
+`,
+  "项目/DesktopDocs/设计/图标草图.md": `# 图标草图
+
+方形圆角底，紫色渐变，中间一个折线 M，底部一条短横线暗示“纸面”。
+
+- 32px：只保留 M 折线
+- 128px 以上：可加内阴影
+- 深浅两种底：浅底用紫色，深底用浅紫描边
+`,
+  "项目/DesktopDocs/设计/界面评审记录.md": `# 界面评审记录
+
+## 第一轮
+
+三栏布局通过，但目录只有一层，管理起来很别扭。
+
+## 第二轮
+
+改成多级树 + 拖拽 + 批量移动，去掉界面上的“数据文件夹”入口，全部收进设置。
+
+## 第三轮
+
+加了解锁页、附件库和安全设置，附件可以直接拖进窗口上传。
+`,
+  "项目/DesktopDocs/开发/2026 Q4 规划.md": `# 2026 Q4 规划
+
+## 十月
+
+- 编辑器内核接入
+- 目录树与文件操作
+
+## 十一月
+
+- 附件库
+- 设置与存储迁移
+- 应用锁
+
+## 十二月
+
+- 全文检索
+- 版本历史
+`,
+  "日记/2026-11-27.md": `# 2026-11-27
+
+今天把界面稿定了。三栏的结构没变，但目录从一层变成真正的树，拖一下就能把文档挪到别的文件夹，心里踏实多了。
+
+加密那块想了很久：数据库用 SQLCipher，密钥从访问密钥派生，这样换机器只要带着数据文件夹和密钥就能打开。
+`,
+};
+
+const DEMO_DIRS = [
+  "笔记",
+  "笔记/技术",
+  "笔记/日常",
+  "项目",
+  "项目/DesktopDocs",
+  "项目/DesktopDocs/设计",
+  "项目/DesktopDocs/开发",
+  "日记",
+  "素材库",
+];
+
+const DEMO_ATTACH: Attachment[] = [
+  {
+    path: "attachments/Markdown 语法速查.pdf",
+    name: "Markdown 语法速查.pdf",
+    size: 471859,
+    kind: "pdf",
+    mtime: 1763737200,
+    rel: "attachments/Markdown 语法速查.pdf",
+  },
+  {
+    path: "attachments/界面草图.png",
+    name: "界面草图.png",
+    size: 889192,
+    kind: "image",
+    mtime: 1763712000,
+    rel: "attachments/界面草图.png",
+  },
+  {
+    path: "attachments/编辑器架构图.png",
+    name: "编辑器架构图.png",
+    size: 1258291,
+    kind: "image",
+    mtime: 1763688000,
+    rel: "attachments/编辑器架构图.png",
+  },
+  {
+    path: "attachments/存储设置截图.png",
+    name: "存储设置截图.png",
+    size: 655360,
+    kind: "image",
+    mtime: 1763598600,
+    rel: "attachments/存储设置截图.png",
+  },
+  {
+    path: "attachments/发布流程.png",
+    name: "发布流程.png",
+    size: 325632,
+    kind: "image",
+    mtime: 1763512200,
+    rel: "attachments/发布流程.png",
+  },
+  {
+    path: "attachments/封面素材.jpg",
+    name: "封面素材.jpg",
+    size: 2936012,
+    kind: "image",
+    mtime: 1763425800,
+    rel: "attachments/封面素材.jpg",
+  },
+  {
+    path: "attachments/接口说明.pdf",
+    name: "接口说明.pdf",
+    size: 2516582,
+    kind: "pdf",
+    mtime: 1763339400,
+    rel: "attachments/接口说明.pdf",
+  },
+  {
+    path: "attachments/演示录屏.mp4",
+    name: "演示录屏.mp4",
+    size: 19503513,
+    kind: "video",
+    mtime: 1763253000,
+    rel: "attachments/演示录屏.mp4",
+  },
+];
+
+/* 内存态（浏览器演示） */
+const mem = {
+  files: { ...DEMO_MD } as Record<string, string>,
+  dirs: [...DEMO_DIRS],
+  attach: [...DEMO_ATTACH],
+  settings: {
+    vaultPath: "D:\\Docs\\Data",
+    theme: "light",
+    recentVaults: ["D:\\Docs\\Data"],
+    lastDoc: "笔记/技术/Milkdown 集成方案.md",
+    autoLockMinutes: 5,
+    lockOnStart: false,
+    helloEnabled: true,
+  } as Settings,
+  sec: null as Security | null,
+  /** 演示态的标签与星标 */
+  tags: {} as Record<string, string[]>,
+  stars: {} as Record<string, boolean>,
+  apis: {} as Record<string, boolean>,
+  clients: [] as ApiClient[],
+};
+
+function buildTree(): TreeNode {
+  const root: TreeNode = {
+    path: "",
+    name: "documents",
+    isDir: true,
+    children: [],
+    mtime: 0,
+    size: 0,
+  };
+  const ensure = (dir: string): TreeNode => {
+    if (!dir) return root;
+    let cur = root;
+    for (const part of dir.split("/")) {
+      let next = cur.children.find((c) => c.isDir && c.name === part);
+      if (!next) {
+        next = {
+          path: cur.path ? `${cur.path}/${part}` : part,
+          name: part,
+          isDir: true,
+          children: [],
+          mtime: 0,
+          size: 0,
+        };
+        cur.children.push(next);
+      }
+      cur = next;
+    }
+    return cur;
+  };
+  mem.dirs.forEach(ensure);
+  for (const p of Object.keys(mem.files)) {
+    const parts = p.split("/");
+    const name = parts.pop()!;
+    const parent = ensure(parts.join("/"));
+    parent.children.push({
+      path: p,
+      name,
+      isDir: false,
+      children: [],
+      mtime: 1763968800,
+      size: mem.files[p].length,
+      tags: mem.tags[p] ?? [],
+      starred: !!mem.stars[p],
+      api: !!mem.apis[p],
+    });
+  }
+  const sort = (n: TreeNode) => {
+    n.children.sort((a, b) =>
+      a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name, "zh")
+    );
+    n.children.forEach(sort);
+  };
+  sort(root);
+  return root;
+}
+
+/* ==========================================================================
+   对外 API：Tauri 走 Rust 命令，浏览器走内存演示
+   ========================================================================== */
+
+export async function loadSettings(): Promise<Settings> {
+  if (!isTauri) return { ...mem.settings };
+  return invoke<Settings>("load_settings");
+}
+
+export async function saveSettings(s: Settings): Promise<void> {
+  if (!isTauri) {
+    mem.settings = { ...s };
+    return;
+  }
+  await invoke("save_settings", { settings: s });
+}
+
+export async function pickFolder(title = "选择文档库文件夹"): Promise<string | null> {
+  if (!isTauri) return "D:\\Docs\\Data";
+  const picked = await open({ directory: true, multiple: false, title });
+  return typeof picked === "string" ? picked : null;
+}
+
+export async function initVault(path: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("open_vault", { path });
+}
+
+/** 这个文件夹还在不在（用来发现数据文件夹被删 / 移动） */
+export async function pathExists(path: string): Promise<boolean> {
+  if (!isTauri) return true;
+  return invoke<boolean>("path_exists", { path });
+}
+
+export async function scanTree(): Promise<TreeNode> {
+  if (!isTauri) return buildTree();
+  return invoke<TreeNode>("scan_tree");
+}
+
+export async function readDoc(path: string): Promise<string> {
+  if (!isTauri) return mem.files[path] ?? "";
+  return invoke<string>("read_doc", { path });
+}
+
+export async function writeDoc(path: string, content: string): Promise<void> {
+  if (!isTauri) {
+    mem.files[path] = content;
+    return;
+  }
+  await invoke("write_doc", { path, content });
+}
+
+/** 选择导出位置（另存为 Markdown） */
+export async function pickSaveMarkdown(defaultName: string): Promise<string | null> {
+  if (!isTauri) return null;
+  const picked = await save({
+    title: "导出 Markdown",
+    defaultPath: `${defaultName}.md`,
+    filters: [{ name: "Markdown", extensions: ["md"] }],
+  });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** 把文本写到任意路径（导出用，不经过文档库） */
+export async function writeTextFile(path: string, content: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("write_text_file", { path, content });
+}
+
+/** 把附件二进制写到任意路径（导出图片用） */
+export async function writeAttachmentFile(id: string, dest: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("write_attachment_file", { id, dest });
+}
+
+export async function createDoc(dir: string, name: string): Promise<string> {
+  if (!isTauri) {
+    const p = dir ? `${dir}/${name}` : name;
+    mem.files[p] = `# ${name.replace(/\.md$/, "")}\n\n`;
+    return p;
+  }
+  return invoke<string>("create_doc", { dir, name });
+}
+
+export async function createDir(dir: string, name: string): Promise<string> {
+  if (!isTauri) {
+    const p = dir ? `${dir}/${name}` : name;
+    mem.dirs.push(p);
+    return p;
+  }
+  return invoke<string>("create_dir", { dir, name });
+}
+
+export async function renamePath(path: string, newName: string): Promise<string> {
+  if (!isTauri) {
+    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const next = parent ? `${parent}/${newName}` : newName;
+    if (mem.files[path] !== undefined) {
+      mem.files[next] = mem.files[path];
+      delete mem.files[path];
+    }
+    mem.dirs = mem.dirs.map((d) => (d === path ? next : d.startsWith(`${path}/`) ? next + d.slice(path.length) : d));
+    return next;
+  }
+  return invoke<string>("rename_path", { path, newName });
+}
+
+export async function setDocTags(path: string, tags: string[]): Promise<void> {
+  if (!isTauri) {
+    mem.tags[path] = tags;
+    return;
+  }
+  await invoke("set_doc_tags", { path, tags });
+}
+
+export async function setDocStar(path: string, starred: boolean): Promise<void> {
+  if (!isTauri) {
+    mem.stars[path] = starred;
+    return;
+  }
+  await invoke("set_doc_star", { path, starred });
+}
+
+/** 标记 / 取消「可被 API 调用」 */
+export async function setDocApi(path: string, api: boolean): Promise<void> {
+  if (!isTauri) {
+    mem.apis[path] = api;
+    return;
+  }
+  await invoke("set_doc_api", { path, api });
+}
+
+/** 单篇文档：允不允许拷走正文 */
+export async function setDocApiCopy(path: string, copy: boolean): Promise<void> {
+  await invoke("set_doc_api_copy", { path, copy });
+}
+
+/** 单篇文档：允不允许下载原文件与附件（附件就是二进制，比拷贝更宽一档） */
+export async function setDocApiDownload(path: string, download: boolean): Promise<void> {
+  await invoke("set_doc_api_download", { path, download });
+}
+
+/* ---------- 接口连接 ---------- */
+
+export async function listApiClients(): Promise<ApiClient[]> {
+  if (!isTauri) return [...mem.clients];
+  return invoke<ApiClient[]>("api_clients");
+}
+
+export async function newApiClient(name = ""): Promise<ApiClient> {
+  if (!isTauri) {
+    const now = Math.floor(Date.now() / 1000);
+    const c: ApiClient = {
+      id: Math.random().toString(16).slice(2, 14),
+      token: `ddkey_${Math.random().toString(16).slice(2, 14)}${Math.random().toString(16).slice(2, 14)}`,
+      name: name.trim() || "未命名连接",
+      host: "",
+      created: now,
+      lastSeen: 0,
+      imports: 0,
+    };
+    mem.clients.unshift(c);
+    return c;
+  }
+  return invoke<ApiClient>("api_client_new", { name });
+}
+
+export async function renameApiClient(id: string, name: string): Promise<void> {
+  if (!isTauri) {
+    const c = mem.clients.find((x) => x.id === id);
+    if (c) c.name = name.trim() || c.name;
+    return;
+  }
+  await invoke("api_client_rename", { id, name });
+}
+
+export async function deleteApiClient(id: string): Promise<void> {
+  if (!isTauri) {
+    mem.clients = mem.clients.filter((x) => x.id !== id);
+    return;
+  }
+  await invoke("api_client_delete", { id });
+}
+
+/** 本地接口服务的真实状态：开关、端口、基础地址 */
+export interface ApiStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  base: string;
+}
+
+export async function apiStatus(): Promise<ApiStatus> {
+  if (!isTauri) {
+    return { enabled: false, running: false, port: 0, base: "" };
+  }
+  return invoke<ApiStatus>("api_status");
+}
+
+export async function movePath(path: string, targetDir: string): Promise<string> {
+  if (!isTauri) {
+    const name = path.split("/").pop()!;
+    const next = targetDir ? `${targetDir}/${name}` : name;
+    if (mem.files[path] !== undefined) {
+      mem.files[next] = mem.files[path];
+      delete mem.files[path];
+    }
+    mem.dirs = mem.dirs.map((d) =>
+      d === path ? next : d.startsWith(`${path}/`) ? next + d.slice(path.length) : d
+    );
+    return next;
+  }
+  return invoke<string>("move_path", { path, targetDir });
+}
+
+export async function deletePath(path: string): Promise<string[]> {
+  if (!isTauri) {
+    Object.keys(mem.files).forEach((k) => {
+      if (k === path || k.startsWith(`${path}/`)) delete mem.files[k];
+    });
+    mem.dirs = mem.dirs.filter((d) => d !== path && !d.startsWith(`${path}/`));
+    return [];
+  }
+  // 后端顺手回收「只被这篇（这些）文档引用」的附件，返回被一并删掉的附件名
+  return invoke<string[]>("delete_path", { path });
+}
+
+/** 附件列表（含每个附件被多少篇文档引用的计数） */
+export async function listAttachments(): Promise<Attachment[]> {
+  if (!isTauri) return [...mem.attach];
+  return invoke<Attachment[]>("list_attachments");
+}
+
+/** 清理所有零引用的附件，返回被删掉的名称 */
+export async function purgeOrphanAttachments(): Promise<string[]> {
+  if (!isTauri) return [];
+  return invoke<string[]>("purge_orphan_attachments");
+}
+
+export async function importAttachments(paths: string[]): Promise<Attachment[]> {
+  if (!isTauri) {
+    const added: Attachment[] = [];
+    paths.forEach((p) => {
+      const name = p.split(/[\\/]/).pop()!;
+      const a: Attachment = {
+        path: `attachments/${name}`,
+        name,
+        size: 1024 * 512,
+        kind: /\.(png|jpg|jpeg|gif|webp|svg)$/i.test(name) ? "image" : /\.(mp4|mov|webm)$/i.test(name) ? "video" : /\.pdf$/i.test(name) ? "pdf" : "other",
+        mtime: Math.floor(Date.now() / 1000),
+        rel: `attachments/${name}`,
+      };
+      mem.attach.unshift(a);
+      added.push(a);
+    });
+    return added;
+  }
+  return invoke<Attachment[]>("import_attachments", { paths });
+}
+
+/** 剪贴板图片：字节直接入库，返回带 id 的附件 */
+export async function importAttachmentBytes(name: string, bytes: number[]): Promise<Attachment> {
+  if (!isTauri) {
+    const a: Attachment = {
+      id: `demo${Date.now().toString(36)}`,
+      path: `docimg://@demo`,
+      name,
+      size: bytes.length,
+      kind: "image",
+      mtime: Math.floor(Date.now() / 1000),
+      rel: `docimg://@demo`,
+    };
+    mem.attach.unshift(a);
+    return a;
+  }
+  return invoke<Attachment>("import_attachment_bytes", { name, data: bytes });
+}
+
+/** 选择本地 Markdown 文件 */
+export async function pickMarkdownFiles(): Promise<string[]> {
+  if (!isTauri) return ["D:\\Downloads\\外部文档.md"];
+  const picked = await open({
+    multiple: true,
+    title: "选择要导入的 Markdown 文件",
+    filters: [{ name: "Markdown 文档", extensions: ["md", "markdown", "txt"] }],
+  });
+  if (!picked) return [];
+  return Array.isArray(picked) ? picked : [picked];
+}
+
+/** 把本地 Markdown 复制进文档库，返回相对路径 */
+export async function importDocs(paths: string[], dir: string): Promise<string[]> {
+  if (!isTauri) {
+    const out: string[] = [];
+    paths.forEach((p, i) => {
+      const name = p.split(/[\\/]/).pop() || `导入文档 ${i + 1}.md`;
+      const path = dir ? `${dir}/${name}` : name;
+      mem.files[path] = `# ${name.replace(/\.md$/i, "")}\n\n（从本地导入的演示内容）\n`;
+      out.push(path);
+    });
+    return out;
+  }
+  return invoke<string[]>("import_docs", { paths, dir });
+}
+
+export async function pickFiles(): Promise<string[]> {
+  if (!isTauri) return [];
+  const picked = await open({
+    multiple: true,
+    title: "选择要导入的文件",
+    filters: [
+      { name: "所有文件", extensions: ["*"] },
+      { name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp", "svg"] },
+    ],
+  });
+  if (!picked) return [];
+  return Array.isArray(picked) ? picked : [picked];
+}
+
+export async function deleteAttachment(path: string): Promise<void> {
+  if (!isTauri) {
+    mem.attach = mem.attach.filter((a) => a.path !== path);
+    return;
+  }
+  await invoke("delete_attachment", { path });
+}
+
+/** 附件在 WebView 里的可加载地址（由 Rust 的 docimg 协议从数据库取 BLOB） */
+export function attachmentUrl(id: string): string {
+  if (!isTauri) return "";
+  return `http://docimg.localhost/att/${id}`;
+}
+
+/** 文档 / 文件夹在镜像目录里的绝对路径 */
+export async function absPathOf(rel: string): Promise<string> {
+  if (!isTauri) return "";
+  return invoke<string>("resolve_path", { path: rel });
+}
+
+/** 这个绝对路径在磁盘上到底存不存在（文件或文件夹都算） */
+export async function fsExists(abs: string): Promise<boolean> {
+  if (!isTauri) return false;
+  return invoke<boolean>("fs_exists", { path: abs });
+}
+
+/** 挑一张本地图片（自定义背景用），返回绝对路径 */
+export async function pickImage(title = "选择背景图片"): Promise<string> {
+  if (!isTauri) return "";
+  const picked = await open({
+    multiple: false,
+    directory: false,
+    title,
+    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "avif"] }],
+  });
+  return typeof picked === "string" ? picked : "";
+}
+
+/** 本地绝对路径 → 能直接塞进 CSS / <img> 的地址（走 asset 协议，不用 base64） */
+export function fileUrl(abs: string): string {
+  if (!abs) return "";
+  if (!isTauri) return abs.replace(/\\/g, "/");
+  try {
+    return convertFileSrc(abs);
+  } catch {
+    return "";
+  }
+}
+
+/** 重新注册「显示 / 隐藏」全局快捷键；空串表示关掉。返回是否真正注册上 */
+export async function setToggleHotkey(accel: string): Promise<boolean> {
+  if (!isTauri) return false;
+  return invoke<boolean>("set_toggle_hotkey", { accel });
+}
+
+/** docimg://@id → 可直接放进 <img src> 的地址；其它相对路径退回 asset 协议 */export async function resolveAsset(rel: string): Promise<string> {
+  const m = /^docimg:\/\/@?([A-Za-z0-9_-]+)$/.exec(rel);
+  if (m) return attachmentUrl(m[1]);
+  if (!isTauri) return "";
+  try {
+    const abs = await invoke<string>("resolve_path", { path: rel });
+    const { convertFileSrc } = await import("@tauri-apps/api/core");
+    return convertFileSrc(abs);
+  } catch {
+    return "";
+  }
+}
+
+/** 打开附件：先由后端导出到 .desktopdocs/cache，再交给系统默认程序 */
+export async function openAttachment(rel: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("open_attachment", { path: rel });
+}
+
+/* ------------------------------- 草稿缓存 ------------------------------- */
+
+export async function draftSave(path: string, content: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("draft_save", { path, content });
+}
+
+export async function draftGet(path: string): Promise<{ content: string; updated: number } | null> {
+  if (!isTauri) return null;
+  return invoke<{ content: string; updated: number } | null>("draft_get", { path });
+}
+
+export async function draftClear(path: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("draft_clear", { path });
+}
+
+/* ------------------------------- 加密模式 ------------------------------- */
+
+/** 看一眼数据文件夹里的库：没有 / 明文 / 密文 / 读不出头，全靠文件头判断 */
+export async function vaultProbe(path?: string): Promise<VaultProbe> {
+  if (!isTauri)
+    return { path: "D:\\Docs\\Data", hasDb: true, dbState: "plain", sqlcipher: false };
+  return invoke<VaultProbe>("vault_probe", { path: path ?? null });
+}
+
+/** 用数据库密码打开库（明文库会在这一步被就地加密成密文库） */
+export async function unlockDb(password: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("unlock_db", { password });
+}
+
+/** 只校验数据库密码，不进内存 */
+export async function verifyDbPassword(password: string): Promise<boolean> {
+  if (!isTauri) return true;
+  return invoke<boolean>("verify_db_password", { password });
+}
+
+/** 明文库 → 密文库 */
+export async function encryptDb(password: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("encrypt_db", { password });
+}
+
+/** 密文库换密码（rekey） */
+export async function changeDbPassword(oldPwd: string, newPwd: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("change_db_password", { old: oldPwd, new: newPwd });
+}
+
+/** 密文库 → 明文库（清除数据库密码） */
+export async function decryptDb(password: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("decrypt_db", { password });
+}
+
+export async function lockDb(): Promise<void> {
+  if (!isTauri) return;
+  await invoke("lock_db");
+}
+
+/* --------------------------- Windows 凭据（记住数据库密码） --------------------------- */
+
+export async function credGet(): Promise<string | null> {
+  if (!isTauri) return null;
+  return invoke<string | null>("cred_get");
+}
+
+export async function credSet(password: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("cred_set", { password });
+}
+
+export async function credClear(): Promise<void> {
+  if (!isTauri) return;
+  await invoke("cred_clear");
+}
+
+/* --------------------------- 门锁（访问密码 / 密保，存库内） --------------------------- */
+
+export async function securityGet(): Promise<Security | null> {
+  if (!isTauri) return mem.sec;
+  return invoke<Security | null>("security_get");
+}
+
+export async function securitySet(s: Security): Promise<void> {
+  if (!isTauri) {
+    mem.sec = s;
+    return;
+  }
+  await invoke("security_set", { security: s });
+}
+
+/* ------------------------------- 导出 ------------------------------- */
+
+/** 导出成可读 Markdown（正文解密、附件按扩展名落成普通文件） */
+export async function exportDocs(dest: string): Promise<{ docs: number; files: number }> {
+  if (!isTauri) return { docs: 0, files: 0 };
+  return invoke<{ docs: number; files: number }>("export_docs", { dest });
+}
+
+export async function revealPath(path: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("reveal_path", { path });
+}
+
+export async function openExternal(path: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("open_path", { path });
+}
+
+export async function vaultStats(): Promise<{
+  docs: number;
+  size: number;
+  attachments: number;
+  drafts: number;
+}> {
+  if (!isTauri) {
+    return {
+      docs: Object.keys(mem.files).length,
+      size: Object.values(mem.files).reduce((a, b) => a + b.length, 0) + 62 * 1024 * 1024,
+      attachments: mem.attach.length,
+      drafts: 0,
+    };
+  }
+  return invoke("vault_stats");
+}
+
+/** 推荐的默认文档库位置（用户文档目录下的 DesktopDocs） */
+export async function defaultVault(): Promise<string> {
+  if (!isTauri) return "D:\\Docs\\Data";
+  return invoke<string>("default_vault_path");
+}
+
+/* --------------------------- 数据位置 / Git --------------------------- */
+
+/** 数据文件夹的两个可选位置：用户文档下、程序目录下 */
+export async function dataDirs(): Promise<DataDirs> {
+  if (!isTauri)
+    return {
+      documents: "D:\\Docs\\DesktopDocs",
+      program: "D:\\Apps\\DesktopDocs\\data",
+      programOk: true,
+      programNote: "浏览器演示",
+    };
+  return invoke<DataDirs>("data_dirs");
+}
+
+/** 按选定的位置把根目录建好（只建根目录，里面若克隆必须是空的） */
+export async function prepareDataDir(location: "documents" | "program"): Promise<string> {
+  if (!isTauri) return location === "program" ? "D:\\Apps\\DesktopDocs\\data" : "D:\\Docs\\DesktopDocs";
+  return invoke<string>("prepare_data_dir", { location });
+}
+
+/** 本机有没有装 git */
+export async function gitProbe(): Promise<GitInfo> {
+  if (!isTauri) return { installed: true, version: "git version 2.47.1 (演示)", exe: "C:\\Program Files\\Git\\cmd\\git.exe" };
+  return invoke<GitInfo>("git_probe");
+}
+
+/** 一个数据文件夹作为仓库的当前状态 */
+export async function gitRepoState(path?: string): Promise<GitRepoState> {
+  if (!isTauri)
+    return {
+      isRepo: true,
+      branch: "main",
+      remote: "https://github.com/clovme/DesktopDocsData.git",
+      dirty: 0,
+      ahead: 0,
+      behind: 0,
+      commitSubject: "同步 · DESKTOP · 2026-11-29 20:10",
+      commitTime: Date.now(),
+    };
+  return invoke<GitRepoState>("git_repo_state", { path: path ?? null });
+}
+
+/** 克隆远端仓库到指定位置（私有库由 git 自己弹登录窗） */
+export async function gitClone(url: string, path: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("git_clone", { url, path });
+}
+
+/** 立即同步：有改动就提交，配了推送就推；没改动跳过 */
+export async function gitSyncNow(): Promise<SyncOutcome> {
+  if (!isTauri) return { ok: true, skipped: true, blocked: false, committed: 0, pushed: false, message: "演示模式：本地没有改动" };
+  return invoke<SyncOutcome>("git_sync_now");
+}
+
+/** 立即拉取（本机有改动先提交） */
+export async function gitPullNow(): Promise<SyncOutcome> {
+  if (!isTauri) return { ok: true, skipped: true, blocked: false, committed: 0, pushed: false, message: "演示模式：已经是最新" };
+  return invoke<SyncOutcome>("git_pull_now");
+}
+
+/** 只改仓库地址 */
+export async function gitRemoteSet(url: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("git_remote_set", { url });
+}
+
+/** 最近一次自动同步的记录 */
+export async function gitLastSync(): Promise<GitSyncInfo | null> {
+  if (!isTauri) return null;
+  return invoke<GitSyncInfo | null>("git_last_sync");
+}

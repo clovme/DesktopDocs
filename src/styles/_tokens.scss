@@ -1,0 +1,166 @@
+// ==========================================================================
+// DesktopDocs · 设计令牌（SCSS）
+// 颜色通过 CSS 变量输出，保证运行时明暗主题切换；尺寸/字体用编译期变量。
+// ==========================================================================
+
+// ---------- 编译期尺寸 ----------
+$titlebar-h: 46px;
+$status-h: 28px;
+$sidebar-w: 292px;
+$inspector-w: 306px;
+
+$r-sm: 6px;
+$r-md: 9px;
+$r-lg: 12px;
+$r-xl: 16px;
+
+$gap-1: 4px;
+$gap-2: 8px;
+$gap-3: 12px;
+$gap-4: 16px;
+$gap-5: 24px;
+$gap-6: 32px;
+
+// ---------- 字体 ----------
+$serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+$sans: "Noto Sans SC", -apple-system, "Segoe UI", "Microsoft YaHei UI",
+  "PingFang SC", Roboto, sans-serif;
+$mono: "JetBrains Mono", "Cascadia Code", Consolas, "SF Mono", monospace;
+
+// ---------- 主题色板 ----------
+$light: (
+  brand: #5f53d6,
+  brand-2: #4e42c6,
+  brand-soft: #efedfc,
+  brand-ring: rgba(95, 83, 214, 0.18),
+  canvas: #e7e5e0,
+  canvas-2: #f2f0eb,
+  win: #ffffff,
+  panel: #f8f6f2,
+  panel-2: #f2efe8,
+  line: #e5e1d8,
+  line-2: #d8d3c7,
+  text: #1c1a16,
+  text-2: #55514a,
+  text-3: #8c877c,
+  ok: #2f8f5b,
+  star: #d9930b,
+  warn: #b4813a,
+  danger: #cf4549,
+  shadow-1: 0 1px 2px rgba(28, 26, 22, 0.04),
+  shadow-2: 0 10px 24px -14px rgba(28, 26, 22, 0.28),
+  shadow-3: 0 24px 60px -24px rgba(28, 26, 22, 0.4),
+);
+
+$dark: (
+  brand: #9c92ff,
+  brand-2: #b0a7ff,
+  brand-soft: rgba(156, 146, 255, 0.14),
+  brand-ring: rgba(156, 146, 255, 0.22),
+  canvas: #0e0e11,
+  canvas-2: #16161a,
+  win: #16161a,
+  panel: #1c1c21,
+  panel-2: #232329,
+  line: #2a2a31,
+  line-2: #3a3a44,
+  text: #e9e7e2,
+  text-2: #b4b0a8,
+  text-3: #79756d,
+  ok: #5cc08c,
+  star: #e2a93b,
+  warn: #d8a45c,
+  danger: #ff7b7f,
+  shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3),
+  shadow-2: 0 10px 24px -16px rgba(0, 0, 0, 0.7),
+  shadow-3: 0 24px 60px -20px rgba(0, 0, 0, 0.8),
+);
+
+// 共享色（不随主题变化）：品牌渐变
+$brand-grad: linear-gradient(150deg, #6e5fe8, #4a3ec2);
+$code-bg: #1b1a22;
+$code-fg: #e8e6f0;
+
+@mixin emit-vars($map) {
+  @each $name, $value in $map {
+    --#{$name}: #{$value};
+  }
+}
+
+:root {
+  @include emit-vars($light);
+  --titlebar-h: #{$titlebar-h};
+  --status-h: #{$status-h};
+  --serif: #{$serif};
+  --sans: #{$sans};
+  --mono: #{$mono};
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  @include emit-vars($dark);
+  color-scheme: dark;
+}
+
+// ---------- 外观 / 编辑器（设置页会写内联变量覆盖） ----------
+:root {
+  --ui-size: 13px;
+  --editor-font: #{$serif};
+  --editor-size: 16px;
+  --editor-line: 1.85;
+  --editor-gap: 14px;
+  --paper-w: 760px;
+}
+
+// 强调色：data-accent 只换品牌四色，其余色板不动
+[data-accent="blue"] {
+  --brand: #2f6fed;
+  --brand-2: #2560d8;
+  --brand-soft: #eaf1fe;
+  --brand-ring: rgba(47, 111, 237, 0.18);
+}
+[data-theme="dark"][data-accent="blue"] {
+  --brand: #8fb3ff;
+  --brand-2: #a6c4ff;
+  --brand-soft: rgba(143, 179, 255, 0.14);
+  --brand-ring: rgba(143, 179, 255, 0.22);
+}
+
+[data-accent="teal"] {
+  --brand: #0f9384;
+  --brand-2: #0b7d70;
+  --brand-soft: #e4f5f1;
+  --brand-ring: rgba(15, 147, 132, 0.18);
+}
+[data-theme="dark"][data-accent="teal"] {
+  --brand: #4fd3bf;
+  --brand-2: #6ee0ce;
+  --brand-soft: rgba(79, 211, 191, 0.13);
+  --brand-ring: rgba(79, 211, 191, 0.22);
+}
+
+[data-accent="amber"] {
+  --brand: #b4701b;
+  --brand-2: #9a5f12;
+  --brand-soft: #fbf1e2;
+  --brand-ring: rgba(180, 112, 27, 0.18);
+}
+[data-theme="dark"][data-accent="amber"] {
+  --brand: #e3b072;
+  --brand-2: #efc48f;
+  --brand-soft: rgba(227, 176, 114, 0.13);
+  --brand-ring: rgba(227, 176, 114, 0.22);
+}
+
+[data-accent="rose"] {
+  --brand: #cf3f68;
+  --brand-2: #b53359;
+  --brand-soft: #fdecf0;
+  --brand-ring: rgba(207, 63, 104, 0.18);
+}
+[data-theme="dark"][data-accent="rose"] {
+  --brand: #ff8fa9;
+  --brand-2: #ffa9be;
+  --brand-soft: rgba(255, 143, 169, 0.13);
+  --brand-ring: rgba(255, 143, 169, 0.22);
+}

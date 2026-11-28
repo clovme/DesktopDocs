@@ -1,0 +1,2300 @@
+// DesktopDocs · Tauri 后端
+//
+// 数据模型：SQLite（.desktopdocs/library.db）只存元数据，正文与附件二进制落在数据文件夹里，
+// 每个文件用「库内 salt + 文件 id」派生密钥加密（与数据库密码无关，换密码不用重写文件）。
+//   documents/      正文存储：<文件夹>/<文档 id>.dd（AES-256-GCM 密文）
+//   attachments/    附件存储：images/年/月/日/<附件 id>.dd（密文）
+//   .desktopdocs/   library.db、cache/（打开附件时的临时导出）；没有别的元文件
+
+mod api;
+mod brand;
+mod db;
+mod docfile;
+mod git;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use db::{Library, DraftRow};
+
+/* ------------------------------- 数据结构 ------------------------------- */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub vault_path: String,
+    pub theme: String,
+    pub recent_vaults: Vec<String>,
+    pub last_doc: String,
+    pub auto_lock_minutes: u32,
+    pub lock_on_start: bool,
+    pub hello_enabled: bool,
+    /// 是否已经走过首次启动配置（数据文件夹 / 密钥 / 外观）
+    pub onboarded: bool,
+    /// 界面字体：字体库里的 id，空串 / "system" 表示跟随系统
+    pub ui_font: String,
+    /// 界面字号（px）
+    pub ui_size: f64,
+    /// 强调色：violet / blue / teal / amber / rose
+    pub accent: String,
+    /// 正文字体：字体库里的 id，或 "system"
+    pub editor_font: String,
+    /// 正文字号（px）
+    pub editor_size: f64,
+    /// 正文行高倍数
+    pub editor_line_height: f64,
+    /// 正文栏宽（px，0 表示铺满）
+    pub editor_width: u32,
+    /// 段间距（px）
+    pub editor_para_gap: f64,
+    /// 段首缩进两字（中文排版）
+    pub editor_indent: bool,
+    /// 代码 / 等宽字体 id
+    pub editor_mono: String,
+    /// 自动保存延时（秒）
+    pub autosave_seconds: u32,
+    /// 编辑区拼写检查
+    pub spellcheck: bool,
+    /// 左侧导航树是否展开
+    pub sidebar: bool,
+    /// 左侧导航树宽度（px）
+    pub side_width: u32,
+    /// 右侧大纲 / 属性 / 附件栏是否展开
+    pub inspector: bool,
+    /// 右侧面板宽度（px）
+    pub ins_width: u32,
+    /// 自定义背景图（绝对路径，空串表示不启用）
+    pub bg_image: String,
+    /// 背景图不透明度（0–100）
+    pub bg_opacity: f64,
+    /// 背景模糊半径（px）
+    pub bg_blur: f64,
+    /// 背景蒙层浓度（0–100，越大图片越淡、文字越清楚）
+    pub bg_dim: f64,
+    /// 填充方式：cover / contain / tile
+    pub bg_fit: String,
+    /// 是否常驻托盘：关窗只隐藏、不退出
+    pub close_to_tray: bool,
+    /// 显示 / 隐藏主窗口的全局快捷键（空串表示不注册），如 "Alt+Shift+D"
+    pub hotkey_toggle: String,
+    /// 导航树里展开着的文件夹（None = 还没记过，按默认展开第一层）
+    #[serde(default)]
+    pub open_dirs: Option<Vec<String>>,
+    /// 导航树排序方式：name（名称）/ mtime（修改时间）/ usage（使用频率）
+    pub tree_sort: String,
+    /// 是否开启 API：开了才在侧栏露出「接口」入口、才允许把文档标记成可调用
+    pub api_enabled: bool,
+    /// 数据文件夹位置：documents（用户文档下的 DesktopDocs）/ program（程序目录下的 data）
+    pub data_location: String,
+    /// 这个数据文件夹是不是一个 git 仓库（关掉就是纯本地）
+    pub git_enabled: bool,
+    /// git 远端地址
+    pub git_remote: String,
+    /// 有改动就自动提交
+    pub git_auto_commit: bool,
+    /// 提交后再推到云端
+    pub git_auto_push: bool,
+    /// 启动时先拉一次
+    pub git_pull_on_start: bool,
+    /// 自动同步间隔（分钟），0 = 只在手动点
+    pub git_sync_minutes: u32,
+}
+
+/* ------------------------------- 字体库 ------------------------------- */
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FontFace {
+    pub file: String,
+    pub weight: u16,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FontEntry {
+    pub id: String,
+    pub name: String,
+    /// sans / serif / kai / mono / display
+    pub kind: String,
+    #[serde(default)]
+    pub desc: String,
+    pub files: Vec<FontFace>,
+}
+
+/// 字体库目录：打包后在 exe 同级的 fonts/；开发时回落到 src-tauri/fonts
+fn fonts_dir(app: &AppHandle) -> PathBuf {
+    let mut candidates: Vec<PathBuf> = vec![];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("fonts"));
+            // dev: target/debug/desktop-docs.exe -> src-tauri/fonts
+            if let Some(up2) = dir.parent().and_then(|d| d.parent()) {
+                candidates.push(up2.join("fonts"));
+            }
+        }
+    }
+    if let Ok(res) = app.path().resource_dir() {
+        candidates.push(res.join("fonts"));
+    }
+    for c in &candidates {
+        if c.is_dir() {
+            return c.clone();
+        }
+    }
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("fonts"))
+}
+
+#[tauri::command]
+fn list_fonts(app: AppHandle) -> Result<Vec<FontEntry>, String> {
+    let dir = fonts_dir(&app);
+    let manifest = dir.join("fonts.json");
+    let text = match fs::read_to_string(&manifest) {
+        Ok(t) => t,
+        // 没有字体库（比如自己编译的版本）不算错误：返回空列表，前端回落到系统字体
+        Err(_) => return Ok(vec![]),
+    };
+    let parsed: Vec<FontEntry> =
+        serde_json::from_str(&text).map_err(|e| format!("fonts.json 解析失败：{e}"))?;
+    Ok(parsed
+        .into_iter()
+        .filter(|f| f.files.iter().all(|x| dir.join(&x.file).is_file()))
+        .filter(|f| !f.files.is_empty())
+        .collect())
+}
+
+#[tauri::command]
+fn fonts_dir_path(app: AppHandle) -> String {
+    fonts_dir(&app).to_string_lossy().to_string()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            vault_path: String::new(),
+            theme: "light".into(),
+            recent_vaults: vec![],
+            last_doc: String::new(),
+            auto_lock_minutes: 5,
+            lock_on_start: false,
+            hello_enabled: true,
+            onboarded: false,
+            ui_font: "noto-sans-sc".into(),
+            ui_size: 13.0,
+            accent: "violet".into(),
+            editor_font: "noto-serif-sc".into(),
+            editor_size: 16.0,
+            editor_line_height: 1.85,
+            editor_width: 760,
+            editor_para_gap: 14.0,
+            editor_indent: false,
+            editor_mono: "jetbrains-mono".into(),
+            autosave_seconds: 2,
+            spellcheck: false,
+            sidebar: true,
+            side_width: 292,
+            inspector: true,
+            ins_width: 306,
+            bg_image: String::new(),
+            bg_opacity: 80.0,
+            bg_blur: 12.0,
+            bg_dim: 30.0,
+            bg_fit: "cover".into(),
+            close_to_tray: true,
+            hotkey_toggle: "Alt+Shift+D".into(),
+            open_dirs: None,
+            tree_sort: "name".into(),
+            api_enabled: false,
+            data_location: "documents".into(),
+            git_enabled: false,
+            git_remote: String::new(),
+            git_auto_commit: true,
+            git_auto_push: true,
+            git_pull_on_start: true,
+            git_sync_minutes: 10,
+        }
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeNode {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub children: Vec<TreeNode>,
+    pub mtime: u64,
+    pub size: u64,
+    /// 文档标签（文件夹为空）
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// 是否星标（文件夹恒为 false）
+    #[serde(default)]
+    pub starred: bool,
+    /// 打开次数（文件夹为 0；前端按子树合计算文件夹权重）
+    #[serde(default)]
+    pub opens: u64,
+    /// 是否允许外部 API 调用（文件夹恒为 false）
+    #[serde(default)]
+    pub api: bool,
+    /// 是否允许把整篇正文拷走（只有 api = true 时才有意义）
+    #[serde(default)]
+    pub api_copy: bool,
+    /// 是否允许下载原文件与附件（同样只在 api = true 时有意义）
+    #[serde(default)]
+    pub api_download: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub id: String,
+    /// 文档里的引用形式：docimg://@<id>
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub kind: String,
+    pub mtime: u64,
+    pub rel: String,
+    /// 被多少篇文档引用（0 = 没人用，可以在附件库里清掉）
+    pub refs: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultProbe {
+    /// 配置里记着的文件夹（可能还不存在）
+    pub path: String,
+    /// 这个文件夹里有没有 library.db
+    pub has_db: bool,
+    /// 库文件状态：none / plain / encrypted / corrupt
+    pub db_state: String,
+    /// 加密库文件头里的 16 字节 salt（base64）；明文库为空
+    pub salt: Option<String>,
+    /// 这次构建是否带 SQLCipher
+    pub sqlcipher: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultStats {
+    pub docs: u64,
+    pub size: u64,
+    pub attachments: u64,
+    pub drafts: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReport {
+    pub docs: u64,
+    pub files: u64,
+}
+
+pub struct AppState {
+    vault: Mutex<Option<PathBuf>>,
+    lib: Mutex<Option<Library>>,
+    /// 当前库的数据库口令（只在本次进程里留着；锁屏不清，退出应用才没）
+    db_pwd: Mutex<Option<String>>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            vault: Mutex::new(None),
+            lib: Mutex::new(None),
+            db_pwd: Mutex::new(None),
+        }
+    }
+}
+
+/* --------------------------- 附件引用索引 ---------------------------
+ * 引用数要读全库正文，篇数一多就慢，所以不在命令线程里现算：
+ * 任何会改动正文 / 附件的操作都把 REFS_DIRTY 置上，后台线程去重算，
+ * 算完写进缓存并把结果 emit 给前端（附件面板据此标「未引用」）。
+ */
+
+static REFS_DIRTY: AtomicBool = AtomicBool::new(true);
+static REFS_CACHE: Mutex<Option<Vec<(String, i64)>>> = Mutex::new(None);
+
+fn mark_refs_dirty() {
+    REFS_DIRTY.store(true, Ordering::SeqCst);
+}
+
+/// 换库 / 加解锁时整份缓存作废
+fn reset_refs() {
+    if let Ok(mut c) = REFS_CACHE.lock() {
+        *c = None;
+    }
+    mark_refs_dirty();
+}
+
+/// 缓存里有就直接用；第一次（或刚作废）才现算一次并填上
+fn ref_counts_cached(l: &Library) -> Vec<(String, i64)> {
+    if let Ok(c) = REFS_CACHE.lock() {
+        if let Some(v) = c.as_ref() {
+            return v.clone();
+        }
+    }
+    let fresh = l.ref_counts();
+    if let Ok(mut c) = REFS_CACHE.lock() {
+        *c = Some(fresh.clone());
+    }
+    REFS_DIRTY.store(false, Ordering::SeqCst);
+    fresh
+}
+
+/* ------------------------------- 基础工具 ------------------------------- */
+
+fn config_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_config_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn settings_file(app: &AppHandle) -> PathBuf {
+    config_dir(app).join("settings.json")
+}
+
+fn read_settings(app: &AppHandle) -> Settings {
+    let f = settings_file(app);
+    match fs::read_to_string(&f) {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        Err(_) => Settings::default(),
+    }
+}
+
+fn write_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
+    let dir = config_dir(app);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建设置目录失败：{e}"))?;
+    let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    fs::write(settings_file(app), body).map_err(|e| format!("写入设置失败：{e}"))?;
+    Ok(())
+}
+
+fn ensure_vault(root: &Path) -> Result<(), String> {
+    if !root.exists() {
+        fs::create_dir_all(root).map_err(|e| format!("创建数据文件夹失败：{e}"))?;
+    }
+    for sub in ["documents", "attachments", ".desktopdocs", ".desktopdocs/cache"] {
+        fs::create_dir_all(root.join(sub)).map_err(|e| format!("创建 {sub} 失败：{e}"))?;
+    }
+    Ok(())
+}
+
+fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel = rel.trim_start_matches(['/', '\\']);
+    if rel.split(['/', '\\']).any(|p| p == "..") || rel.contains(':') {
+        return Err("非法路径".into());
+    }
+    Ok(if rel.is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(rel)
+    })
+}
+
+fn vault_root(app: &AppHandle, state: &State<AppState>) -> Result<PathBuf, String> {
+    if let Some(v) = state.vault.lock().map_err(|e| e.to_string())?.clone() {
+        return Ok(v);
+    }
+    let s = read_settings(app);
+    if s.vault_path.is_empty() {
+        return Err("尚未选择文档库".into());
+    }
+    let p = PathBuf::from(&s.vault_path);
+    ensure_vault(&p)?;
+    *state.vault.lock().map_err(|e| e.to_string())? = Some(p.clone());
+    Ok(p)
+}
+
+/// 取库连接（首次访问时打开，库为空则从 documents/ 迁移一次）
+fn with_lib<T>(
+    app: &AppHandle,
+    state: &State<AppState>,
+    f: impl FnOnce(&Library) -> Result<T, String>,
+) -> Result<T, String> {
+    let root = vault_root(app, state)?;
+    let mut guard = state.lib.lock().map_err(|e| e.to_string())?;
+    if guard.is_none() {
+        let meta = root.join(".desktopdocs");
+        fs::create_dir_all(&meta).map_err(|e| format!("创建元数据目录失败：{e}"))?;
+        let db_path = meta.join("library.db");
+
+        #[cfg(feature = "sqlcipher")]
+        let lib = {
+            let pass = state.db_pwd.lock().map_err(|e| e.to_string())?.clone();
+            match pass {
+                Some(p) if !p.is_empty() => Library::open_with_pass(&db_path, &p)?,
+                // 没有口令但库是明文 / 还没建：直接按明文打开（比如刚清掉数据库密码）
+                _ if db::is_plain_db(&db_path) || !db_path.exists() => Library::open(&db_path)?,
+                _ => return Err("文档库已加密，请先输入数据库密码".to_string()),
+            }
+        };
+        #[cfg(not(feature = "sqlcipher"))]
+        let lib = Library::open(&db_path)?;
+
+        // 老库：把还躺在 BLOB 里的附件搬到 attachments/images/…（新库不会有这种行）
+        let _ = lib.migrate_attachments(&root);
+        // 早期附件是 <id> 裸名落盘的，统一补成 <id>.dd，和正文的密文文件同名同扩展
+        let _ = lib.normalize_attachment_paths(&root);
+        *guard = Some(lib);
+    }
+    f(guard.as_ref().unwrap())
+}
+
+fn kind_of(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => "image",
+        "mp4" | "mov" | "webm" | "mkv" | "avi" | "wmv" => "video",
+        "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" => "audio",
+        "pdf" => "pdf",
+        "doc" | "docx" | "md" | "txt" | "rtf" | "xls" | "xlsx" | "ppt" | "pptx" => "doc",
+        _ => "other",
+    }
+}
+
+fn is_markdown(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+fn to_attachment(a: db::AttachRow) -> Attachment {
+    to_attachment_refs(a, 0)
+}
+
+fn to_attachment_refs(a: db::AttachRow, refs: i64) -> Attachment {
+    let url = format!("docimg://@{}", a.id);
+    let kind = kind_of(&a.name).to_string();
+    Attachment {
+        id: a.id,
+        path: url.clone(),
+        name: a.name,
+        size: a.size as u64,
+        kind,
+        mtime: a.mtime as u64,
+        rel: url,
+        refs,
+    }
+}
+
+fn build_tree(rel: &str, folders: &[String], docs: &[db::DocRow]) -> TreeNode {
+    let name = if rel.is_empty() {
+        "documents".to_string()
+    } else {
+        rel.rsplit('/').next().unwrap_or(rel).to_string()
+    };
+    let mut children: Vec<TreeNode> = vec![];
+    for f in folders.iter().filter(|f| db::split_path(f).0 == rel) {
+        children.push(build_tree(f, folders, docs));
+    }
+    for d in docs.iter().filter(|d| d.folder == rel) {
+        children.push(TreeNode {
+            path: d.path.clone(),
+            name: d.name.clone(),
+            is_dir: false,
+            children: vec![],
+            mtime: d.mtime as u64,
+            size: d.size as u64,
+            tags: serde_json::from_str::<Vec<String>>(&d.tags).unwrap_or_default(),
+            starred: d.starred != 0,
+            opens: d.opens.max(0) as u64,
+            api: d.api != 0,
+            api_copy: d.api != 0 && d.api_copy != 0,
+            api_download: d.api != 0 && d.api_copy != 0 && d.api_download != 0,
+        });
+    }
+    children.sort_by(|a, b| {
+        if a.is_dir != b.is_dir {
+            return if a.is_dir {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            };
+        }
+        a.name.to_lowercase().cmp(&b.name.to_lowercase())
+    });
+    TreeNode {
+        path: rel.to_string(),
+        name,
+        is_dir: true,
+        children,
+        mtime: 0,
+        size: 0,
+        tags: vec![],
+        starred: false,
+        opens: 0,
+        api: false,
+        api_copy: false,
+        api_download: false,
+    }
+}
+
+/* ------------------------------- 设置 ------------------------------- */
+
+#[tauri::command]
+fn load_settings(app: AppHandle) -> Settings {
+    read_settings(&app)
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
+    write_settings(&app, &settings)?;
+    // 接口开关变了就同步 api.json（开了写、关了删）
+    api::sync_state(&app);
+    Ok(())
+}
+
+/// 设置页「服务状态」用：接口是否开着、本地服务地址是多少
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub port: u16,
+    pub base: String,
+}
+
+#[tauri::command]
+fn api_status(app: AppHandle) -> ApiStatus {
+    let enabled = read_settings(&app).api_enabled;
+    let port = api::port().unwrap_or(0);
+    ApiStatus {
+        enabled,
+        running: enabled && port != 0,
+        port,
+        base: if port != 0 {
+            format!("http://127.0.0.1:{port}")
+        } else {
+            String::new()
+        },
+    }
+}
+
+#[tauri::command]
+fn default_vault_path(app: AppHandle) -> String {
+    let base = app
+        .path()
+        .document_dir()
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("DesktopDocs").to_string_lossy().to_string()
+}
+
+
+/* --------------------------- 数据位置（二选一） --------------------------- */
+
+/// 数据文件夹只有两个合法位置：用户文档下的 DesktopDocs、程序目录下的 data
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DataDirs {
+    pub documents: String,
+    pub program: String,
+    pub program_ok: bool,
+    pub program_note: String,
+}
+
+fn documents_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .document_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("DesktopDocs")
+}
+
+fn program_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("data")))
+        .unwrap_or_else(|| PathBuf::from("data"))
+}
+
+/// 能不能在这个位置建文件（装在 Program Files 时通常不能）
+fn dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".dd-write-test");
+    match fs::write(&probe, b"1") {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[tauri::command]
+fn data_dirs(app: AppHandle) -> DataDirs {
+    let documents = documents_dir(&app);
+    let program = program_dir();
+    let ok = dir_writable(&program);
+    DataDirs {
+        documents: documents.to_string_lossy().to_string(),
+        program: program.to_string_lossy().to_string(),
+        program_ok: ok,
+        program_note: if ok {
+            format!("便携位置：{}，跟着程序目录走", program.display())
+        } else {
+            "这个程序目录不可写（多半装在 Program Files）。请改用「用户文档」。".to_string()
+        },
+    }
+}
+
+/// 按二选一的位置把根目录建好。只建根目录——走 git 克隆时，目标必须是空的
+#[tauri::command]
+fn prepare_data_dir(app: AppHandle, location: String) -> Result<String, String> {
+    let dir = match location.as_str() {
+        "program" => {
+            let p = program_dir();
+            if !dir_writable(&p) {
+                return Err("程序目录不可写，换成「用户文档」那个位置。".to_string());
+            }
+            p
+        }
+        _ => documents_dir(&app),
+    };
+    fs::create_dir_all(&dir).map_err(|e| format!("创建数据文件夹失败：{e}"))?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+/* ------------------------------- Git 同步 ------------------------------- */
+
+fn vault_of_settings(s: &Settings) -> Result<PathBuf, String> {
+    if s.vault_path.trim().is_empty() {
+        return Err("还没选数据文件夹".to_string());
+    }
+    Ok(PathBuf::from(s.vault_path.trim()))
+}
+
+/// 提交前把 WAL 并回主库：整目录进 Git 时，library.db 必须是完整的自洽文件
+fn checkpoint_lib(app: &AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        if let Ok(g) = st.lib.lock() {
+            if let Some(lib) = g.as_ref() {
+                let _ = lib.checkpoint();
+            }
+        }
+    }
+}
+
+/// 拉取会换掉工作区里的 library.db：丢掉连接，下次访问按新文件重开
+fn drop_lib(app: &AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        if let Ok(mut g) = st.lib.lock() {
+            *g = None;
+        }
+    }
+    if let Ok(mut c) = REFS_CACHE.lock() {
+        *c = None;
+    }
+}
+
+fn machine_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "本机".to_string())
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GitSyncInfo {
+    pub at: i64,
+    pub ok: bool,
+    pub blocked: bool,
+    pub message: String,
+}
+
+static GIT_LAST: Mutex<Option<GitSyncInfo>> = Mutex::new(None);
+static GIT_BUSY: AtomicBool = AtomicBool::new(false);
+
+fn epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn remember_git(ok: bool, blocked: bool, message: &str) {
+    if let Ok(mut g) = GIT_LAST.lock() {
+        *g = Some(GitSyncInfo {
+            at: epoch_ms(),
+            ok,
+            blocked,
+            message: message.to_string(),
+        });
+    }
+}
+
+#[tauri::command]
+fn git_probe() -> git::GitInfo {
+    git::probe()
+}
+
+#[tauri::command]
+fn git_repo_state(app: AppHandle, path: Option<String>) -> git::GitRepoState {
+    let dir = match path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => PathBuf::from(read_settings(&app).vault_path),
+    };
+    if dir.as_os_str().is_empty() {
+        return git::GitRepoState::default();
+    }
+    git::state(&dir)
+}
+
+/// 克隆到指定位置（私有库登录交给 git 自己的凭据窗口）
+#[tauri::command]
+async fn git_clone(url: String, path: String) -> Result<(), String> {
+    let u = url.trim().to_string();
+    if u.is_empty() {
+        return Err("仓库地址不能为空".to_string());
+    }
+    let target = PathBuf::from(&path);
+    tauri::async_runtime::spawn_blocking(move || git::clone(&u, &target))
+        .await
+        .map_err(|e| format!("克隆线程出错：{e}"))?
+}
+
+/// 立即同步：有改动 → 提交 →（开了自动推送就）推送；没改动 → 跳过
+#[tauri::command]
+async fn git_sync_now(app: AppHandle) -> Result<git::SyncOutcome, String> {
+    let s = read_settings(&app);
+    let dir = vault_of_settings(&s)?;
+    if !git::looks_syncable(&dir) {
+        return Err("这个数据文件夹还不是 git 仓库，先在「设置 › 同步」里配置仓库地址。".to_string());
+    }
+    if GIT_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("上一次同步还没结束，稍等一下".to_string());
+    }
+    let push = s.git_auto_push;
+    let msg = git::commit_message(&machine_name());
+    checkpoint_lib(&app);
+    let r = tauri::async_runtime::spawn_blocking(move || git::sync(&dir, push, &msg)).await;
+    GIT_BUSY.store(false, Ordering::SeqCst);
+    match r {
+        Ok(Ok(out)) => {
+            remember_git(out.ok, out.blocked, &out.message);
+            Ok(out)
+        }
+        Ok(Err(e)) => {
+            remember_git(false, false, &e);
+            Err(e)
+        }
+        Err(e) => Err(format!("同步线程出错：{e}")),
+    }
+}
+
+/// 立即拉取：本机有改动先提交，再拉云端
+#[tauri::command]
+async fn git_pull_now(app: AppHandle) -> Result<git::SyncOutcome, String> {
+    let s = read_settings(&app);
+    let dir = vault_of_settings(&s)?;
+    if GIT_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("上一次同步还没结束，稍等一下".to_string());
+    }
+    checkpoint_lib(&app);
+    let r = tauri::async_runtime::spawn_blocking(move || git::pull(&dir)).await;
+    GIT_BUSY.store(false, Ordering::SeqCst);
+    match r {
+        Ok(Ok(out)) => {
+            if out.ok {
+                drop_lib(&app);
+            }
+            remember_git(out.ok, out.blocked, &out.message);
+            Ok(out)
+        }
+        Ok(Err(e)) => {
+            remember_git(false, false, &e);
+            Err(e)
+        }
+        Err(e) => Err(format!("拉取线程出错：{e}")),
+    }
+}
+
+/// 只改仓库地址（不动工作区）
+#[tauri::command]
+fn git_remote_set(app: AppHandle, url: String) -> Result<(), String> {
+    let s = read_settings(&app);
+    let dir = vault_of_settings(&s)?;
+    git::remote_set(&dir, url.trim())
+}
+
+#[tauri::command]
+fn git_last_sync() -> Option<GitSyncInfo> {
+    GIT_LAST.lock().ok().and_then(|g| g.clone())
+}
+
+/* ------------------------------- 文档库 ------------------------------- */
+
+#[tauri::command]
+fn open_vault(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    let root = PathBuf::from(&path);
+    ensure_vault(&root)?;
+    *state.vault.lock().map_err(|e| e.to_string())? = Some(root.clone());
+    // 换库：丢掉旧连接，下次访问时打开新库（库为空则自动迁移磁盘内容）
+    *state.lib.lock().map_err(|e| e.to_string())? = None;
+    // 加密版在没有密钥前不能打开库，等 unlock_db 再连
+    #[cfg(not(feature = "sqlcipher"))]
+    {
+        // 密文库先不碰（当前构建可能不带 SQLCipher），等前端判断完再决定
+        let dbp = root.join(".desktopdocs").join("library.db");
+        let size = fs::metadata(&dbp).map(|m| m.len()).unwrap_or(0);
+        if size == 0 || db::is_plain_db(&dbp) {
+            with_lib(&app, &state, |_| Ok(()))?;
+        }
+    }
+    // 换库后旧密钥对新库不适用，一律清掉，强制重新解锁
+    #[cfg(feature = "sqlcipher")]
+    {
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
+    }
+    // 换了库，引用索引整份作废
+    reset_refs();
+
+    let mut s = read_settings(&app);
+    if s.vault_path != path {
+        s.vault_path = path.clone();
+        s.recent_vaults.retain(|v| v != &path);
+        s.recent_vaults.insert(0, path);
+        s.recent_vaults.truncate(5);
+        write_settings(&app, &s)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn scan_tree(app: AppHandle, state: State<AppState>) -> Result<TreeNode, String> {
+    let folders = with_lib(&app, &state, |l| Ok(l.folders()))?;
+    let docs = with_lib(&app, &state, |l| Ok(l.docs()))?;
+    Ok(build_tree("", &folders, &docs))
+}
+
+#[tauri::command]
+fn read_doc(app: AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
+    with_lib(&app, &state, |l| {
+        // 打开一次记一次，供导航树的「使用频率」排序
+        l.bump_open(&path);
+        Ok(l.doc_content(&path).unwrap_or_default())
+    })
+}
+
+#[tauri::command]
+fn write_doc(app: AppHandle, state: State<AppState>, path: String, content: String) -> Result<(), String> {
+    let r = with_lib(&app, &state, |l| l.put_doc(&path, &content));
+    if r.is_ok() {
+        // 正文变了，引用关系可能跟着变，交给后台线程重算
+        mark_refs_dirty();
+    }
+    r
+}
+
+#[tauri::command]
+fn write_text_file(path: String, content: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if let Some(dir) = p.parent() {
+        if !dir.exists() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::write(p, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn write_attachment_file(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    dest: String,
+) -> Result<(), String> {
+    let root = vault_root(&app, &state)?;
+    let data = with_lib(&app, &state, |l| Ok(l.attachment_bytes(&root, &id)))?;
+    let bytes = data.ok_or_else(|| format!("附件不存在：{id}"))?;
+    if let Some(dir) = std::path::Path::new(&dest).parent() {
+        if !dir.exists() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::write(&dest, bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_doc(app: AppHandle, state: State<AppState>, dir: String, name: String) -> Result<String, String> {
+    let name = if is_markdown(&name) {
+        name
+    } else {
+        format!("{name}.md")
+    };
+    with_lib(&app, &state, |l| {
+        let path = l.unique_doc_path(&dir, &name);
+        let title = {
+            let (_, n) = db::split_path(&path);
+            n.trim_end_matches(".md").trim_end_matches(".markdown").to_string()
+        };
+        l.put_doc(&path, &format!("# {title}\n\n"))?;
+        l.ensure_chain(&dir);
+        Ok(path)
+    })
+}
+
+#[tauri::command]
+fn create_dir(app: AppHandle, state: State<AppState>, dir: String, name: String) -> Result<String, String> {
+    with_lib(&app, &state, |l| {
+        let path = l.unique_dir_path(&dir, &name);
+        l.add_folder(&path);
+        Ok(path)
+    })
+}
+
+#[tauri::command]
+fn import_docs(
+    app: AppHandle,
+    state: State<AppState>,
+    paths: Vec<String>,
+    dir: String,
+) -> Result<Vec<String>, String> {
+    with_lib(&app, &state, |l| {
+        l.ensure_chain(&dir);
+        let mut out = vec![];
+        for src in paths {
+            let from = PathBuf::from(&src);
+            if !from.is_file() {
+                continue;
+            }
+            let name = match from.file_name() {
+                Some(n) => n.to_string_lossy().to_string(),
+                None => continue,
+            };
+            if !is_markdown(&name) {
+                continue;
+            }
+            let content = fs::read_to_string(&from).unwrap_or_default();
+            let path = l.unique_doc_path(&dir, &name);
+            l.put_doc(&path, &content)?;
+            out.push(path);
+        }
+        Ok(out)
+    })
+}
+
+#[tauri::command]
+fn rename_path(app: AppHandle, state: State<AppState>, path: String, new_name: String) -> Result<String, String> {
+    let new_name = new_name.trim().to_string();
+    if new_name.is_empty() || new_name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        return Err("名称包含不允许的字符".into());
+    }
+    with_lib(&app, &state, |l| {
+        if l.folder_exists(&path) {
+            l.rename_folder(&path, &new_name)
+        } else {
+            l.rename_doc(&path, &new_name)
+        }
+    })
+}
+
+#[tauri::command]
+fn set_doc_tags(app: AppHandle, state: State<AppState>, path: String, tags: Vec<String>) -> Result<(), String> {
+    let json = serde_json::to_string(&tags).map_err(|e| format!("标签格式错误：{e}"))?;
+    with_lib(&app, &state, |l| {
+        if !l.doc_exists(&path) {
+            return Err("文档不存在".into());
+        }
+        l.set_tags(&path, &json)
+    })
+}
+
+#[tauri::command]
+fn set_doc_star(app: AppHandle, state: State<AppState>, path: String, starred: bool) -> Result<(), String> {
+    with_lib(&app, &state, |l| {
+        if !l.doc_exists(&path) {
+            return Err("文档不存在".into());
+        }
+        l.set_star(&path, starred)
+    })
+}
+
+#[tauri::command]
+fn set_doc_api(app: AppHandle, state: State<AppState>, path: String, api: bool) -> Result<(), String> {
+    with_lib(&app, &state, |l| {
+        if !l.doc_exists(&path) {
+            return Err("文档不存在".into());
+        }
+        l.set_api(&path, api)
+    })
+}
+
+#[tauri::command]
+fn set_doc_api_download(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    download: bool,
+) -> Result<(), String> {
+    with_lib(&app, &state, |l| {
+        if !l.doc_exists(&path) {
+            return Err("文档不存在".into());
+        }
+        l.set_api_download(&path, download)
+    })
+}
+
+#[tauri::command]
+fn set_doc_api_copy(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    copy: bool,
+) -> Result<(), String> {
+    with_lib(&app, &state, |l| {
+        if !l.doc_exists(&path) {
+            return Err("文档不存在".into());
+        }
+        l.set_api_copy(&path, copy)
+    })
+}
+
+#[tauri::command]
+fn api_clients(app: AppHandle, state: State<AppState>) -> Result<Vec<db::ApiClientRow>, String> {
+    with_lib(&app, &state, |l| Ok(l.api_clients()))
+}
+
+/// 新建一条接口连接：返回整行（含令牌，前端负责展示与复制）
+#[tauri::command]
+fn api_client_new(app: AppHandle, state: State<AppState>, name: Option<String>) -> Result<db::ApiClientRow, String> {
+    with_lib(&app, &state, |l| l.api_client_new(name.as_deref().unwrap_or("")))
+}
+
+#[tauri::command]
+fn api_client_rename(app: AppHandle, state: State<AppState>, id: String, name: String) -> Result<(), String> {
+    with_lib(&app, &state, |l| l.api_client_rename(&id, &name))
+}
+
+#[tauri::command]
+fn api_client_delete(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    with_lib(&app, &state, |l| l.api_client_delete(&id))
+}
+
+#[tauri::command]
+fn move_path(app: AppHandle, state: State<AppState>, path: String, target_dir: String) -> Result<String, String> {
+    with_lib(&app, &state, |l| {
+        if l.folder_exists(&path) {
+            l.move_folder(&path, &target_dir)
+        } else {
+            l.move_doc(&path, &target_dir)
+        }
+    })
+}
+
+#[tauri::command]
+fn delete_path(app: AppHandle, state: State<AppState>, path: String) -> Result<Vec<String>, String> {
+    let root = vault_root(&app, &state)?;
+    with_lib(&app, &state, |l| {
+        let affected = if l.folder_exists(&path) {
+            l.doc_paths_under(&path)
+        } else {
+            vec![path.clone()]
+        };
+        // 删之前先记下这些文档引用过哪些附件
+        let contents = affected
+            .iter()
+            .filter_map(|p| l.doc_content(p))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let atts = l.attachments();
+        let ids: Vec<String> = atts
+            .iter()
+            .filter(|a| db::Library::refers_to(&contents, a))
+            .map(|a| a.id.clone())
+            .collect();
+
+        if l.folder_exists(&path) {
+            l.delete_folder(&path);
+        } else {
+            l.delete_doc(&path);
+        }
+        // 只删「除了刚删掉的文档之外没人再引用」的，还被别处用着的留在库里
+        let gone = l.purge_unused(&root, &ids);
+        // 文档和附件都可能少了，引用索引要重算
+        mark_refs_dirty();
+        Ok(gone)
+    })
+}
+
+/// 附件被引用情况：{ id → 被多少篇文档引用 }
+#[tauri::command]
+fn attachment_refs(app: AppHandle, state: State<AppState>) -> Result<Vec<(String, i64)>, String> {
+    with_lib(&app, &state, |l| Ok(ref_counts_cached(l)))
+}
+
+/// 一键清理：删掉所有没有任何文档引用的附件（含磁盘文件），返回清掉的名称
+#[tauri::command]
+fn purge_orphan_attachments(app: AppHandle, state: State<AppState>) -> Result<Vec<String>, String> {
+    let root = vault_root(&app, &state)?;
+    let r = with_lib(&app, &state, |l| Ok(l.purge_orphans(&root)));
+    mark_refs_dirty();
+    r
+}
+
+/* ------------------------------- 附件 ------------------------------- */
+
+#[tauri::command]
+fn list_attachments(app: AppHandle, state: State<AppState>) -> Result<Vec<Attachment>, String> {
+    with_lib(&app, &state, |l| {
+        let counts: std::collections::HashMap<String, i64> = ref_counts_cached(l)
+            .into_iter()
+            .collect();
+        Ok(l.attachments()
+            .into_iter()
+            .map(|a| {
+                let n = counts.get(&a.id).copied().unwrap_or(0);
+                to_attachment_refs(a, n)
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn import_attachments(
+    app: AppHandle,
+    state: State<AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<Attachment>, String> {
+    let root = vault_root(&app, &state)?;
+    with_lib(&app, &state, |l| {
+        let mut added = vec![];
+        for src in paths {
+            let from = PathBuf::from(&src);
+            if !from.is_file() {
+                continue;
+            }
+            let name = match from.file_name() {
+                Some(n) => n.to_string_lossy().to_string(),
+                None => continue,
+            };
+            let data = fs::read(&from).map_err(|e| format!("读取 {name} 失败：{e}"))?;
+            let mime = db::mime_of(&name);
+            added.push(to_attachment(l.add_attachment(&root, &name, mime, &data)));
+        }
+        Ok(added)
+    })
+    .map(|v| {
+        mark_refs_dirty();
+        v
+    })
+}
+
+/// 剪贴板里的图片：前端把字节传进来，落盘到 attachments/images/…，库里只留路径
+#[tauri::command]
+fn import_attachment_bytes(
+    app: AppHandle,
+    state: State<AppState>,
+    name: String,
+    data: Vec<u8>,
+) -> Result<Attachment, String> {
+    if data.is_empty() {
+        return Err("图片内容为空".into());
+    }
+    if data.len() > 64 * 1024 * 1024 {
+        return Err("图片太大（超过 64MB）".into());
+    }
+    let root = vault_root(&app, &state)?;
+    let name = clean_attach_name(&name);
+    let mime = db::mime_of(&name);
+    with_lib(&app, &state, |l| {
+        Ok(to_attachment(l.add_attachment(&root, &name, mime, &data)))
+    })
+    .map(|v| {
+        mark_refs_dirty();
+        v
+    })
+}
+
+/// 附件名只保留安全字符，空名给个兜底
+fn clean_attach_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n' => '_',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() {
+        "粘贴图片.png".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn attachment_id_of(rel: &str) -> String {
+    rel.trim_start_matches("docimg://@")
+        .trim_start_matches("docimg://")
+        .trim_start_matches("attachments/")
+        .to_string()
+}
+
+#[tauri::command]
+fn delete_attachment(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    let root = vault_root(&app, &state)?;
+    let key = attachment_id_of(&path);
+    let r = with_lib(&app, &state, |l| {
+        let id = if l.attachment_by_id(&key).is_some() {
+            key.clone()
+        } else {
+            l.attachment_by_name(&key).map(|a| a.id).unwrap_or(key.clone())
+        };
+        l.delete_attachment(&root, &id);
+        Ok(())
+    });
+    mark_refs_dirty();
+    r
+}
+
+/// 把库里的附件导出到缓存目录再用系统默认程序打开
+#[tauri::command]
+fn open_attachment(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    let root = vault_root(&app, &state)?;
+    let key = attachment_id_of(&path);
+    let (name, data) = with_lib(&app, &state, |l| {
+        let id = if l.attachment_by_id(&key).is_some() {
+            key.clone()
+        } else {
+            l.attachment_by_name(&key).map(|a| a.id).unwrap_or(key.clone())
+        };
+        let row = l.attachment_by_id(&id).ok_or_else(|| "附件不存在".to_string())?;
+        let data = l
+            .attachment_bytes(&root, &id)
+            .ok_or_else(|| "附件文件缺失".to_string())?;
+        Ok((row.name, data))
+    })?;
+
+    let cache = root.join(".desktopdocs").join("cache");
+    fs::create_dir_all(&cache).map_err(|e| format!("创建缓存目录失败：{e}"))?;
+    let abs = cache.join(&name);
+    fs::write(&abs, data).map_err(|e| format!("写入缓存失败：{e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        cmd.raw_arg(format!("\"{}\"", abs.to_string_lossy()));
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&abs).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&abs).spawn();
+    }
+    Ok(())
+}
+
+/// 导出成可读 Markdown：正文解密成 <dest>/<原路径>.md，附件解密成 <dest>/attachments/images/<id><扩展名>
+#[tauri::command]
+fn export_docs(app: AppHandle, state: State<AppState>, dest: String) -> Result<SyncReport, String> {
+    let dest = PathBuf::from(dest);
+    if dest.as_os_str().is_empty() {
+        return Err("没有选择导出目录".into());
+    }
+    let (docs, files) = with_lib(&app, &state, |l| l.export_bundle(&dest))?;
+    Ok(SyncReport {
+        docs: docs as u64,
+        files: files as u64,
+    })
+}
+
+/* ------------------------------- 草稿缓存 ------------------------------- */
+
+#[tauri::command]
+fn draft_save(app: AppHandle, state: State<AppState>, path: String, content: String) -> Result<(), String> {
+    with_lib(&app, &state, |l| {
+        l.draft_put(&path, &content);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn draft_get(app: AppHandle, state: State<AppState>, path: String) -> Result<Option<DraftRow>, String> {
+    with_lib(&app, &state, |l| Ok(l.draft_get(&path)))
+}
+
+#[tauri::command]
+fn draft_clear(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    with_lib(&app, &state, |l| {
+        l.draft_clear(&path);
+        Ok(())
+    })
+}
+
+/* ------------------------------- 加密（SQLCipher） ------------------------------- */
+
+/// 看一眼数据文件夹里的库文件：没有 / 明文 / 密文 / 读不出头。
+/// 判断依据只有库文件本身的 16 字节文件头——SQLite 的明文头是固定魔数，
+/// SQLCipher 的密文头是随机 salt，所以不需要任何元文件来记「加没加密」。
+fn probe_db(path: &Path) -> (bool, String, Option<String>) {
+    let size = match fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(_) => return (false, "none".into(), None),
+    };
+    if size == 0 {
+        return (true, "none".into(), None);
+    }
+    if db::is_plain_db(path) {
+        return (true, "plain".into(), None);
+    }
+    // 密文库最小的页是 1024 字节；比这还小说明文件是坏的，别硬猜密码
+    if size < 1024 {
+        return (true, "corrupt".into(), None);
+    }
+    (true, "encrypted".into(), db::db_salt_of(path))
+}
+
+#[tauri::command]
+fn vault_probe(app: AppHandle, state: State<AppState>, path: Option<String>) -> Result<VaultProbe, String> {
+    // 前端可以显式传路径（切换目录时要先判断新目录，不能碰旧库）
+    let dir = path.filter(|p| !p.trim().is_empty()).unwrap_or_else(|| {
+        state
+            .vault
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| read_settings(&app).vault_path.clone())
+    });
+    let db = if dir.is_empty() {
+        PathBuf::new()
+    } else {
+        PathBuf::from(&dir).join(".desktopdocs").join("library.db")
+    };
+    let (has_db, db_state, salt) = if dir.is_empty() {
+        (false, "none".to_string(), None)
+    } else {
+        probe_db(&db)
+    };
+    Ok(VaultProbe {
+        path: dir,
+        has_db,
+        db_state,
+        salt,
+        sqlcipher: cfg!(feature = "sqlcipher"),
+    })
+}
+
+/// 用数据库密码打开库（明文库会在这一步被就地加密成密文库）
+#[tauri::command]
+fn unlock_db(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
+    if password.is_empty() {
+        return Err("数据库密码不能为空".into());
+    }
+    #[cfg(feature = "sqlcipher")]
+    {
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(password);
+        *state.lib.lock().map_err(|e| e.to_string())? = None;
+        if let Err(e) = with_lib(&app, &state, |_| Ok(())) {
+            // 口令不对就别留在内存里，否则后面每个命令都会拿错密码反复失败
+            *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
+            *state.lib.lock().map_err(|e| e.to_string())? = None;
+            return Err(e);
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "sqlcipher"))]
+    {
+        let _ = (app, state);
+        Err("当前版本不带数据库加密（SQLCipher），打不开加密的库".into())
+    }
+}
+
+/// 只校验口令、不进内存：设置页「清除 / 更换数据库密码」前的第一道关
+#[tauri::command]
+fn verify_db_password(app: AppHandle, state: State<AppState>, password: String) -> Result<bool, String> {
+    let root = vault_root(&app, &state)?;
+    let db = root.join(".desktopdocs").join("library.db");
+    Ok(db::verify_file(&db, &password))
+}
+
+/// 给明文库加密：跑完这一步，库文件头就变成密文，口令只由你保管
+#[tauri::command]
+fn encrypt_db(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
+    if password.is_empty() {
+        return Err("数据库密码不能为空".into());
+    }
+    #[cfg(not(feature = "sqlcipher"))]
+    {
+        let _ = (app, state, password);
+        return Err("当前版本不带数据库加密（SQLCipher），无法加密文档库".into());
+    }
+    #[cfg(feature = "sqlcipher")]
+    {
+        let root = vault_root(&app, &state)?;
+        let db = root.join(".desktopdocs").join("library.db");
+        if db::is_plain_db(&db) {
+            *state.lib.lock().map_err(|e| e.to_string())? = None;
+            *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
+            db::convert_file(&db, None, Some(&password))?;
+        }
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(password);
+        *state.lib.lock().map_err(|e| e.to_string())? = None;
+        with_lib(&app, &state, |_| Ok(()))?;
+        Ok(())
+    }
+}
+
+/// 换数据库密码（加密库 rekey）：先验旧口令，再整库重新加密到新口令
+#[tauri::command]
+fn change_db_password(
+    app: AppHandle,
+    state: State<AppState>,
+    old: String,
+    new: String,
+) -> Result<(), String> {
+    if new.is_empty() {
+        return Err("新密码不能为空".into());
+    }
+    #[cfg(not(feature = "sqlcipher"))]
+    {
+        let _ = (app, state, old, new);
+        return Err("当前版本不带数据库加密（SQLCipher）".into());
+    }
+    #[cfg(feature = "sqlcipher")]
+    {
+        let root = vault_root(&app, &state)?;
+        let db = root.join(".desktopdocs").join("library.db");
+        *state.lib.lock().map_err(|e| e.to_string())? = None;
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
+        db::convert_file(&db, Some(&old), Some(&new))?;
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(new);
+        *state.lib.lock().map_err(|e| e.to_string())? = None;
+        with_lib(&app, &state, |_| Ok(()))?;
+        Ok(())
+    }
+}
+
+/// 清除数据库密码 = 把整库转回明文（必须先验原密码 + 手打 y）
+#[tauri::command]
+fn decrypt_db(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
+    #[cfg(not(feature = "sqlcipher"))]
+    {
+        let _ = (app, state, password);
+        return Err("当前版本不带数据库加密（SQLCipher）".into());
+    }
+    #[cfg(feature = "sqlcipher")]
+    {
+        if password.is_empty() {
+            return Err("先填原数据库密码".into());
+        }
+        let root = vault_root(&app, &state)?;
+        let db = root.join(".desktopdocs").join("library.db");
+        if db::is_plain_db(&db) {
+            return Err("当前库本来就是明文，没有数据库密码要清".into());
+        }
+        *state.lib.lock().map_err(|e| e.to_string())? = None;
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
+        db::convert_file(&db, Some(&password), None)?;
+        with_lib(&app, &state, |_| Ok(()))?;
+        Ok(())
+    }
+}
+
+/// 锁定：只清掉连接与口令。下次解锁输访问密码即可，
+/// 真正需要重新输数据库密码的情况只有「重启应用」或「换机器」。
+#[tauri::command]
+fn lock_db(state: State<AppState>) -> Result<(), String> {
+    *state.lib.lock().map_err(|e| e.to_string())? = None;
+    *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
+    Ok(())
+}
+
+/* --------------------------- Windows 凭据（记住数据库密码） --------------------------- */
+
+const CRED_SERVICE: &str = "com.desktopdocs.app";
+
+/// 凭据值前缀：`ddc1:` 后面是 base64(DPAPI 密文)，凭据管理器里看不到明文口令
+const CRED_PREFIX: &str = "ddc1:";
+
+/// 凭据条目的名字用库绝对路径的哈希，不把用户目录暴露在「凭据管理器」列表里
+fn cred_account(root: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let norm = root
+        .canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .to_string_lossy()
+        .to_lowercase();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    norm.hash(&mut h);
+    format!("db-{:016x}", h.finish())
+}
+
+/* -------- 凭据里那层加密：DPAPI（当前 Windows 用户 + 本机绑定，附带库的熵） -------- */
+
+#[cfg(windows)]
+mod dpapi {
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+    };
+
+    fn blob(v: &mut Vec<u8>) -> CRYPT_INTEGER_BLOB {
+        CRYPT_INTEGER_BLOB {
+            cbData: v.len() as u32,
+            pbData: v.as_mut_ptr(),
+        }
+    }
+
+    /// 加密：只有本机、当前用户、拿着同样的 entropy 才解得开
+    pub fn protect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        let (mut data, mut entropy) = (data.to_vec(), entropy.to_vec());
+        let (inb, entb) = (blob(&mut data), blob(&mut entropy));
+        let mut out = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &inb,
+                ptr::null(),
+                &entb,
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
+        take(ok, out)
+    }
+
+    /// 解密：换机器 / 换用户 / 换库都会失败，返回 Err 让上层当作「这台机器没记」
+    pub fn unprotect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        let (mut data, mut entropy) = (data.to_vec(), entropy.to_vec());
+        let (inb, entb) = (blob(&mut data), blob(&mut entropy));
+        let mut out = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &inb,
+                ptr::null_mut(),
+                &entb,
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
+        take(ok, out)
+    }
+
+    fn take(ok: i32, out: CRYPT_INTEGER_BLOB) -> Result<Vec<u8>, String> {
+        if ok == 0 || out.pbData.is_null() {
+            return Err("DPAPI 调用失败".into());
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
+        unsafe { LocalFree(out.pbData as _) };
+        Ok(bytes)
+    }
+}
+
+#[cfg(not(windows))]
+mod dpapi {
+    pub fn protect(_data: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, String> {
+        Err("凭据加密只在 Windows 上可用".into())
+    }
+    pub fn unprotect(_data: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, String> {
+        Err("凭据加密只在 Windows 上可用".into())
+    }
+}
+
+/// 额外的熵：应用常量 + 这个库的账户名，别的程序即便拿到凭据也解不开
+fn cred_entropy(root: &Path) -> Vec<u8> {
+    let mut v = b"DesktopDocs/cred/v1\0".to_vec();
+    v.extend_from_slice(cred_account(root).as_bytes());
+    v
+}
+
+fn b64_encode(data: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = ((chunk[0] as u32) << 16)
+            | ((*chunk.get(1).unwrap_or(&0) as u32) << 8)
+            | *chunk.get(2).unwrap_or(&0) as u32;
+        out.push(A[((n >> 18) & 63) as usize] as char);
+        out.push(A[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            A[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            A[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let s: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if s.is_empty() || s.len() % 4 != 0 {
+        return Err("凭据内容长度不对".into());
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    for chunk in s.chunks(4) {
+        let mut v = [0u32; 4];
+        let mut pad = 0usize;
+        for (i, &c) in chunk.iter().enumerate() {
+            v[i] = match c {
+                b'A'..=b'Z' => (c - b'A') as u32,
+                b'a'..=b'z' => (c - b'a' + 26) as u32,
+                b'0'..=b'9' => (c - b'0' + 52) as u32,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' => {
+                    pad += 1;
+                    0
+                }
+                _ => return Err("凭据内容含非法字符".into()),
+            };
+        }
+        let n = (v[0] << 18) | (v[1] << 12) | (v[2] << 6) | v[3];
+        out.push(((n >> 16) & 0xff) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if pad < 1 {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// 口令 → 凭据里存的字符串（加密后）
+fn cred_seal(root: &Path, plain: &str) -> Result<String, String> {
+    let ent = cred_entropy(root);
+    let blob = dpapi::protect(plain.as_bytes(), &ent)?;
+    Ok(format!("{CRED_PREFIX}{}", b64_encode(&blob)))
+}
+
+/// 凭据里存的字符串 → 口令（解密后）；旧版明文凭据也会原样返回
+fn cred_open(root: &Path, raw: &str) -> Result<String, String> {
+    let enc = raw.strip_prefix(CRED_PREFIX).ok_or("凭据里不是密文")?;
+    let blob = b64_decode(enc)?;
+    let ent = cred_entropy(root);
+    let plain = dpapi::unprotect(&blob, &ent)?;
+    String::from_utf8(plain).map_err(|_| "凭据内容不是文本".into())
+}
+
+#[tauri::command]
+fn cred_get(app: AppHandle, state: State<AppState>) -> Result<Option<String>, String> {
+    let root = vault_root(&app, &state)?;
+    let entry = keyring::Entry::new(CRED_SERVICE, &cred_account(&root)).map_err(|e| e.to_string())?;
+    let raw = match entry.get_password() {
+        Ok(p) => p,
+        Err(keyring::Error::NoEntry) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !raw.starts_with(CRED_PREFIX) {
+        // 旧版凭据里存的是明文：顺手升级成密文，这次照旧返回明文
+        if let Ok(sealed) = cred_seal(&root, &raw) {
+            let _ = entry.set_password(&sealed);
+        }
+        return Ok(Some(raw));
+    }
+    // 解不开（换了机器 / 换了用户 / 被人改过）：当作这台机器没记过，转手输
+    Ok(cred_open(&root, &raw).ok())
+}
+
+#[tauri::command]
+fn cred_set(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
+    let root = vault_root(&app, &state)?;
+    let sealed = cred_seal(&root, &password)?;
+    let entry = keyring::Entry::new(CRED_SERVICE, &cred_account(&root)).map_err(|e| e.to_string())?;
+    entry
+        .set_password(&sealed)
+        .map_err(|e| format!("写入凭据管理器失败：{e}"))
+}
+
+#[tauri::command]
+fn cred_clear(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    let root = vault_root(&app, &state)?;
+    let entry = keyring::Entry::new(CRED_SERVICE, &cred_account(&root)).map_err(|e| e.to_string())?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("清除凭据失败：{e}")),
+    }
+}
+
+/* --------------------------- 门锁（访问密码 / 密保，存在库内） --------------------------- */
+
+#[tauri::command]
+fn security_get(app: AppHandle, state: State<AppState>) -> Result<Option<db::Security>, String> {
+    with_lib(&app, &state, |l| Ok(l.security_get()))
+}
+
+#[tauri::command]
+fn security_set(app: AppHandle, state: State<AppState>, security: db::Security) -> Result<(), String> {
+    with_lib(&app, &state, |l| l.security_set(&security))
+}
+
+/* ------------------------------- 其它 ------------------------------- */
+
+#[tauri::command]
+fn path_exists(path: String) -> bool {
+    PathBuf::from(&path).is_dir()
+}
+
+#[tauri::command]
+fn resolve_path(app: AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
+    let root = vault_root(&app, &state)?;
+    let p = path.trim_start_matches(['/', '\\']);
+    // 文档：正文文件是 documents/<文件夹>/<id>.dd，点「在资源管理器中显示」要指向它
+    if !p.starts_with("attachments/") {
+        if let Ok(Some(abs)) = with_lib(&app, &state, |l| Ok(l.doc_abs_path(p))) {
+            return Ok(abs.to_string_lossy().to_string());
+        }
+    }
+    let abs = if let Some(rest) = p.strip_prefix("attachments/") {
+        safe_join(&root.join("attachments"), rest)?
+    } else {
+        // 文件夹：documents/<文件夹路径>（未必存在，交给前端 fs_exists 判）
+        safe_join(&root.join("documents"), &docfile::safe_folder(p))?
+    };
+    Ok(abs.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn vault_stats(app: AppHandle, state: State<AppState>) -> Result<VaultStats, String> {
+    with_lib(&app, &state, |l| {
+        let (docs, size, attachments) = l.stats();
+        Ok(VaultStats {
+            docs: docs as u64,
+            size: size as u64,
+            attachments: attachments as u64,
+            drafts: l.draft_count() as u64,
+        })
+    })
+}
+
+#[tauri::command]
+fn reveal_path(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    let root = vault_root(&app, &state)?;
+    let abs = path_or_abs(&root, &path)?;
+    // 统一打开「所在目录」而不是 /select 定位文件：
+    // 文件不存在时 explorer 的 /select 会退化成「我的电脑」，而且中文路径下也不稳。
+    let dir = if abs.is_dir() {
+        abs.clone()
+    } else {
+        abs.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| abs.clone())
+    };
+    let target = path_nearest_existing(&dir);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        cmd.raw_arg(format!("\"{}\"", target.to_string_lossy()));
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&target).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+    }
+    Ok(())
+}
+
+fn resolve_abs(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let p = path.trim_start_matches(['/', '\\']);
+    if let Some(rest) = p.strip_prefix("attachments/") {
+        safe_join(&root.join("attachments"), rest)
+    } else if let Some(rest) = p.strip_prefix(".desktopdocs/") {
+        safe_join(&root.join(".desktopdocs"), rest)
+    } else {
+        safe_join(&root.join("documents"), p)
+    }
+}
+
+/// 前端有时传库内相对路径（"笔记/补充1.md"），有时传已经解析好的绝对路径。
+fn path_or_abs(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let p = path.trim();
+    let as_path = PathBuf::from(p);
+    if as_path.is_absolute() {
+        if p.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err("非法路径".into());
+        }
+        return Ok(as_path);
+    }
+    resolve_abs(root, p)
+}
+
+fn path_nearest_existing(p: &Path) -> PathBuf {
+    let mut cur = p.to_path_buf();
+    loop {
+        if cur.exists() {
+            return cur;
+        }
+        match cur.parent() {
+            Some(par) => cur = par.to_path_buf(),
+            None => return p.to_path_buf(),
+        }
+    }
+}
+
+#[tauri::command]
+fn fs_exists(path: String) -> bool {
+    PathBuf::from(&path).exists()
+}
+
+#[tauri::command]
+fn open_path(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    let root = vault_root(&app, &state)?;
+    let abs = path_or_abs(&root, &path)?;
+    let target = path_nearest_existing(&abs);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        cmd.raw_arg(format!("\"{}\"", target.to_string_lossy()));
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&target).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+    }
+    Ok(())
+}
+
+/* ------------------------------- 启动 ------------------------------- */
+
+/// 主窗口显示并抬到最前（托盘单击、单例二次启动、快捷键都走这里）
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn hide_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+}
+
+/// 在「显示」和「隐藏」之间切换，给全局快捷键和托盘左键用
+fn toggle_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let visible = w.is_visible().unwrap_or(false);
+        let minimized = w.is_minimized().unwrap_or(false);
+        if visible && !minimized {
+            let _ = w.hide();
+        } else {
+            show_main(app);
+        }
+    }
+}
+
+/// 重新注册「显示 / 隐藏」全局快捷键；空串表示不注册
+fn register_toggle_hotkey(app: &AppHandle, accel: &str) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let _ = app.global_shortcut().unregister_all();
+    let a = accel.trim();
+    if a.is_empty() {
+        return;
+    }
+    if let Ok(sc) = a.parse::<tauri_plugin_global_shortcut::Shortcut>() {
+        let _ = app.global_shortcut().register(sc);
+    }
+}
+
+#[tauri::command]
+fn set_toggle_hotkey(app: AppHandle, accel: String) -> Result<bool, String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let _ = app.global_shortcut().unregister_all();
+    let a = accel.trim();
+    if a.is_empty() {
+        return Ok(false);
+    }
+    let sc = a
+        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        .map_err(|e| format!("快捷键格式不对：{e}"))?;
+    app.global_shortcut()
+        .register(sc)
+        .map_err(|e| format!("注册失败（可能已被别的程序占用）：{e}"))?;
+    Ok(true)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    #[allow(unused_mut)]
+    let mut builder = tauri::Builder::default()
+        // 单例：重复启动时聚焦已有窗口
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main(app);
+        }))
+        // 全局快捷键：按下就切换主窗口显示 / 隐藏
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        toggle_main(app);
+                    }
+                })
+                .build(),
+        )
+        // 窗口位置 / 尺寸 / 最大化状态，保存在 appdata 下的 window-state.json
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        // 字体直连：@font-face 的 src 走 http://appfont.localhost/<file>.woff2
+        .register_uri_scheme_protocol("appfont", |ctx, req| {
+            let dir = fonts_dir(ctx.app_handle());
+            let name = req.uri().path().trim_start_matches('/').to_string();
+            let safe = !name.is_empty()
+                && !name.contains('/')
+                && !name.contains('\\')
+                && !name.contains("..");
+            let found = if safe { fs::read(dir.join(&name)).ok() } else { None };
+            match found {
+                Some(bytes) => {
+                    let mime = if name.ends_with(".woff2") {
+                        "font/woff2"
+                    } else if name.ends_with(".otf") {
+                        "font/otf"
+                    } else if name.ends_with(".woff") {
+                        "font/woff"
+                    } else {
+                        "font/ttf"
+                    };
+                    tauri::http::Response::builder()
+                        .header("Content-Type", mime)
+                        // @font-face 跨源取值（dev 下页面在 localhost:1420）必须有 CORS 头
+                        .header("Access-Control-Allow-Origin", "*")
+                        .header("Cache-Control", "max-age=31536000")
+                        .body(bytes)
+                        .unwrap()
+                }
+                None => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(b"font not found".to_vec())
+                    .unwrap(),
+            }
+        })
+        // 图片直连：docimg://@<id> 在 WebView 里走 http://docimg.localhost/att/<id>
+        .register_uri_scheme_protocol("docimg", |ctx, req| {
+            let path = req.uri().path().trim_start_matches('/').to_string();
+            let id = path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&path)
+                .trim_start_matches('@')
+                .to_string();
+            let state = ctx.app_handle().state::<AppState>();
+            let vault = state
+                .vault
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            let found = state.lib.lock().ok().and_then(|g| {
+                g.as_ref().and_then(|l| {
+                    let root = vault.as_deref()?;
+                    l.attachment_by_id(&id)
+                        .map(|a| (a.mime, l.attachment_bytes(root, &id).unwrap_or_default()))
+                })
+            });
+            match found {
+                Some((mime, bytes)) => tauri::http::Response::builder()
+                    .header("Content-Type", mime)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "max-age=86400")
+                    .body(bytes)
+                    .unwrap(),
+                None => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(b"attachment not found".to_vec())
+                    .unwrap(),
+            }
+        });
+
+    // 屏蔽 WebView 自带的系统快捷键，让窗口表现得像个真桌面程序：
+    //   F5 / Ctrl+R / Ctrl+F5 / Shift+F5 —— 重载页面（会丢当前编辑状态）
+    //   Ctrl+P —— 打印、Ctrl+U —— 查看源码、Ctrl+O —— 打开文件、Ctrl+J —— 下载列表
+    //   F7 —— 光标浏览、右键菜单
+    // 打包后再关掉 DevTools（Ctrl+Shift+I）；开发时留着，不然没法调试。
+    {
+        use tauri_plugin_prevent_default::Flags;
+        #[allow(unused_mut)]
+        let mut flags = Flags::RELOAD
+            | Flags::PRINT
+            | Flags::SOURCE
+            | Flags::OPEN
+            | Flags::DOWNLOADS
+            | Flags::CARET_BROWSING
+            | Flags::CONTEXT_MENU;
+        #[cfg(not(debug_assertions))]
+        {
+            flags = flags | Flags::DEV_TOOLS;
+        }
+        builder = builder.plugin(tauri_plugin_prevent_default::with_flags(flags));
+    }
+
+    builder
+        .manage(AppState::default())
+        .setup(|app| {
+            // 无边框窗口加系统阴影
+            window_shadows_v2::set_shadows(app, true);
+
+            // ---- 托盘：左键切换显示/隐藏，右键出菜单 ----
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+                let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+                let hide_i = MenuItem::with_id(app, "hide", "隐藏到托盘", true, None::<&str>)?;
+                let quit_i = MenuItem::with_id(
+                    app,
+                    "quit",
+                    format!("退出 {}", brand::APP_NAME),
+                    true,
+                    None::<&str>,
+                )?;
+                let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
+
+                let mut tray = TrayIconBuilder::with_id("deskdocs-tray")
+                    .tooltip(brand::APP_NAME)
+                    .menu(&menu)
+                    // 左键直接切显示，菜单留给右键
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, e| match e.id.as_ref() {
+                        "show" => show_main(app),
+                        "hide" => hide_main(app),
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            toggle_main(tray.app_handle());
+                        }
+                    });
+                // 用窗口图标当托盘图标（打包后同样是这个 M 字标）
+                if let Some(icon) = app.default_window_icon() {
+                    tray = tray.icon(icon.clone());
+                }
+                tray.build(app)?;
+            }
+
+            // ---- 全局快捷键：读设置里的组合，启动即注册 ----
+            register_toggle_hotkey(app.handle(), &read_settings(app.handle()).hotkey_toggle);
+
+            // ---- 附件引用后台统计：脏了就重算，算完推给前端 ----
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    if !REFS_DIRTY.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let st = handle.state::<AppState>();
+                    // 库还没开 / 还没解锁时先跳过，等下次再试
+                    let Ok(counts) = with_lib(&handle, &st, |l| Ok(l.ref_counts())) else {
+                        continue;
+                    };
+                    if let Ok(mut c) = REFS_CACHE.lock() {
+                        *c = Some(counts.clone());
+                    }
+                    REFS_DIRTY.store(false, Ordering::SeqCst);
+                    let _ = handle.emit("attachment-refs", counts);
+                });
+            }
+
+            // ---- 本地接口服务：进程内常驻，127.0.0.1 随机端口；开关只管放不放行 ----
+            api::start(app.handle().clone());
+
+            // ---- git 自动同步：按设置里的间隔，先看有没有改动，再提交推送 ----
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let mut last: Option<std::time::Instant> = None;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(15));
+                        let s = read_settings(&handle);
+                        if !s.git_enabled || !s.git_auto_commit || s.git_sync_minutes == 0 {
+                            continue;
+                        }
+                        let gap = std::time::Duration::from_secs(s.git_sync_minutes as u64 * 60);
+                        if let Some(t) = last {
+                            if t.elapsed() < gap {
+                                continue;
+                            }
+                        }
+                        let dir = PathBuf::from(s.vault_path.trim());
+                        if !git::looks_syncable(&dir) {
+                            continue;
+                        }
+                        if GIT_BUSY.swap(true, Ordering::SeqCst) {
+                            continue;
+                        }
+                        let push = s.git_auto_push;
+                        let msg = git::commit_message(&machine_name());
+                        checkpoint_lib(&handle);
+                        let out = git::sync(&dir, push, &msg);
+                        GIT_BUSY.store(false, Ordering::SeqCst);
+                        last = Some(std::time::Instant::now());
+                        match out {
+                            Ok(o) => {
+                                if !o.skipped {
+                                    remember_git(o.ok, o.blocked, &o.message);
+                                    let _ = handle.emit("git-sync", o);
+                                }
+                            }
+                            Err(e) => {
+                                remember_git(false, false, &e);
+                                let _ = handle.emit("git-sync-error", e);
+                            }
+                        }
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        // 关窗 = 收进托盘（设置里可改成真退出）；托盘「退出」走 app.exit，不经过这里
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if read_settings(window.app_handle()).close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_settings,
+            save_settings,
+            list_fonts,
+            fonts_dir_path,
+            default_vault_path,
+            data_dirs,
+            prepare_data_dir,
+            git_probe,
+            git_repo_state,
+            git_clone,
+            git_sync_now,
+            git_pull_now,
+            git_remote_set,
+            git_last_sync,
+            path_exists,
+            open_vault,
+            scan_tree,
+            read_doc,
+            write_doc,
+            write_text_file,
+            write_attachment_file,
+            fs_exists,
+            create_doc,
+            create_dir,
+            import_docs,
+            rename_path,
+            set_doc_tags,
+            set_doc_star,
+            set_doc_api,
+            api_clients,
+            api_client_new,
+            api_client_rename,
+            api_client_delete,
+            api_status,
+            set_doc_api_copy,
+            set_doc_api_download,
+            move_path,
+            delete_path,
+            list_attachments,
+            import_attachments,
+            import_attachment_bytes,
+            delete_attachment,
+            open_attachment,
+            export_docs,
+            attachment_refs,
+            purge_orphan_attachments,
+            draft_save,
+            draft_get,
+            draft_clear,
+            vault_probe,
+            unlock_db,
+            verify_db_password,
+            encrypt_db,
+            change_db_password,
+            decrypt_db,
+            lock_db,
+            cred_get,
+            cred_set,
+            cred_clear,
+            security_get,
+            security_set,
+            resolve_path,
+            vault_stats,
+            reveal_path,
+            open_path,
+            set_toggle_hotkey
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+/* ------------------------------- 自测 ------------------------------- */
+
+/// 只测凭据那层加密：口令能封能解，且凭据里看不到明文
+#[cfg(all(test, windows))]
+mod cred_seal_tests {
+    use super::*;
+
+    #[test]
+    fn seal_roundtrip() {
+        let root = Path::new("C:\\DesktopDocsCredTest");
+        let sealed = cred_seal(root, "p@ss-中文-42").expect("封口失败");
+        assert!(sealed.starts_with(CRED_PREFIX));
+        assert!(!sealed.contains("p@ss"), "凭据里不该出现明文");
+        assert_eq!(cred_open(root, &sealed).expect("解封失败"), "p@ss-中文-42");
+        // 换成别的库（entropy 不同）就解不开
+        assert!(cred_open(Path::new("C:\\OtherVault"), &sealed).is_err());
+    }
+
+    /// 真进一次 Windows 凭据管理器：写进去的必须是密文（用完即删）
+    #[test]
+    fn keyring_stores_ciphertext() {
+        let root = Path::new("C:\\DesktopDocsCredTest");
+        let entry = keyring::Entry::new("com.desktopdocs.app.selftest", "cred-format").unwrap();
+        let sealed = cred_seal(root, "db-pass-123").unwrap();
+        entry.set_password(&sealed).unwrap();
+        let stored = entry.get_password().unwrap();
+        assert!(stored.starts_with(CRED_PREFIX), "凭据里存的应是 ddc1: 前缀的密文");
+        assert!(!stored.contains("db-pass-123"), "凭据里不该有明文口令");
+        assert_eq!(cred_open(root, &stored).unwrap(), "db-pass-123");
+        entry.delete_credential().unwrap();
+    }
+}
