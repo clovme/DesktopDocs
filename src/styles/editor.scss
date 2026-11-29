@@ -544,19 +544,9 @@
 
   .md-src-body {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
     background: var(--panel-2);
-  }
-
-  // 公式预览常是三四个矩阵并排，必须给整行宽度
-  .md-src-edit[data-kind="formula"] .md-src-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .md-src-edit[data-kind="formula"] .md-src-preview {
-    border-left: 0;
-    border-top: 1px solid var(--line);
   }
 
   .md-src-area {
@@ -564,6 +554,7 @@
     width: 100%;
     box-sizing: border-box;
     min-height: 132px;
+    max-height: 360px;
     margin: 0;
     padding: 14px 16px;
     border: 0;
@@ -589,7 +580,7 @@
     flex-direction: column;
     min-width: 0;
     padding: 12px 14px 14px;
-    border-left: 1px solid var(--line);
+    border-top: 1px solid var(--line);
     background: var(--win);
   }
 

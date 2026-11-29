@@ -11,8 +11,6 @@
 export type SourceEditorOptions = {
   /** 卡片标题，如「公式」「Mermaid 图表」「统计图」 */
   title?: string;
-  /** formula 用上下布局（长公式需要整行宽度），其余默认左右分栏 */
-  kind?: "formula" | "diagram";
   /** 左上角的源码标签，如 ```mermaid、$$ */
   tag: string;
   value: string;
@@ -32,7 +30,6 @@ export type SourceEditorHandle = {
 export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
   const root = document.createElement("div");
   root.className = "md-src-edit";
-  root.dataset.kind = o.kind ?? "diagram";
 
   const bar = document.createElement("div");
   bar.className = "md-src-bar";
@@ -111,9 +108,9 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
 
   const autoGrow = () => {
     area.style.height = "auto";
-    const h = Math.min(Math.max(area.scrollHeight + 2, 132), 420);
+    const h = Math.min(Math.max(area.scrollHeight + 2, 132), 360);
     area.style.height = `${h}px`;
-    area.style.overflowY = area.scrollHeight + 2 > 420 ? "auto" : "hidden";
+    area.style.overflowY = area.scrollHeight + 2 > 360 ? "auto" : "hidden";
   };
 
   const runPreview = () => {
