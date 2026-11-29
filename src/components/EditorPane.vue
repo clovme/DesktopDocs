@@ -147,9 +147,30 @@ function insertDiagram(kind: DiagramKind) {
   queueBar();
 }
 
-/** 插入统计图：空壳，双击写 type / title / labels / data */
-function insertChart() {
-  if (!el.insertChartBlock("")) {
+/** 统计图起步模板：type / title / labels / data 四行 */
+const CHART_TEMPLATES = {
+  bar: `type: bar
+title: 每周新增文档
+labels: 第1周, 第2周, 第3周, 第4周
+data: 12, 35, 28, 41`,
+  line: `type: line
+title: 每周新增文档
+labels: 第1周, 第2周, 第3周, 第4周
+data: 12, 35, 28, 41`,
+  pie: `type: pie
+title: 文档类型占比
+labels: 编程, 小说, 日记
+data: 18, 6, 9`,
+  doughnut: `type: doughnut
+title: 文档类型占比
+labels: 编程, 小说, 日记
+data: 18, 6, 9`,
+} as const;
+
+type ChartKind = keyof typeof CHART_TEMPLATES;
+
+function insertChart(kind: ChartKind) {
+  if (!el.insertChartBlock(CHART_TEMPLATES[kind])) {
     toast("命令未生效：编辑器未就绪");
     return;
   }
@@ -393,10 +414,16 @@ function applyLink() {
 type MenuKey = "head" | "diagram";
 const menuPop = reactive<{ open: "" | MenuKey }>({ open: "" });
 
-const menus: Record<
-  MenuKey,
-  { title: string; items: { label: string; hint?: string; cur?: () => boolean; act: () => void }[] }
-> = {
+type MenuItem = {
+  label: string;
+  hint?: string;
+  cur?: () => boolean;
+  when?: () => boolean;
+  sep?: boolean;
+  act: () => void;
+};
+
+const menus: Record<MenuKey, { title: string; items: MenuItem[] }> = {
   head: {
     title: "正文样式",
     items: [
@@ -409,13 +436,17 @@ const menus: Record<
   diagram: {
     title: "插入图表",
     items: [
-      { label: "流程图", hint: "flowchart", act: () => insertDiagram("flow") },
-      { label: "时序图", hint: "sequence", act: () => insertDiagram("sequence") },
-      { label: "甘特图", hint: "gantt", act: () => insertDiagram("gantt") },
-      { label: "思维导图", hint: "mindmap", act: () => insertDiagram("mindmap") },
-      { label: "关系图（ER）", hint: "erDiagram", act: () => insertDiagram("er") },
-      { label: "状态图", hint: "stateDiagram", act: () => insertDiagram("state") },
-      { label: "类图", hint: "classDiagram", act: () => insertDiagram("classDiagram") },
+      { label: "流程图", hint: "flowchart", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("flow") },
+      { label: "时序图", hint: "sequence", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("sequence") },
+      { label: "甘特图", hint: "gantt", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("gantt") },
+      { label: "思维导图", hint: "mindmap", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("mindmap") },
+      { label: "关系图（ER）", hint: "erDiagram", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("er") },
+      { label: "状态图", hint: "stateDiagram", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("state") },
+      { label: "类图", hint: "classDiagram", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("classDiagram") },
+      { label: "柱状图", hint: "chart · bar", sep: true, when: () => app.settings.chartEnabled, act: () => insertChart("bar") },
+      { label: "折线图", hint: "chart · line", when: () => app.settings.chartEnabled, act: () => insertChart("line") },
+      { label: "饼图", hint: "chart · pie", when: () => app.settings.chartEnabled, act: () => insertChart("pie") },
+      { label: "环形图", hint: "chart · doughnut", when: () => app.settings.chartEnabled, act: () => insertChart("doughnut") },
     ],
   },
 };
@@ -442,7 +473,11 @@ function runMenu(act: () => void) {
 }
 
 const menuPos = reactive({ x: 0, y: 0 });
-const activeMenu = computed(() => (menuPop.open ? menus[menuPop.open] : null));
+const activeMenu = computed(() => {
+  const m = menuPop.open ? menus[menuPop.open] : null;
+  if (!m) return null;
+  return { title: m.title, items: m.items.filter((it) => !it.when || it.when()) };
+});
 
 function onMenuOutside(e: MouseEvent) {
   const t = e.target as HTMLElement | null;
@@ -776,23 +811,16 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </template>
-      <template v-if="app.settings.mermaidEnabled">
+      <template v-if="app.settings.mermaidEnabled || app.settings.chartEnabled">
         <span class="bar-sep"></span>
         <div class="fmt-group" :class="{ open: menuPop.open === 'diagram' }">
           <button
             class="icon-btn fmt-fold"
-            title="插入图表（流程图 / 时序图 / 甘特图 / 思维导图 / ER 图…）"
+            title="插入图表（流程图 / 时序图 / 甘特图 / 思维导图 / ER 图 / 统计图）"
             @click="toggleMenu('diagram', $event)"
           >
-            <Icon name="flow" />
+            <Icon :name="app.settings.mermaidEnabled ? 'flow' : 'chart'" />
             <Icon name="chev" size="sm" class="caret" />
-          </button>
-        </div>
-      </template>
-      <template v-if="app.settings.chartEnabled">
-        <div class="fmt-group">
-          <button class="icon-btn" title="插入统计图（柱状 / 折线 / 饼图）" @click="insertChart()">
-            <Icon name="chart" />
           </button>
         </div>
       </template>
@@ -817,16 +845,17 @@ onBeforeUnmount(() => {
         @keydown.esc.prevent="menuPop.open = ''"
       >
         <div class="tb-menu-t">{{ activeMenu.title }}</div>
-        <button
-          v-for="it in activeMenu.items"
-          :key="it.label"
-          class="tb-item"
-          :class="{ cur: it.cur ? it.cur() : false }"
-          @click="runMenu(it.act)"
-        >
-          <span class="tb-item-name">{{ it.label }}</span>
-          <span class="tb-hint">{{ it.hint }}</span>
-        </button>
+        <template v-for="it in activeMenu.items" :key="it.label">
+          <div v-if="it.sep" class="tb-menu-hr"></div>
+          <button
+            class="tb-item"
+            :class="{ cur: it.cur ? it.cur() : false }"
+            @click="runMenu(it.act)"
+          >
+            <span class="tb-item-name">{{ it.label }}</span>
+            <span class="tb-hint">{{ it.hint }}</span>
+          </button>
+        </template>
       </div>
 
       <!-- 插入图片：先选来源 -->

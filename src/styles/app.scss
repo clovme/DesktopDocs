@@ -1345,6 +1345,13 @@ textarea,
     color: var(--text-3);
   }
 
+  // Mermaid 图与统计图之间的分隔线
+  .tb-menu-hr {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--line);
+  }
+
   .tb-item {
     display: flex;
     align-items: center;

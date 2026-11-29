@@ -1253,7 +1253,7 @@ async function openSub(path: string) {
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                图表都支持双击就地改源码（公式改 LaTeX），Ctrl+Enter 保存；开启对应扩展后，编辑区工具栏会多出插入按钮。
+                图表都支持双击就地改源码（公式改 LaTeX），Ctrl+Enter 保存；开启后用编辑区工具栏的「插入图表」下拉选图种，插进去就是带示例的代码块。
               </div>
             </div>
           </div>

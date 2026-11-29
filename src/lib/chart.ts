@@ -211,7 +211,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       const opts: any = {
         responsive: true,
         maintainAspectRatio: false,
-        animation: { duration: 300 },
+        animation: false,
         plugins: {
           legend: { display: isPie, labels: { color: text, boxWidth: 12 } },
           title: {
