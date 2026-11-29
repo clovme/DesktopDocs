@@ -930,6 +930,13 @@
       color: var(--brand);
     }
   }
+
+  /* 这版不支持（没带 SQLCipher 的构建）：看得见、点不动 */
+  &.off {
+    opacity: 0.55;
+    cursor: not-allowed;
+    border-style: dashed;
+  }
 }
 
 .onb-tip.warn {

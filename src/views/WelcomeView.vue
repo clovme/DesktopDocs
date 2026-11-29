@@ -48,6 +48,10 @@ const wantRecovery = ref(false);
 /** 第 2 步的形态由「这个文件夹里的库到底是什么」决定，探完就钉死，避免跟全局状态互相打架 */
 type DbMode = "loading" | "verify" | "create" | "skip" | "bad";
 const dbMode = ref<DbMode>("loading");
+/** 这个文件夹里现在是什么：none = 还没有库，plain = 已经有明文的数据 */
+const dbKind = ref<"none" | "plain">("none");
+/** 第 2 步的选择：给库设个密码，还是先跳过保持明文 */
+const dbPick = ref<"encrypt" | "plain">("encrypt");
 const vaultName = computed(() => vault.value.split(/[\\/]/).filter(Boolean).pop() || "还没有选择");
 const strength = computed(() => {
   const p = pwd.value;
@@ -71,7 +75,6 @@ const dbStrengthLabel = computed(() => ["还没设", "一般 · 建议 12 位以
 const hasRepo = computed(() => !!repo.value?.isRepo);
 
 onMounted(async () => {
-
   dirs.value = await api.dataDirs().catch(() => null);
   gitInfo.value = await api.gitProbe().catch(() => ({ installed: false, version: "", exe: "" }));
   // 位置不让用户挑：固定在用户文档下的 DesktopDocs
@@ -91,10 +94,12 @@ async function probeDbStep() {
   dbMode.value = "loading";
   const probe = await refreshKeyState().catch(() => null);
   const st = probe?.dbState ?? (app.dbState === "encrypted" ? "encrypted" : "none");
+  dbKind.value = st === "plain" ? "plain" : "none";
   if (st === "encrypted") dbMode.value = "verify";
   else if (st === "corrupt") dbMode.value = "bad";
-  else if (!app.secure) dbMode.value = "skip";
-  else dbMode.value = "create";
+  // 明文库和空文件夹都摆出「设密码 / 跳过」两个选项；这版不带 SQLCipher 就只能跳过
+  else dbMode.value = app.secure ? "create" : "skip";
+  dbPick.value = app.secure ? "encrypt" : "plain";
   // 每次走到这一步都当没验过：钥匙必须当场再输一遍
   dbOk.value = false;
 }
@@ -219,12 +224,15 @@ async function next() {
     if (dbMode.value === "verify") {
       if (!dbOk.value) {
         err.value = "先输数据库密码把库打开";
+        return;
       }
-      return; // 用「核对并打开」那个按钮
+      // 已经核对过钥匙：放行去第 3 步（以前这里无条件 return，按钮点了没反应）
+      step.value = 3;
+      return;
     }
-    if (dbMode.value === "create" && (dbPwd.value || dbPwd2.value)) {
+    if (dbMode.value === "create" && dbPick.value === "encrypt") {
       if (dbPwd.value.length < 8) {
-        err.value = "数据库密码至少 8 位";
+        err.value = "数据库密码至少 8 位；不想加密就选「先跳过，保持明文」";
         return;
       }
       if (dbPwd.value !== dbPwd2.value) {
@@ -252,6 +260,10 @@ async function next() {
         return;
       }
       busy.value = false;
+    }
+    if (dbPick.value === "plain") {
+      dbPwd.value = "";
+      dbPwd2.value = "";
     }
     step.value = 3;
     return;
@@ -356,10 +368,12 @@ async function finish() {
               dbMode === "verify"
                 ? "这个库是加密的，先核对密码"
                 : dbMode === "skip"
-                  ? "这版没有数据库加密"
+                  ? "这版不能给库加密"
                   : dbMode === "bad"
                     ? "库文件头读不出来"
-                    : "要不要把库加密"
+                    : dbKind === "plain"
+                      ? "这个库现在是明文，要不要加密"
+                      : "要不要把库加密"
             }}
           </h1>
           <h1 v-else-if="step === 3">{{ app.hasKey ? "确认这个库的访问密码" : "再给库设个访问密码" }}</h1>
@@ -372,7 +386,11 @@ async function finish() {
               {{
                 dbMode === "verify"
                   ? "这个文件夹里的库已经是密文：只需要把密码输对，把它打开；加密方式这里不改。"
-                  : "加密与否只看这个库自己的文件头。这里没有找到加密的库，才轮到你决定要不要加密；访问密码是下一步的应用层门锁。"
+                  : dbMode === "skip"
+                    ? "这个文件夹里的库是明文（或者还没有库），而当前这版不带 SQLCipher：只能先保持明文继续。想看加密流程，换成加密版再走一次。"
+                    : dbMode === "bad"
+                      ? "库文件头读不出，先别动它，直接跳过，去设置里查备份。"
+                      : "加密与否只看这个库自己的文件头。下面两个选一个：给库设个数据库密码，或者先保持明文。"
               }}
             </span>
             <span v-else-if="step === 3">
@@ -523,40 +541,67 @@ async function finish() {
           </div>
         </template>
 
-        <template v-else-if="dbMode === 'skip'">
-          <div class="onb-tip warn">
-            <Icon name="info" size="sm" />
-            当前这版不带数据库加密，这一步直接跳过；以后换成加密版再补也一样。
-          </div>
-        </template>
-
+        <!-- 形态 3：明文库 / 空文件夹 → 摆明两个选择：设密码，或者跳过保持明文 -->
         <template v-else>
-          <div class="lfield">
-            <input
-              v-model="dbPwd"
-              :type="showDb ? 'text' : 'password'"
-              placeholder="数据库密码（至少 8 位，留空就先不加密）"
-              autofocus
-              @keyup.enter="next"
-            />
-            <button class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
-          </div>
-          <div v-if="dbPwd" class="lfield">
-            <input
-              v-model="dbPwd2"
-              :type="showDb2 ? 'text' : 'password'"
-              placeholder="再输一次确认"
-              @keyup.enter="next"
-            />
-            <button class="eye" @click="showDb2 = !showDb2"><Icon :name="showDb2 ? 'eyeOff' : 'eye'" size="sm" /></button>
-          </div>
-          <div class="strength" v-if="dbPwd"><i v-for="n in 4" :key="n" :class="{ on: n <= dbStrength }"></i></div>
-          <div class="strength-lbl" v-if="dbPwd">强度：{{ dbStrengthLabel }}</div>
-
           <div class="onb-tip">
-            <Icon name="shield" size="sm" />
-            这个文件夹还没有加密的库。数据库密码锁的是库文件本身，忘了只能靠备份；访问密码是下一步的应用层门锁。留空就先保持明文，之后在「设置 › 安全」里补也一样。
+            <Icon name="database" size="sm" />
+            <span>
+              <template v-if="dbKind === 'plain'">检测到这个文件夹里已经有数据，而且库还是明文（没加密）。</template>
+              <template v-else>这个文件夹还没有库，第一次打开会新建一个。</template>
+              加密还是明文现在定下来：之后在「设置 › 安全」里也还能改。
+            </span>
           </div>
+
+          <div class="git-row">
+            <div
+              class="git-sel"
+              :class="{ on: dbPick === 'encrypt', off: !app.secure }"
+              @click="app.secure && (dbPick = 'encrypt')"
+            >
+              <Icon name="lock" />
+              <div>
+                <b>设置数据库密码{{ app.secure ? "" : "（这版不支持）" }}</b>
+                <span v-if="app.secure">把库文件本身变成密文：别人拿到文件也打不开，忘了密码只能靠备份找回。</span>
+                <span v-else>当前这版没带 SQLCipher，设不了数据库密码；换成加密版（build-secure 打的包）再来设。</span>
+              </div>
+            </div>
+            <div class="git-sel" :class="{ on: dbPick === 'plain' }" @click="dbPick = 'plain'">
+              <Icon name="disk" />
+              <div>
+                <b>先跳过，保持明文</b>
+                <span>打开就能用，文件是明文的；以后想加密，在「设置 › 安全」里补设也一样。</span>
+              </div>
+            </div>
+          </div>
+
+          <template v-if="dbPick === 'encrypt' && app.secure">
+            <div class="lfield" style="margin-top: 14px">
+              <input
+                v-model="dbPwd"
+                :type="showDb ? 'text' : 'password'"
+                placeholder="数据库密码（至少 8 位）"
+                autofocus
+                @keyup.enter="next"
+              />
+              <button class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
+            </div>
+            <div v-if="dbPwd" class="lfield">
+              <input
+                v-model="dbPwd2"
+                :type="showDb2 ? 'text' : 'password'"
+                placeholder="再输一次确认"
+                @keyup.enter="next"
+              />
+              <button class="eye" @click="showDb2 = !showDb2"><Icon :name="showDb2 ? 'eyeOff' : 'eye'" size="sm" /></button>
+            </div>
+            <div class="strength" v-if="dbPwd"><i v-for="n in 4" :key="n" :class="{ on: n <= dbStrength }"></i></div>
+            <div class="strength-lbl" v-if="dbPwd">强度：{{ dbStrengthLabel }}</div>
+
+            <div class="onb-tip">
+              <Icon name="shield" size="sm" />
+              数据库密码锁的是库文件本身，忘了只能靠备份；访问密码是下一步的应用层门锁，两者互不替代。
+            </div>
+          </template>
         </template>
       </div>
 

@@ -71,6 +71,19 @@ pub struct SnapshotOutcome {
     pub message: String,
 }
 
+/// 清空云端备份的结果
+#[derive(Serialize, Clone, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgeOutcome {
+    /// 从远端删掉几个快照标签
+    pub deleted: u32,
+    /// 从本机删掉几个快照标签（只清云端时是 0）
+    pub local_deleted: u32,
+    /// 本地快照标签还剩几个
+    pub local_left: u32,
+    pub message: String,
+}
+
 /* ------------------------------- 运行 git ------------------------------- */
 
 /// 后台跑的命令行工具一律不给窗口：CREATE_NO_WINDOW 只影响它自己，
@@ -731,6 +744,101 @@ pub fn remote_set(dir: &Path, url: &str) -> Result<(), String> {
     ensure_repo(dir, url)
 }
 
+/* --------------------------- 清空云端备份 --------------------------- */
+
+/// 远端上有哪些快照标签（只读 ls-remote，不 fetch、不动本地任何引用）
+pub fn remote_snapshots(dir: &Path) -> Result<Vec<String>, String> {
+    let out = run(
+        Some(dir),
+        &["ls-remote", "--tags", "origin"],
+        Duration::from_secs(300),
+    )?;
+    let mut list: Vec<String> = Vec::new();
+    for line in out.lines() {
+        let r = line.split('\t').nth(1).unwrap_or("").trim();
+        // 解引用行（refs/tags/x^{}）不算，只认标签本身
+        if let Some(rest) = r.strip_prefix("refs/tags/") {
+            if rest.starts_with(TAG_PREFIX) && !rest.ends_with("^{}") {
+                list.push(rest.to_string());
+            }
+        }
+    }
+    list.sort();
+    list.dedup();
+    Ok(list)
+}
+
+/// 一键清空云端备份：只删远端那些 snap-* 标签，本地文件、本地库、本地标签全都不动。
+/// 清完之后把「已推送」标记抹掉，下一次备份会把当前内容重新推上去 ——
+/// 云端于是从零开始，多出一份完整的第一份快照（测试与重置都靠这个）。
+/// `also_local = true` 时连本机快照标签也一起删，并把 HEAD 退回「未出生」状态：
+/// 工作区文件一个不动，但下一次备份就是真·全新的第一份，历史里不留旧快照。
+pub fn purge_remote(dir: &Path, also_local: bool) -> Result<PurgeOutcome, String> {
+    if !is_repo(dir) {
+        return Err("这个数据文件夹还不是 git 仓库。在「设置 › 备份」里配置仓库地址。".to_string());
+    }
+    if !has_remote(dir) {
+        return Err("这个仓库还没配远端地址，先在上面填仓库地址。".to_string());
+    }
+    let mut out = PurgeOutcome::default();
+    let tags = remote_snapshots(dir)?;
+    // 一次带的引用别太多：命令行长度和远端钩子都可能挑剔，20 个一组
+    for chunk in tags.chunks(20) {
+        let mut args: Vec<String> = vec![
+            "push".to_string(),
+            "origin".to_string(),
+            "--delete".to_string(),
+        ];
+        args.extend(chunk.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        run(Some(dir), &refs, Duration::from_secs(900)).map_err(|e| {
+            format!(
+                "删远端标签失败（远端不会留下半截，重试即可）：{}",
+                e
+            )
+        })?;
+        out.deleted += chunk.len() as u32;
+    }
+
+    if also_local {
+        let local = snapshots(dir);
+        for t in &local {
+            let _ = run(Some(dir), &["tag", "-d", t], Duration::from_secs(30));
+        }
+        out.local_deleted = local.len() as u32;
+        // HEAD 退回「还没提交过」：不然 head_tree 还指着旧快照，下次会被判成「没变化」而跳过
+        let _ = run(Some(dir), &["update-ref", "-d", "HEAD"], Duration::from_secs(40));
+        let _ = run(
+            Some(dir),
+            &["gc", "--prune=now", "--quiet"],
+            Duration::from_secs(900),
+        );
+    }
+
+    // 标记清掉：下次 push_latest 不再认为「已经推过」
+    let _ = run(
+        Some(dir),
+        &["config", "--unset", "ddc.pushed"],
+        Duration::from_secs(20),
+    );
+    out.local_left = snapshots(dir).len() as u32;
+
+    out.message = if also_local {
+        format!(
+            "云端清掉 {} 份、本机清掉 {} 份快照；工作区里的文件一个没动。下一次备份就是全新的第一份",
+            out.deleted, out.local_deleted
+        )
+    } else if out.deleted == 0 {
+        "云端本来就没有备份，不用清".to_string()
+    } else {
+        format!(
+            "云端 {} 份备份已清空；本地 {} 份快照和所有文件都还在。下一次备份会把当前内容推上去，成为云端的第一份",
+            out.deleted, out.local_left
+        )
+    };
+    Ok(out)
+}
+
 pub fn commit_message(machine: &str) -> String {
     format!(
         "备份 · {} · {}",
@@ -864,6 +972,88 @@ mod git_local_tests {
             "克隆后应当检出最新快照里的文件"
         );
         assert!(restored.join(".desktopdocs").join("library.db").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn purge_all_leaves_a_brand_new_first_snapshot() {
+        let root = scratch("purgeall");
+        let remote = root.join("remote.git");
+        let work = root.join("vault");
+        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        clone(remote.to_str().unwrap(), &work).unwrap();
+
+        fs::create_dir_all(work.join(".desktopdocs")).unwrap();
+        fs::write(work.join(".desktopdocs").join("library.db"), b"fake-db").unwrap();
+        fs::write(work.join("a.md"), b"one").unwrap();
+        snapshot(&work, true, 5, "一").unwrap();
+        fs::write(work.join("b.md"), b"two").unwrap();
+        snapshot(&work, true, 5, "二").unwrap();
+        assert_eq!(snapshots(&work).len(), 2);
+        assert_eq!(remote_snapshots(&work).unwrap().len(), 2);
+
+        let out = purge_remote(&work, true).unwrap();
+        assert_eq!(out.deleted, 2, "云端要清空：{out:?}");
+        assert_eq!(out.local_deleted, 2, "本地标签也要清：{out:?}");
+        assert_eq!(out.local_left, 0, "清完本地不该还剩标签：{out:?}");
+        assert!(remote_snapshots(&work).unwrap().is_empty());
+        assert!(snapshots(&work).is_empty(), "本地标签应当全没了");
+        // 文件一个都没动
+        assert!(work.join("a.md").exists() && work.join("b.md").exists());
+        assert!(work.join(".desktopdocs").join("library.db").exists());
+
+        // 下一次备份是全新的第一份：不是「没变化跳过」，而是一份新标签
+        let fresh = snapshot(&work, true, 5, "全新").unwrap();
+        assert!(fresh.ok && !fresh.skipped, "清空后必须能打出新快照：{fresh:?}");
+        assert!(fresh.pushed, "应当推到云端：{fresh:?}");
+        assert_eq!(snapshots(&work).len(), 1, "历史里只该有这一份");
+        let cloud = remote_snapshots(&work).unwrap();
+        assert_eq!(cloud, vec![fresh.tag.clone()], "云端第一份就是它");
+        let tracked = run(
+            Some(&work),
+            &["ls-tree", "-r", "--name-only", &fresh.tag],
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(tracked.contains("a.md") && tracked.contains("b.md"), "新快照要是完整的一份：{tracked}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn purge_remote_clears_cloud_only_and_next_push_is_first() {
+        let root = scratch("purge");
+        let remote = root.join("remote.git");
+        let work = root.join("vault");
+        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        clone(remote.to_str().unwrap(), &work).unwrap();
+
+        fs::create_dir_all(work.join(".desktopdocs")).unwrap();
+        fs::write(work.join(".desktopdocs").join("library.db"), b"fake-db").unwrap();
+        fs::write(work.join("a.md"), b"one").unwrap();
+        let _first = snapshot(&work, true, 5, "一").unwrap();
+        fs::write(work.join("b.md"), b"two").unwrap();
+        let second = snapshot(&work, true, 5, "二").unwrap();
+        assert!(!second.skipped);
+        assert_eq!(remote_snapshots(&work).unwrap().len(), 2, "云端应当有两份");
+
+        let out = purge_remote(&work, false).unwrap();
+        assert_eq!(out.deleted, 2, "应当清掉两份：{out:?}");
+        assert_eq!(out.local_left, 2, "本地快照一个都不该少：{out:?}");
+        assert!(remote_snapshots(&work).unwrap().is_empty(), "云端应当空了");
+        // 本地数据与本地快照原封不动
+        assert!(work.join("a.md").exists() && work.join("b.md").exists());
+        assert!(work.join(".desktopdocs").join("library.db").exists());
+        assert_eq!(snapshots(&work).len(), 2, "本地标签不该被删");
+        assert_eq!(pushed_tag(&work), "", "「已推送」标记要抹掉，否则下次不会推");
+
+        // 下一次推送：同一份本地最新快照成为云端的第一份
+        let pushed = push_latest(&work, 5).unwrap();
+        assert!(pushed.is_some(), "清空后应当能重新推上去");
+        let cloud = remote_snapshots(&work).unwrap();
+        assert_eq!(cloud.len(), 1, "云端应当只有一份：{cloud:?}");
+        assert_eq!(cloud[0], pushed.unwrap(), "云端第一份就是刚推的那个标签");
 
         let _ = fs::remove_dir_all(&root);
     }

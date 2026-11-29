@@ -15,10 +15,12 @@ import {
   exportToFolder,
   forgetDevicePassword,
   lockNow,
+  purgeCloudBackups,
   refreshGit,
   restartOnboarding,
   saveActive,
   saveGitRemote,
+  setAccessPassword,
   snapshotNow,
   saveRecovery,
   setDbPassword,
@@ -89,6 +91,51 @@ async function saveDbPwd() {
     toast(String(e instanceof Error ? e.message : e));
   } finally {
     dbBusy.value = false;
+  }
+}
+
+/* ---------- 访问密码：没设就直接设，已设就验旧的再换新的 ---------- */
+
+const keyEdit = ref(false);
+const keyCur = ref("");
+const keyPwd = ref("");
+const keyPwd2 = ref("");
+const keyBusy = ref(false);
+
+async function openKey() {
+  keyEdit.value = true;
+  keyCur.value = "";
+  keyPwd.value = "";
+  keyPwd2.value = "";
+  await nextTick();
+}
+
+function closeKey() {
+  keyEdit.value = false;
+  keyCur.value = "";
+  keyPwd.value = "";
+  keyPwd2.value = "";
+}
+
+/** 改访问密码只动 security 表里的门锁记录，不碰数据库、也不重新加密库 */
+async function saveKey() {
+  if (keyBusy.value) return;
+  const had = app.hasKey;
+  if (keyPwd.value.length < 8) return toast("访问密码至少 8 位");
+  if (keyPwd.value !== keyPwd2.value) return toast("两次输入的新密码不一致");
+  if (had) {
+    if (!keyCur.value) return toast("先输一次现在的访问密码");
+    if (!(await verifyAccess(keyCur.value))) return toast("原访问密码不对");
+  }
+  keyBusy.value = true;
+  try {
+    await setAccessPassword(keyPwd.value);
+    closeKey();
+    toast(had ? "访问密码已更新 · 锁屏用新密码" : "访问密码已设好 · 下次启动会先停在解锁界面");
+  } catch (e) {
+    toast("设访问密码失败：" + String(e instanceof Error ? e.message : e));
+  } finally {
+    keyBusy.value = false;
   }
 }
 
@@ -281,7 +328,7 @@ const SHORTCUTS = [
   { keys: ["Ctrl", "Shift", "O"], name: "导入 Markdown", desc: "从磁盘挑文件收进库" },
   { keys: ["Ctrl", "Shift", "A"], name: "附件库", desc: "打开附件列表" },
   { keys: ["Ctrl", ","], name: "设置", desc: "打开这个设置页" },
-  { keys: ["Ctrl", "L"], name: "立即锁定", desc: "加密版回到解锁界面" },
+  { keys: ["Ctrl", "L"], name: "立即锁定", desc: "回到解锁界面（要先设访问密码）" },
   { keys: ["Esc"], name: "返回", desc: "退出设置页 / 附件库" },
 ];
 
@@ -327,6 +374,15 @@ const autoLock = computed({
     await saveSettings(app.settings);
   },
 });
+
+/** 立即锁定：没有访问密码就不锁 —— 那时没有解锁的门，锁了只能靠数据库密码回，不划算 */
+function doLock() {
+  if (!app.hasKey) {
+    toast("还没设访问密码，锁定挡不住任何人；先到「安全」里设一个访问密码");
+    return;
+  }
+  lockNow();
+}
 
 /* ---------- 导出为 Markdown ---------- */
 
@@ -401,6 +457,16 @@ const gitStateWarn = computed(
 
 async function reloadGit() {
   await refreshGit();
+}
+
+/** 只清云端（本地快照与文件都不动） */
+async function purgeCloud() {
+  await purgeCloudBackups();
+}
+
+/** 连本机快照一起清（模板里直接传参会被当成事件对象，所以包一层） */
+async function purgeAll() {
+  await purgeCloudBackups(true);
 }
 
 async function applyRemote() {
@@ -717,7 +783,7 @@ async function openSub(path: string) {
               <div class="path-box">
                 <div class="p"><Icon name="folder" size="sm" /><span class="v">{{ app.settings.vaultPath || "未选择数据文件夹" }}</span></div>
                 <button class="btn" @click="openSub('')"><Icon name="export" size="sm" />打开</button>
-                <button class="btn" @click="reloadGit"><Icon name="refresh" size="sm" />刷新状态</button>
+                <button class="btn" @click="reloadGit"><Icon name="sync" size="sm" />刷新状态</button>
               </div>
               <div class="set-row">
                 <div class="txt"><b>仓库地址</b><span>改地址只动远端配置，不会覆盖工作区里已有的文件。</span></div>
@@ -746,7 +812,7 @@ async function openSub(path: string) {
               <div class="set-row">
                 <div class="txt"><b>立即备份</b><span>先在本机提交（清掉「未提交」计数），有变化才生成新快照；开了推送再推上去，内容没变就跳过。</span></div>
                 <div class="ctl">
-                  <button class="btn" :disabled="app.git.busy" @click="snapshotNow">
+                  <button class="btn" :disabled="app.git.busy" @click="snapshotNow"><Icon name="cloudSync" size="sm" />
                     {{ app.git.busy ? "处理中…" : "立即备份" }}
                   </button>
                 </div>
@@ -800,6 +866,49 @@ async function openSub(path: string) {
               <div class="set-note">
                 <Icon name="info" size="sm" />
                 {{ app.git.lastMsg || "还没有备份记录。改动会在下一个间隔点打成快照。" }}
+              </div>
+            </div>
+          </div>
+
+          <div class="set-card danger-card">
+            <div class="t">
+              <b>清空云端备份</b>
+              <span class="tag warn">只动云端</span>
+            </div>
+            <div class="bd">
+              <div class="set-row">
+                <div class="txt">
+                  <b>清空远端所有快照</b>
+                  <span>只删远端仓库里的 <code>snap-*</code> 标签：本机的文档、库和本地快照一个都不动。清完云端从零开始，下一次备份会把当前内容整份推上去，成为云端的第一份 —— 想从干净状态重测一遍就点它。</span>
+                </div>
+                <div class="ctl">
+                  <button
+                    class="btn danger"
+                    :disabled="app.git.busy || !app.git.isRepo || !app.git.remote"
+                    @click="purgeCloud"
+                  >
+                    <Icon name="trash" size="sm" />{{ app.git.busy ? "处理中…" : "清空云端备份" }}
+                  </button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>连本地快照一起清</b>
+                  <span>云端和本机的 <code>snap-*</code> 标签全删、提交历史归零，只留工作区里的文件与 <code>library.db</code>。下一次备份重新打一份完整的第一份 —— 想要「像个全新库」那样重测，就用这个。</span>
+                </div>
+                <div class="ctl">
+                  <button
+                    class="btn danger"
+                    :disabled="app.git.busy || !app.git.isRepo || !app.git.remote"
+                    @click="purgeAll"
+                  >
+                    <Icon name="trash" size="sm" />{{ app.git.busy ? "处理中…" : "清空全部快照" }}
+                  </button>
+                </div>
+              </div>
+              <div class="set-note">
+                <Icon name="info" size="sm" />
+                本地数据不受影响；删掉的云端快照找不回来。远端仓库还有别的机器在用的话，先想清楚。
               </div>
             </div>
           </div>
@@ -1175,9 +1284,58 @@ async function openSub(path: string) {
                   <span>启动、自动锁定、从托盘唤醒都只认它；改它、清它都不碰数据库，也不会重新加密库。</span>
                 </div>
                 <div class="ctl">
-                  <button class="btn" @click="app.view = 'lock'">{{ app.hasKey ? "修改" : "设置" }}</button>
+                  <button class="btn" @click="openKey">{{ app.hasKey ? "修改" : "设置" }}</button>
                   <button class="btn" :disabled="!app.hasKey" @click="openClear('access')">清除</button>
                 </div>
+              </div>
+              <div v-if="keyEdit" class="set-row">
+                <div class="txt">
+                  <b>{{ app.hasKey ? "换一个新的访问密码" : "给这个库设一个访问密码" }}</b>
+                  <span>
+                    {{
+                      app.hasKey
+                        ? "先验现在这个，再输新的；只改门锁记录，数据库和文档一个字不动。"
+                        : "设好之后，启动、自动锁定、从托盘唤醒都会先停在解锁界面。"
+                    }}
+                  </span>
+                </div>
+                <div class="ctl col">
+                  <input
+                    v-if="app.hasKey"
+                    v-model="keyCur"
+                    class="db-input wide"
+                    type="password"
+                    placeholder="现在的访问密码"
+                    autocomplete="off"
+                    @keydown.enter.prevent="saveKey"
+                  />
+                  <input
+                    v-model="keyPwd"
+                    class="db-input wide"
+                    type="password"
+                    :placeholder="app.hasKey ? '新访问密码（至少 8 位）' : '访问密码（至少 8 位）'"
+                    autocomplete="off"
+                    @keydown.enter.prevent="saveKey"
+                  />
+                  <div class="row">
+                    <input
+                      v-model="keyPwd2"
+                      class="db-input"
+                      type="password"
+                      placeholder="再输一次确认"
+                      autocomplete="off"
+                      @keydown.enter.prevent="saveKey"
+                    />
+                    <button class="btn" @click="closeKey">取消</button>
+                    <button class="btn primary" :disabled="keyBusy" @click="saveKey">
+                      {{ keyBusy ? "保存中…" : "保存" }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div v-if="!app.hasRecovery && app.hasKey && !keyEdit" class="set-note">
+                <Icon name="key" size="sm" />
+                没设密保就记牢它：忘了只能先用数据库密码验证，再清除重设。
               </div>
               <div v-if="clearKind === 'access'" class="set-row">
                 <div class="txt">
@@ -1387,16 +1545,22 @@ async function openSub(path: string) {
                 </div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>空闲自动锁定</b><span>离开电脑一段时间后自动回到解锁界面，编辑内容会先自动保存。</span></div>
+                <div class="txt">
+                  <b>空闲自动锁定</b>
+                  <span v-if="app.hasKey">离开电脑一段时间后自动回到解锁界面，编辑内容会先自动保存。</span>
+                  <span v-else>还没设访问密码，这一项和「立即锁定」都不生效 —— 先到「安全」里设一个访问密码。</span>
+                </div>
                 <div class="ctl">
-                  <select class="select" v-model.number="autoLock">
+                  <select class="select" v-model.number="autoLock" :disabled="!app.hasKey">
                     <option :value="0">从不</option>
                     <option :value="1">1 分钟</option>
                     <option :value="5">5 分钟</option>
                     <option :value="15">15 分钟</option>
                     <option :value="30">30 分钟</option>
                   </select>
-                  <button class="btn" @click="lockNow">立即锁定</button>
+                  <button class="btn" title="没设访问密码时锁定挡不住任何人" @click="doLock">
+                    立即锁定
+                  </button>
                 </div>
               </div>
               <div class="set-row">

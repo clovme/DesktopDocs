@@ -141,11 +141,18 @@ function onKey(e: KeyboardEvent) {
     palette.value = !palette.value;
     return;
   }
+  // 锁定文档库：Ctrl+L。没设访问密码时不响应——那时锁了也没有解锁的门
+  if (ctrl && k === "l") {
+    e.preventDefault();
+    if (app.hasKey && app.view !== "lock" && app.view !== "welcome") lockNow();
+    return;
+  }
   // 文内查找 / 替换：Ctrl+F 查，Ctrl+H 带替换行（浏览器自带的那个由 Rust 侧屏蔽）
+  // 阅读视图不给替换：Ctrl+H 也只会打开查找条，替换行在编辑/源码视图才出现
   if (ctrl && (k === "f" || k === "h")) {
     e.preventDefault();
     // 只有正文档区里才有「本篇」可查；设置页 / 附件库 / 锁屏都不弹
-    if (app.view === "workspace") openFind(k === "h");
+    if (app.view === "workspace") openFind(k === "h" && app.mode === "edit");
     return;
   }
   if (ctrl && k === "s") {

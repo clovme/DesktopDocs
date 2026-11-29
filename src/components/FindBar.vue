@@ -30,6 +30,9 @@ const count = computed(() => {
 
 const canReplace = computed(() => inSourceMode() || app.mode === "edit");
 
+// 阅读视图只有「查」：替换入口整块不渲染（Ctrl+H 也不该把它叫出来）
+const showReplace = computed(() => canReplace.value && findUi.replace);
+
 function refresh() {
   hits.value = collectHits(findUi.query.trim());
   if (index.value >= hits.value.length) index.value = 0;
@@ -106,7 +109,7 @@ function onGlobalKey(e: KeyboardEvent) {
   }
   if (ctrl && !e.shiftKey && lower === "h") {
     e.preventDefault();
-    findUi.replace = true;
+    if (canReplace.value) findUi.replace = true;
     return;
   }
   if (e.key === "Escape") {
@@ -147,8 +150,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKey, true));
       <button class="nav" title="下一个（Enter）" @click="step(1)">
         <Icon name="chev" class="to-down" />
       </button>
-      <span class="split"></span>
-      <button class="txt" :class="{ on: findUi.replace }" title="替换（Ctrl+H）" @click="findUi.replace = !findUi.replace">
+      <span v-if="canReplace" class="split"></span>
+      <button
+        v-if="canReplace"
+        class="txt"
+        :class="{ on: findUi.replace }"
+        title="替换（Ctrl+H）"
+        @click="findUi.replace = !findUi.replace"
+      >
         替换
       </button>
       <button class="nav" title="关闭（Esc）" @click="close">
@@ -156,7 +165,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKey, true));
       </button>
     </div>
 
-    <div v-if="findUi.replace" class="row rep">
+    <div v-if="showReplace" class="row rep">
       <Icon name="swap" size="sm" />
       <input
         v-model="findUi.replacement"
@@ -164,9 +173,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKey, true));
         placeholder="替换成（留空就是删掉）"
         @keydown.enter.prevent="doReplaceOne"
       />
-      <button class="txt" :disabled="!canReplace || !hits.length" @click="doReplaceOne">替换</button>
-      <button class="txt" :disabled="!canReplace || !hits.length" @click="doReplaceAll">全部替换</button>
+      <button class="txt" :disabled="!hits.length" @click="doReplaceOne">替换</button>
+      <button class="txt" :disabled="!hits.length" @click="doReplaceAll">全部替换</button>
     </div>
-    <div v-if="findUi.replace && !canReplace" class="hint">阅读模式下只能查，切到编辑才能替换。</div>
   </div>
 </template>

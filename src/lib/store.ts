@@ -1472,7 +1472,8 @@ export async function clearAccessByDb() {
 
 /** 锁定：只清后端连接与界面；数据库密码留在内存里，下次输访问密码就能重连 */
 export async function lockNow() {
-  if (!app.hasKey && !app.hasDbKey) return;
+  // 没有访问密码就没有解锁的门：这种库不做「锁定」这个动作
+  if (!app.hasKey) return;
   if (app.dbState === "encrypted") {
     await saveAll();
     // 有访问密码：后端只关连接、口令留在内存，解锁时读门锁才打得开库
@@ -1497,7 +1498,8 @@ let idleTimer: number | undefined;
 export function touchActivity() {
   window.clearTimeout(idleTimer);
   const mins = app.settings.autoLockMinutes;
-  if (!mins || (!app.hasKey && !app.hasDbKey) || app.locked) return;
+  // 只有设了访问密码才有「锁」这回事：没密码的库不做空闲锁定
+  if (!mins || !app.hasKey || app.locked) return;
   idleTimer = window.setTimeout(() => lockNow(), mins * 60 * 1000);
 }
 
@@ -1557,6 +1559,40 @@ export async function snapshotNow(): Promise<void> {
     app.git.lastMsg = msg;
     app.git.lastAt = Date.now();
     toast("备份失败：" + msg);
+  } finally {
+    app.git.busy = false;
+  }
+}
+
+/** 一键清空备份。默认只清云端（本地文件、本地库、本地快照全都不动）；
+ *  alsoLocal = true 时连本机快照标签一起删，并把 HEAD 退回未出生状态 ——
+ *  工作区文件照旧，下一次备份就是真·全新的第一份（测试与重置都靠这个）。 */
+export async function purgeCloudBackups(alsoLocal = false): Promise<void> {
+  if (app.git.busy) return;
+  const ok = await askTypedConfirm({
+    title: alsoLocal ? "清空全部快照" : "清空云端备份",
+    message: alsoLocal
+      ? "云端和本机的 snap-* 快照标签都会被删掉，只有工作区里的文件、库原样留着 —— 快照历史彻底归零。清完后下一次备份会重新打一份完整的第一份。删掉的东西找不回来，确定吗？"
+      : "只删远端仓库里的 snap-* 快照标签：本机的文档、库和本地快照一个都不动，云端对象也会被远端自己回收。清空后云端从零开始，下一次备份会把当前内容整份推上去，成为云端的第一份。删掉的东西找不回来，确定要清吗？",
+    expect: alsoLocal ? "全部清空" : "清空",
+    ok: alsoLocal ? "全部清空" : "清空云端备份",
+    placeholder: alsoLocal ? "输入「全部清空」" : "输入「清空」",
+  });
+  if (!ok) return;
+  app.git.busy = true;
+  try {
+    const o = await api.gitPurgeRemote(alsoLocal);
+    app.git.lastOk = true;
+    app.git.lastMsg = o.message;
+    app.git.lastAt = Date.now();
+    toast(o.message);
+    await refreshGit();
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    app.git.lastOk = false;
+    app.git.lastMsg = msg;
+    app.git.lastAt = Date.now();
+    toast("清空失败：" + msg);
   } finally {
     app.git.busy = false;
   }

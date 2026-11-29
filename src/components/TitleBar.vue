@@ -105,7 +105,12 @@ onBeforeUnmount(() => window.removeEventListener("click", closeMenus));
       <button class="icon-btn" :title="app.settings.theme === 'dark' ? '切换浅色' : '切换深色'" @click="toggleTheme">
         <Icon :name="app.settings.theme === 'dark' ? 'sun' : 'moon'" />
       </button>
-      <button v-if="!locked && !firstRun" class="icon-btn" title="锁定文档库" @click="lockNow">
+      <button
+        v-if="!locked && !firstRun && app.hasKey"
+        class="icon-btn"
+        title="锁定文档库 (Ctrl+L)"
+        @click="lockNow"
+      >
         <Icon name="lock" />
       </button>
       <button v-if="!firstRun" class="icon-btn" title="设置" @click="emit('open-settings')">

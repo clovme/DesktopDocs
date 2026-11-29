@@ -971,6 +971,20 @@ export async function gitRemoteSet(url: string): Promise<void> {
   await invoke("git_remote_set", { url });
 }
 
+/** 一键清空云端备份：只删远端 snap-* 标签，本地数据与本地快照不动；
+ *  alsoLocal 时连本机快照一起删，下一次备份就是全新的第一份 */
+export async function gitPurgeRemote(alsoLocal = false): Promise<{
+  deleted: number;
+  localDeleted: number;
+  localLeft: number;
+  message: string;
+}> {
+  if (!isTauri) return { deleted: 0, localDeleted: 0, localLeft: 0, message: "演示模式：没有可清的备份" };
+  return invoke<{ deleted: number; localDeleted: number; localLeft: number; message: string }>("git_purge_remote", {
+    alsoLocal,
+  });
+}
+
 /** 最近一次自动备份的记录 */
 export async function gitLastSync(): Promise<GitSyncInfo | null> {
   if (!isTauri) return null;

@@ -11,16 +11,12 @@ import {
   resumeEncryptedDb,
   openVaultAfterDb,
   resetAccessByRecovery,
-  clearAccessByDb,
-  askTypedConfirm,
   toast,
 } from "../lib/store";
 
 type Mode = "db" | "main" | "setup" | "forgot";
 
 const mode = ref<Mode>("main");
-/** 本次已经用数据库密码证明过身份（此时即使忘了访问密码也能清掉它） */
-const verifiedDb = ref(false);
 
 const pwd = ref("");
 const pwd2 = ref("");
@@ -46,21 +42,26 @@ const strength = computed(() => {
   return score;
 });
 const strengthLabel = computed(() => ["太短", "一般 · 建议 8 位以上", "较强 · 可再加符号", "强"][strength.value]);
-const vaultName = computed(
-  () => app.settings.vaultPath.split(/[\\/]/).filter(Boolean).pop() || "文档库"
-);
 
 onMounted(async () => {
   // 加密库：锁屏之后后端连接是断的，先用内存里的数据库口令静默重连
   if (app.dbState === "encrypted" && !app.dbReady) {
     const ok = await resumeEncryptedDb();
     if (!ok) {
+      // 没记着口令，只能先输数据库密码（这一步是打开库，不是「解访问锁」）
       mode.value = "db";
       booting.value = false;
       return;
     }
   }
-  mode.value = app.hasKey ? "main" : app.blocked ? "db" : "setup";
+  // 没有访问密码就没有锁屏：宁可回工作区，也不弹「设置访问密码」这张卡
+  if (!app.hasKey && !app.blocked) {
+    app.locked = false;
+    app.view = "workspace";
+    booting.value = false;
+    return;
+  }
+  mode.value = app.hasKey ? "main" : "db";
   booting.value = false;
 });
 
@@ -87,7 +88,6 @@ async function doDb() {
       : "打不开这个库：" + String(e);
     return;
   }
-  verifiedDb.value = true;
   dbPwd.value = "";
   busy.value = "";
   if (app.hasKey) {
@@ -172,18 +172,6 @@ async function doForgot() {
   }
   busy.value = "";
 }
-
-async function clearLock() {
-  const ok = await askTypedConfirm({
-    title: "清除访问密码？",
-    message: `你已经用数据库密码打开了「${vaultName}」，说明是主人。清除后这个库不再有入口密码，启动、自动锁定都不再拦人；数据库密码与文档库完全不受影响。`,
-    expect: "y",
-    ok: "清除访问密码",
-    placeholder: "输入 y 确认",
-  });
-  if (!ok) return;
-  await clearAccessByDb();
-}
 </script>
 
 <template>
@@ -255,9 +243,8 @@ async function clearLock() {
       </button>
       <div class="lerr"><span v-if="err">{{ err }}</span></div>
 
-      <div v-if="app.hasRecovery || verifiedDb" class="lfoot">
-        <a v-if="app.hasRecovery" @click="mode = 'forgot'">忘记密码 · 用密保找回</a>
-        <a v-if="verifiedDb" @click="clearLock">清除访问密码</a>
+      <div v-if="app.hasRecovery" class="lfoot">
+        <a @click="mode = 'forgot'">忘记密码 · 用密保找回</a>
       </div>
     </div>
 

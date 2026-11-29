@@ -795,6 +795,34 @@ fn git_remote_set(app: AppHandle, url: String) -> Result<(), String> {
     git::remote_set(&dir, url.trim())
 }
 
+/// 一键清空云端备份：只删远端 snap-* 标签，本地文件、本地库、本地快照一个不动；
+/// also_local = true 时连本机快照一起清，下一次备份就是全新的第一份
+#[tauri::command]
+async fn git_purge_remote(app: AppHandle, also_local: Option<bool>) -> Result<git::PurgeOutcome, String> {
+    let s = read_settings(&app);
+    let dir = vault_of_settings(&s)?;
+    if !git::looks_syncable(&dir) {
+        return Err("这个数据文件夹还不是 git 仓库，先在「设置 › 备份」里配置仓库地址。".to_string());
+    }
+    if GIT_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("上一次备份还没结束，稍等一下".to_string());
+    }
+    let with_local = also_local.unwrap_or(false);
+    let r = tauri::async_runtime::spawn_blocking(move || git::purge_remote(&dir, with_local)).await;
+    GIT_BUSY.store(false, Ordering::SeqCst);
+    match r {
+        Ok(Ok(o)) => {
+            remember_git(true, false, &o.message);
+            Ok(o)
+        }
+        Ok(Err(e)) => {
+            remember_git(false, false, &e);
+            Err(e)
+        }
+        Err(e) => Err(format!("清理线程出错：{e}")),
+    }
+}
+
 #[tauri::command]
 fn git_last_sync() -> Option<GitSyncInfo> {
     GIT_LAST.lock().ok().and_then(|g| g.clone())
@@ -2377,6 +2405,7 @@ pub fn run() {
             git_clone,
             git_snapshot_now,
             git_remote_set,
+            git_purge_remote,
             git_last_sync,
             path_exists,
             open_vault,

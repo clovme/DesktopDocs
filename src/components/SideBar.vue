@@ -643,7 +643,7 @@ function fmtSeen(t: number) {
         <div class="lb"><span>星标</span><span class="cnt">{{ starredDocs.length }}</span></div>
       </div>
       <div class="view-tile" :class="{ on: tagOnly }" title="按标签汇总" @click="toggleTagView">
-        <Icon name="tag" />
+        <Icon name="tags" />
         <div class="lb"><span>标签</span><span class="cnt">{{ tagGroups.length }}</span></div>
       </div>
       <div class="view-tile" :class="{ on: app.view === 'attachments' }" title="附件库" @click="app.view = 'attachments'">
@@ -661,11 +661,11 @@ function fmtSeen(t: number) {
       <span style="color: var(--text-3); font-family: var(--mono)">{{ docCount }}</span>
       <div class="acts">
         <!-- 筛选视图（今日 / 星标 / 标签）下列表是扁平的，树相关的新建、展开、折叠都不适用，只留收起侧栏 -->
-        <button v-if="!filtered" class="icon-btn" :title="`新建文档（${targetName}）`" @click="newDoc()"><Icon name="plus" /></button>
-        <button v-if="!filtered" class="icon-btn" :title="`新建文件夹（${targetName}）`" @click="newFolder()"><Icon name="folder" /></button>
+        <button v-if="!filtered" class="icon-btn" :title="`新建文档（${targetName}）`" @click="newDoc()"><Icon name="fileAdd" /></button>
+        <button v-if="!filtered" class="icon-btn" :title="`新建文件夹（${targetName}）`" @click="newFolder()"><Icon name="folderAdd" /></button>
         <div v-if="!filtered" class="sort-wrap">
           <button class="icon-btn" :class="{ on: sortMenu }" :title="`排序：${sortLabel}`" @click.stop="sortMenu = !sortMenu">
-            <Icon name="sort" />
+            <Icon name="sortAsc" />
           </button>
           <div v-if="sortMenu" class="sort-menu" @click.stop>
             <div class="lbl">排序方式</div>
@@ -675,8 +675,8 @@ function fmtSeen(t: number) {
             </button>
           </div>
         </div>
-        <button v-if="!filtered" class="icon-btn" title="全部展开" @click="expandAll"><Icon name="collapse" /></button>
-        <button v-if="!filtered" class="icon-btn" title="全部折叠" @click="collapseAll"><Icon name="fold" /></button>
+        <button v-if="!filtered" class="icon-btn" title="全部展开" @click="expandAll"><Icon name="expandAll" /></button>
+        <button v-if="!filtered" class="icon-btn" title="全部折叠" @click="collapseAll"><Icon name="collapseAll" /></button>
         <button class="icon-btn" title="收起导航树" @click="togglePanel('sidebar')"><Icon name="panel" /></button>
       </div>
     </div>
@@ -728,7 +728,7 @@ function fmtSeen(t: number) {
             连接 <span class="n">{{ clients.length }}</span>
           </button>
           <button v-if="apiTab === 'clients'" class="icon-btn" title="新增连接（生成令牌）" @click="addClient">
-            <Icon name="plus" size="sm" />
+            <Icon name="fileAdd" size="sm" />
           </button>
         </div>
 
@@ -836,7 +836,7 @@ function fmtSeen(t: number) {
     </div>
 
     <div class="side-foot">
-      <button class="btn primary" @click="newDoc()"><Icon name="plus" size="sm" />新建文档</button>
+      <button class="btn primary" @click="newDoc()"><Icon name="fileAdd" size="sm" />新建文档</button>
     </div>
 
     <!-- 右键菜单 -->
@@ -850,10 +850,10 @@ function fmtSeen(t: number) {
     >
       <div class="lbl">{{ ctx.node.name }}</div>
       <button v-if="ctx.node.isDir" class="it" @click="newDoc(ctx.node!.path); closeCtx()">
-        <Icon name="plus" size="sm" />新建文档
+        <Icon name="fileAdd" size="sm" />新建文档
       </button>
       <button v-if="ctx.node.isDir" class="it" @click="newFolder(ctx.node!.path); closeCtx()">
-        <Icon name="folder" size="sm" />新建文件夹
+        <Icon name="folderAdd" size="sm" />新建文件夹
       </button>
       <button v-if="ctx.node.isDir" class="it" @click="importInto(ctx.node!.path)">
         <Icon name="inbox" size="sm" />导入 Markdown…
@@ -913,10 +913,10 @@ function fmtSeen(t: number) {
       >
         <div class="lbl">文档库顶层</div>
         <button class="it" @click="newFolder(''); rootMenu = false">
-          <Icon name="folder" size="sm" />新建文件夹
+          <Icon name="folderAdd" size="sm" />新建文件夹
         </button>
         <button class="it" @click="newDoc(''); rootMenu = false">
-          <Icon name="plus" size="sm" />新建文档
+          <Icon name="fileAdd" size="sm" />新建文档
         </button>
         <button class="it" @click="importInto('')">
           <Icon name="inbox" size="sm" />导入 Markdown…

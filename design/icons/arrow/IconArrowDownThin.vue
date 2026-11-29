@@ -1,7 +1,0 @@
-<template>
-  <icon-base class="icon-arrow-thin-down">
-    <svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
-      <path d="M9 16.172l-6.071-6.071-1.414 1.414 8.485 8.485 8.485-8.485-1.414-1.414-6.071 6.071v-16.172h-2z"></path>
-    </svg>
-  </icon-base>
-</template>
