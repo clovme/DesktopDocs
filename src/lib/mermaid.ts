@@ -183,6 +183,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     };
 
     const card = mountSourceEditor({
+      title: "Mermaid 图表",
       tag: "```mermaid",
       value,
       minRows: 8,

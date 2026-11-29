@@ -62,6 +62,12 @@ pub struct Settings {
     pub autosave_seconds: u32,
     /// 编辑区拼写检查
     pub spellcheck: bool,
+    /// 扩展：正文公式（KaTeX）渲染
+    pub math_enabled: bool,
+    /// 扩展：Mermaid 图表渲染
+    pub mermaid_enabled: bool,
+    /// 扩展：Chart.js 统计图渲染
+    pub chart_enabled: bool,
     /// 左侧导航树是否展开
     pub sidebar: bool,
     /// 左侧导航树宽度（px）
@@ -216,6 +222,9 @@ impl Default for Settings {
             editor_mono: "jetbrains-mono".into(),
             autosave_seconds: 2,
             spellcheck: false,
+            math_enabled: false,
+            mermaid_enabled: false,
+            chart_enabled: false,
             sidebar: true,
             side_width: 292,
             inspector: true,
@@ -389,6 +398,16 @@ fn settings_file(app: &AppHandle) -> PathBuf {
     config_dir(app).join("settings.json")
 }
 
+/// 设置同时往数据文件夹里放一份：`.desktopdocs/settings.json`
+/// 换机器 / 整体拷走数据文件夹时，外观与扩展开关能跟着走。
+fn vault_settings_file(s: &Settings) -> Option<PathBuf> {
+    let root = s.vault_path.trim();
+    if root.is_empty() {
+        return None;
+    }
+    Some(Path::new(root).join(".desktopdocs").join("settings.json"))
+}
+
 fn read_settings(app: &AppHandle) -> Settings {
     let f = settings_file(app);
     match fs::read_to_string(&f) {
@@ -401,7 +420,18 @@ fn write_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
     let dir = config_dir(app);
     fs::create_dir_all(&dir).map_err(|e| format!("创建设置目录失败：{e}"))?;
     let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    fs::write(settings_file(app), body).map_err(|e| format!("写入设置失败：{e}"))?;
+    fs::write(settings_file(app), &body).map_err(|e| format!("写入设置失败：{e}"))?;
+
+    // 数据文件夹里也留一份；这里失败不阻断主设置保存
+    if let Some(file) = vault_settings_file(s) {
+        if let Some(parent) = file.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                if let Err(e) = fs::write(&file, &body) {
+                    eprintln!("写入数据文件夹设置失败：{e}");
+                }
+            }
+        }
+    }
     Ok(())
 }
 

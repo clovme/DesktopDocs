@@ -298,6 +298,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     };
 
     const card = mountSourceEditor({
+      title: "统计图",
       tag: "```chart",
       value,
       minRows: 6,

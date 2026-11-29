@@ -187,6 +187,8 @@ function mathView(block: boolean): NodeViewConstructor {
 
       if (block) {
         const card = mountSourceEditor({
+          title: "公式",
+          kind: "formula",
           tag: "$$",
           value,
           minRows: 4,

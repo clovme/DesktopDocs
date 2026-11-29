@@ -1253,7 +1253,8 @@ async function openSub(path: string) {
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                图表都支持点一下就地改源码（公式改 LaTeX），Ctrl+Enter 保存；开启后用编辑区工具栏的「插入图表」下拉选图种，插进去就是带示例的代码块。
+                图表都支持点一下就地改源码（公式改 LaTeX），改完点「保存」或 Ctrl+Enter；开启后用编辑区工具栏的「插入图表」下拉选图种，插进去就是带示例的代码块。<br />
+                这些开关会同时写进数据文件夹的 <code>.desktopdocs/settings.json</code>，换机器时随库一起带走。
               </div>
             </div>
           </div>
