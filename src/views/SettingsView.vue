@@ -34,11 +34,12 @@ import { APP_NAME } from "../lib/brand";
 import { fontLibrary, fontsOfKind, loadFonts } from "../lib/fonts";
 import type { Settings } from "../lib/types";
 
-const nav = ref<"general" | "appearance" | "editor" | "storage" | "sync" | "security" | "keys" | "about" | "api">("appearance");
+const nav = ref<"general" | "appearance" | "editor" | "extensions" | "storage" | "sync" | "security" | "keys" | "about" | "api">("appearance");
 
 const navs = [
   { id: "appearance", name: "外观", icon: "sun" },
   { id: "editor", name: "编辑器", icon: "pen" },
+  { id: "extensions", name: "扩展", icon: "math" },
   { id: "general", name: "通用", icon: "settings" },
   { id: "storage", name: "存储与数据", icon: "disk" },
   { id: "sync", name: "备份", icon: "refresh" },
@@ -265,6 +266,7 @@ type LookKey =
   | "editorMono"
   | "autosaveSeconds"
   | "spellcheck"
+  | "mathEnabled"
   | "bgImage"
   | "bgOpacity"
   | "bgBlur"
@@ -290,6 +292,7 @@ const editorIndent = look("editorIndent");
 const editorMono = look("editorMono");
 const autosaveSeconds = look("autosaveSeconds");
 const spellcheck = look("spellcheck");
+const mathEnabled = look("mathEnabled");
 const bgImage = look("bgImage");
 const bgOpacity = look("bgOpacity");
 const bgBlur = look("bgBlur");
@@ -1195,6 +1198,37 @@ async function openSub(path: string) {
               <div class="set-note">
                 <Icon name="info" size="sm" />
                 粘贴图片会自动存进附件库、正文里只留引用，这条行为始终开启，不受这里的设置影响。
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 扩展 -->
+      <template v-else-if="nav === 'extensions'">
+        <div class="hd">
+          <h2>扩展</h2>
+          <p>可选插件，默认全部关着。点亮之后编辑器会换一套插件组合，重新把当前文档解析一遍。</p>
+        </div>
+        <div class="stack">
+          <div class="set-card">
+            <div class="t">
+              <b>编辑器扩展</b>
+              <span class="tag">{{ mathEnabled ? "1 个已开启" : "全部关闭" }}</span>
+            </div>
+            <div class="bd">
+              <div class="set-row">
+                <div class="txt">
+                  <b>公式渲染</b>
+                  <span>把正文里的 $…$ 与 $$…$$ 用 KaTeX 排成公式，矩阵、分式、根号都能正常显示。关闭时它们就是普通 Markdown 原文，跟以前完全一样。</span>
+                </div>
+                <div class="ctl">
+                  <button class="switch" :class="{ on: mathEnabled }" @click="mathEnabled = !mathEnabled"></button>
+                </div>
+              </div>
+              <div class="set-note">
+                <Icon name="info" size="sm" />
+                开启后编辑区工具栏会多出「插入公式」；公式上双击可以直接改 LaTeX，正文里敲 $x$ 也会即时变成公式。
               </div>
             </div>
           </div>

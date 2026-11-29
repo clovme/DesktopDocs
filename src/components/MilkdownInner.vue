@@ -12,11 +12,12 @@ import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl } from "../
 import { app, refreshAttachments, toast } from "../lib/store";
 import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
+import { mathPlugins } from "../lib/math";
 
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import "@milkdown/kit/prose/gapcursor/style/gapcursor.css";
 
-const props = defineProps<{ markdown: string; docPath: string }>();
+const props = defineProps<{ markdown: string; docPath: string; math?: boolean }>();
 const emit = defineEmits<{ (e: "change", md: string): void; (e: "ready"): void }>();
 
 let rootEl: HTMLDivElement | null = null;
@@ -24,7 +25,7 @@ let lastMd = props.markdown ?? "";
 
 const { loading, get } = useEditor((root) => {
   rootEl = root;
-  return Editor.make()
+  const editor = Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, props.markdown);
@@ -41,6 +42,9 @@ const { loading, get } = useEditor((root) => {
     .use(cursor)
     .use(ddTaskList)
     .use(listener);
+  // 公式是扩展插件：设置里开启才挂进编辑器，关掉就完全不参与解析
+  if (props.math) for (const p of mathPlugins) editor.use(p as any);
+  return editor;
 });
 
 watch(loading, (v) => {

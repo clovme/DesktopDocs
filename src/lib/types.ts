@@ -88,6 +88,8 @@ export interface Settings {
   autosaveSeconds: number;
   /** 编辑区拼写检查 */
   spellcheck: boolean;
+  /** 扩展插件：正文公式（KaTeX）渲染，默认关闭 */
+  mathEnabled: boolean;
   /** 左侧导航树是否展开 */
   sidebar: boolean;
   /** 左侧导航树宽度（px） */

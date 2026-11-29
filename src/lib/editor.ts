@@ -213,6 +213,39 @@ export function insertImage(src: string, alt = ""): boolean {
   }
 }
 
+/** 在当前块后面插入一个块级公式（当前块是空段落时直接把它换掉） */
+export function insertMathBlock(latex = ""): boolean {
+  const v = view();
+  if (!v || !v.editable) return false;
+  const type = v.state.schema.nodes.math_block;
+  if (!type) return false;
+  try {
+    const node = type.create({ value: latex });
+    const { $from } = v.state.selection;
+    let tr = v.state.tr;
+    let pos = 0;
+    if ($from.depth >= 1 && $from.parent.isTextblock && $from.parent.content.size === 0) {
+      const start = $from.before($from.depth);
+      tr = tr.replaceWith(start, $from.after($from.depth), node);
+      pos = start + node.nodeSize;
+    } else if ($from.depth >= 1) {
+      const at = $from.after($from.depth);
+      tr = tr.insert(at, node);
+      pos = at + node.nodeSize;
+    } else {
+      tr = tr.replaceSelectionWith(node);
+      pos = tr.selection.to;
+    }
+    tr = tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
+    v.dispatch(tr);
+    v.focus();
+    return true;
+  } catch (e) {
+    console.warn("[editor] insert math block failed", e);
+    return false;
+  }
+}
+
 /** 没有选区时插入一段带链接的文字；有选区时给选区套链接 */
 export function insertLink(href: string, label = ""): boolean {
   const v = view();

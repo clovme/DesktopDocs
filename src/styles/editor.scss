@@ -263,3 +263,77 @@
   border-color: var(--line);
 }
 
+
+// ==========================================================================
+// 扩展插件 · 公式（KaTeX）：块级公式居中、可横向滚动；行内公式贴基线
+// 只有设置里打开「扩展 › 公式渲染」才会在正文里出现这些节点
+// ==========================================================================
+.paper .ProseMirror {
+  .md-math {
+    cursor: text;
+  }
+
+  .md-math-inline {
+    display: inline-block;
+    margin: 0 0.1em;
+    padding: 0 2px;
+    border-radius: 4px;
+    vertical-align: baseline;
+
+    &.md-math-empty {
+      color: var(--text-3);
+      font-size: 0.88em;
+      border: 1px dashed var(--line-2);
+      padding: 0 6px;
+      font-family: var(--editor-font);
+    }
+  }
+
+  .md-math-block {
+    display: block;
+    margin: 16px 0;
+    padding: 14px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel-2);
+    text-align: center;
+    overflow-x: auto;
+
+    .katex-display {
+      margin: 0;
+    }
+
+    &.md-math-empty {
+      color: var(--text-3);
+      font-size: 13px;
+      letter-spacing: 0.02em;
+      font-family: var(--editor-font);
+    }
+  }
+
+  .md-math .katex {
+    font-size: 1.02em;
+  }
+
+  .md-math-block .katex {
+    font-size: 1.12em;
+  }
+
+  .md-math-edit {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 200px;
+    padding: 8px 10px;
+    border: 1px solid var(--brand);
+    border-radius: 8px;
+    background: var(--win);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.6;
+    resize: vertical;
+    outline: none;
+    text-align: left;
+  }
+}

@@ -39,6 +39,7 @@ export const app = reactive({
     editorMono: "jetbrains-mono",
     autosaveSeconds: 2,
     spellcheck: false,
+    mathEnabled: false,
     sidebar: true,
     sideWidth: 292,
     inspector: true,

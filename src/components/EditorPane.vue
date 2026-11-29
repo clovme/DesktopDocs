@@ -85,6 +85,15 @@ function cmd(key: any, payload?: any) {
   queueBar();
 }
 
+/** 插入一个块级公式：先给个空壳，双击就能写 LaTeX */
+function insertFormula() {
+  if (!el.insertMathBlock("")) {
+    toast("命令未生效：编辑器未就绪");
+    return;
+  }
+  queueBar();
+}
+
 /* ---------- 查看 / 编辑 Markdown 源码 ---------- */
 
 const srcOpen = ref(false);
@@ -683,8 +692,17 @@ onBeforeUnmount(() => {
           <Icon name="grid" size="sm" />
         </button>
       </div>
+      <!-- ⑥ 扩展：公式（设置里打开「公式渲染」才出现） -->
+      <template v-if="app.settings.mathEnabled">
+        <span class="bar-sep"></span>
+        <div class="fmt-group">
+          <button class="icon-btn" title="插入块级公式（双击公式可改 LaTeX）" @click="insertFormula()">
+            <Icon name="math" />
+          </button>
+        </div>
+      </template>
       <span class="bar-sep"></span>
-      <!-- ⑥ 源码：切到可直接编辑的 Markdown 原文 -->
+      <!-- ⑦ 源码：切到可直接编辑的 Markdown 原文 -->
       <div class="fmt-group">
         <button
           class="icon-btn fmt-fold wide"
