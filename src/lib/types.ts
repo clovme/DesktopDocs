@@ -56,6 +56,24 @@ export interface DocRef {
   title: string;
 }
 
+/** 全文检索的一条命中（正文摘要由后端现解密生成） */
+export interface SearchHit {
+  path: string;
+  title: string;
+  name: string;
+  folder: string;
+  tags: string[];
+  snippet: string;
+  score: number;
+}
+
+export interface SearchResponse {
+  hits: SearchHit[];
+  /** 当前倒排索引里的文档数 */
+  indexed: number;
+  tookMs: number;
+}
+
 export interface Settings {
   vaultPath: string;
   theme: "light" | "dark";

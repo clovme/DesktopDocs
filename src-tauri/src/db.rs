@@ -12,8 +12,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
+#[cfg(feature = "sqlcipher")]
 use zeroize::Zeroizing;
 
 /// 递归删空目录：先清子目录，删不掉（里面还有文件）就留着
@@ -61,6 +63,16 @@ CREATE TABLE IF NOT EXISTS docs (
   api_download INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_docs_folder ON docs(folder);
+-- 全文检索倒排索引：contentless，只存词与位置，不存正文原文
+CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
+  title,
+  folder,
+  tags,
+  body,
+  content='',
+  contentless_delete=1,
+  tokenize='unicode61 remove_diacritics 2'
+);
 CREATE TABLE IF NOT EXISTS attachments (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -136,6 +148,29 @@ pub struct DocRow {
     pub api_copy: i64,
     /// 是否允许下载原文件与附件（前提是 api_copy 也是 1）
     pub api_download: i64,
+}
+
+/// 一条全文检索命中：正文摘要来自解密后的正文，索引本身只保存词与位置
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub path: String,
+    pub title: String,
+    pub name: String,
+    pub folder: String,
+    pub tags: Vec<String>,
+    pub snippet: String,
+    /// 越小越靠前（BM25 与标题命中加权后的排序分）
+    pub score: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub hits: Vec<SearchHit>,
+    /// 当前索引里可搜的文档数
+    pub indexed: i64,
+    pub took_ms: i64,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -284,6 +319,183 @@ fn rel_link(from_dir: &Path, to_abs: &Path) -> String {
 
 
 /* ------------------------------- 库 ------------------------------- */
+
+/// 中日韩表意文字与假名/谚文按单字切分，FTS 里才能做「相邻字」短语匹配
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FA1F
+            | 0x3040..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0xAC00..=0xD7AF
+    )
+}
+
+fn flush_index_word(word: &mut String, out: &mut String) {
+    if word.is_empty() {
+        return;
+    }
+    let lower = word.to_lowercase();
+    out.push_str(&lower);
+    out.push(' ');
+    word.clear();
+}
+
+/// 建索引用：英文/数字保持整词，中文逐字后加空格（生成相邻位置），标点全部当分隔
+fn index_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().saturating_mul(2));
+    let mut word = String::new();
+    for ch in text.chars() {
+        if is_cjk(ch) {
+            flush_index_word(&mut word, &mut out);
+            out.push(ch);
+            out.push(' ');
+        } else if ch.is_alphanumeric() || ch == '_' {
+            word.push(ch);
+        } else {
+            flush_index_word(&mut word, &mut out);
+        }
+    }
+    flush_index_word(&mut word, &mut out);
+    out
+}
+
+fn flush_query_word(word: &mut String, parts: &mut Vec<String>, needles: &mut Vec<String>) {
+    let w: String = word
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_lowercase();
+    word.clear();
+    if w.is_empty() {
+        return;
+    }
+    if !needles.iter().any(|n| n == &w) {
+        needles.push(w.clone());
+    }
+    // 英文/数字按前缀匹配，"Milk" 能搜到 "Milkdown"
+    parts.push(format!("{w}*"));
+}
+
+fn flush_query_cjk(cjk: &mut String, parts: &mut Vec<String>, needles: &mut Vec<String>) {
+    if cjk.is_empty() {
+        return;
+    }
+    let chars: Vec<char> = cjk.chars().collect();
+    let phrase = chars
+        .iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    parts.push(format!("\"{phrase}\""));
+    let needle: String = chars.into_iter().collect();
+    if !needles.iter().any(|n| n == &needle) {
+        needles.push(needle);
+    }
+    cjk.clear();
+}
+
+/// 把用户输入转成 FTS5 查询：中文连续串用「逐字短语」保证是原样子串，英文按词前缀 AND
+fn fts_query(query: &str) -> Option<(String, Vec<String>)> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut needles: Vec<String> = Vec::new();
+    for seg in query.split_whitespace() {
+        let mut cjk = String::new();
+        let mut word = String::new();
+        for ch in seg.chars() {
+            if is_cjk(ch) {
+                flush_query_word(&mut word, &mut parts, &mut needles);
+                cjk.push(ch);
+            } else if ch.is_alphanumeric() || ch == '_' {
+                flush_query_cjk(&mut cjk, &mut parts, &mut needles);
+                word.push(ch);
+            } else {
+                flush_query_word(&mut word, &mut parts, &mut needles);
+                flush_query_cjk(&mut cjk, &mut parts, &mut needles);
+            }
+        }
+        flush_query_word(&mut word, &mut parts, &mut needles);
+        flush_query_cjk(&mut cjk, &mut parts, &mut needles);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some((parts.join(" AND "), needles))
+    }
+}
+
+fn parse_tags(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(v) = serde_json::from_str::<Vec<String>>(trimmed) {
+        return v;
+    }
+    trimmed
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// 从解密后的正文里截一段命中上下文；索引本身没有正文，所以摘要只能现算
+fn make_snippet(content: &str, needles: &[String]) -> String {
+    if content.is_empty() {
+        return String::new();
+    }
+    let lower = content.to_lowercase();
+    let mut at: Option<usize> = None;
+    for n in needles {
+        let needle = n.to_lowercase();
+        if needle.is_empty() {
+            continue;
+        }
+        if let Some(pos) = lower.find(&needle) {
+            at = Some(match at {
+                Some(old) => old.min(pos),
+                None => pos,
+            });
+        }
+    }
+    let chars: Vec<char> = content.chars().collect();
+    let total = chars.len();
+    let (start, end) = match at {
+        Some(byte_pos) => {
+            // 小写化可能改变字节长度；这里用前缀字符数近似定位，中英文场景足够稳
+            let ch_pos = lower[..byte_pos].chars().count().min(total);
+            let span = needles
+                .iter()
+                .map(|n| n.chars().count())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            (ch_pos.saturating_sub(36), (ch_pos + span + 72).min(total))
+        }
+        None => (0, total.min(140)),
+    };
+    if start >= end {
+        return String::new();
+    }
+    let mut text: String = chars[start..end].iter().collect();
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    text = collapsed
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '*' | ' '))
+        .to_string();
+    if start > 0 {
+        text = format!("…{text}");
+    }
+    if end < total {
+        text.push('…');
+    }
+    text
+}
 
 pub struct Library {
     pub conn: Connection,
@@ -515,6 +727,8 @@ impl Library {
         lib.migrate_media()?;
         // 顺手清掉历史遗留的空文件夹（改名 / 删除 / 移动之后旧目录会留下来）
         lib.prune_all_empty_dirs();
+        // 首次打开或上次异常退出导致索引缺行：全量回填一次
+        let _ = lib.ensure_search_index();
         Ok(lib)
     }
 
@@ -604,6 +818,8 @@ impl Library {
                 params![path, content.chars().count() as i64, updated],
             )
             .map_err(|e| format!("写入文档失败：{e}"))?;
+        // 正文变了，同步倒排索引（失败不回滚保存，下次启动对账时会重建）
+        let _ = self.reindex_doc(path);
         Ok(())
     }
 
@@ -696,6 +912,208 @@ impl Library {
         Ok(())
     }
 
+    /* ---- 全文检索索引 ---- */
+
+    /// FTS5 的倒排表是 contentless：只存词与位置，不存正文，摘要仍从密文正文现算。
+    fn fts_write(
+        &self,
+        rowid: i64,
+        title: &str,
+        folder: &str,
+        tags: &str,
+        body: &str,
+    ) -> Result<(), String> {
+        let title = index_text(title);
+        let folder = index_text(folder);
+        let tags = index_text(tags);
+        let body = index_text(body);
+        // 先删旧行再插新行；用 savepoint 保证不会出现「删掉没补上」
+        self.conn
+            .execute_batch("SAVEPOINT dd_search_index")
+            .map_err(|e| format!("打开索引事务失败：{e}"))?;
+        let result = (|| -> Result<(), String> {
+            self.conn
+                .execute("DELETE FROM docs_fts WHERE rowid = ?1", params![rowid])
+                .map_err(|e| format!("清理旧索引失败：{e}"))?;
+            self.conn
+                .execute(
+                    "INSERT INTO docs_fts(rowid, title, folder, tags, body) VALUES(?1, ?2, ?3, ?4, ?5)",
+                    params![rowid, title, folder, tags, body],
+                )
+                .map_err(|e| format!("写入索引失败：{e}"))?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                let _ = self.conn.execute_batch("RELEASE dd_search_index");
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self
+                    .conn
+                    .execute_batch("ROLLBACK TO dd_search_index; RELEASE dd_search_index");
+                Err(e)
+            }
+        }
+    }
+
+    /// 为单篇文档重建索引（正文从 .dd 解密，不进入数据库）
+    pub fn reindex_doc(&self, path: &str) -> Result<(), String> {
+        let row: Option<(i64, String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT rowid, title, coalesce(folder, ''), coalesce(tags, '') FROM docs WHERE path = ?1",
+                params![path],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| format!("读取文档索引信息失败：{e}"))?;
+        let Some((rowid, title, folder, tags)) = row else {
+            return Ok(());
+        };
+        // 解密失败也先把标题/标签建进索引，至少还能按名字搜到
+        let body = self.doc_content(path).unwrap_or_default();
+        self.fts_write(rowid, &title, &folder, &tags, &body)
+    }
+
+    fn remove_index_row(&self, rowid: i64) {
+        let _ = self
+            .conn
+            .execute("DELETE FROM docs_fts WHERE rowid = ?1", params![rowid]);
+    }
+
+    /// 全量重建：清空倒排表，再逐篇解密正文回填
+    pub fn rebuild_search_index(&self) -> Result<i64, String> {
+        self.conn
+            .execute("DELETE FROM docs_fts", [])
+            .map_err(|e| format!("清空索引失败：{e}"))?;
+        let mut indexed = 0i64;
+        for d in self.docs() {
+            if self.reindex_doc(&d.path).is_ok() {
+                indexed += 1;
+            }
+        }
+        Ok(indexed)
+    }
+
+    /// 打开库时对一次账：索引条数不对或残留了已删除文档的索引，就整体重建
+    pub fn ensure_search_index(&self) -> Result<(), String> {
+        let docs: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM docs", [], |r| r.get(0))
+            .unwrap_or(0);
+        let indexed: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM docs_fts", [], |r| r.get(0))
+            .unwrap_or(0);
+        let stale: i64 = self
+            .conn
+            .query_row(
+                "SELECT count(*) FROM docs_fts WHERE rowid NOT IN (SELECT rowid FROM docs)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if docs != indexed || stale > 0 {
+            self.rebuild_search_index()?;
+        }
+        Ok(())
+    }
+
+    pub fn search_indexed_count(&self) -> i64 {
+        self.conn
+            .query_row("SELECT count(*) FROM docs_fts", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    /// 全文检索：FTS5 先出候选，再按标题/标签命中加权，最后解密候选正文做摘要
+    pub fn search_docs(&self, query: &str, limit: usize) -> Result<SearchResponse, String> {
+        let start = Instant::now();
+        let indexed = self.search_indexed_count();
+        let trimmed = query.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Ok(SearchResponse {
+                hits: Vec::new(),
+                indexed,
+                took_ms: start.elapsed().as_millis() as i64,
+            });
+        }
+        let Some((fts, needles)) = fts_query(trimmed) else {
+            return Ok(SearchResponse {
+                hits: Vec::new(),
+                indexed,
+                took_ms: start.elapsed().as_millis() as i64,
+            });
+        };
+        let want = limit.clamp(1, 100);
+        // 多取一些候选，加权后可能重排；最多 120 篇，避免解密太多正文
+        let fetch = (want * 4).clamp(want, 120);
+        let rows: Vec<(String, String, String, String, String, f64)> = {
+            let mut st = self
+                .conn
+                .prepare(
+                    "SELECT d.path, d.title, d.name, coalesce(d.folder, ''), coalesce(d.tags, ''),
+                            bm25(docs_fts, 8.0, 4.0, 6.0, 1.0)
+                     FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid
+                     WHERE docs_fts MATCH ?1
+                     ORDER BY bm25(docs_fts, 8.0, 4.0, 6.0, 1.0)
+                     LIMIT ?2",
+                )
+                .map_err(|e| format!("查询索引失败：{e}"))?;
+            st.query_map(params![fts, fetch as i64], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .map_err(|e| format!("读取索引结果失败：{e}"))?
+            .flatten()
+            .collect()
+        };
+
+        let q_lower = trimmed.to_lowercase();
+        let mut hits: Vec<SearchHit> = rows
+            .into_iter()
+            .map(|(path, title, name, folder, tags, mut score)| {
+                let title_l = title.to_lowercase();
+                if title_l == q_lower {
+                    score -= 5.0;
+                } else if title_l.contains(&q_lower) {
+                    score -= 3.0;
+                }
+                if tags.to_lowercase().contains(&q_lower) {
+                    score -= 1.5;
+                }
+                let content = self.doc_content(&path).unwrap_or_default();
+                let snippet = make_snippet(&content, &needles);
+                SearchHit {
+                    path,
+                    title,
+                    name,
+                    folder,
+                    tags: parse_tags(&tags),
+                    snippet,
+                    score,
+                }
+            })
+            .collect();
+        hits.sort_by(|a, b| {
+            a.score
+                .partial_cmp(&b.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        hits.truncate(want);
+        Ok(SearchResponse {
+            hits,
+            indexed,
+            took_ms: start.elapsed().as_millis() as i64,
+        })
+    }
+
     /* ---- 文档 ---- */
 
     #[allow(dead_code)] // 仅测试与统计使用
@@ -772,8 +1190,9 @@ impl Library {
     pub fn set_tags(&self, path: &str, tags: &str) -> Result<(), String> {
         self.conn
             .execute("UPDATE docs SET tags = ?2 WHERE path = ?1", params![path, tags])
-            .map(|_| ())
-            .map_err(|e| format!("保存标签失败：{e}"))
+            .map_err(|e| format!("保存标签失败：{e}"))?;
+        let _ = self.reindex_doc(path);
+        Ok(())
     }
 
     /// 标记 / 取消星标
@@ -1039,6 +1458,7 @@ impl Library {
             if !id.is_empty() {
                 self.move_doc_file(&d.folder, &nf, &id);
             }
+            let _ = self.reindex_doc(&np);
         }
 
         // 草稿也跟着改路径，否则改名后未落盘的编辑就对不上了
@@ -1137,6 +1557,8 @@ impl Library {
                 params![np, new_name, title, now_secs(), path],
             )
             .map_err(|e| format!("重命名失败：{e}"))?;
+        // rowid 不变，标题词变了，按新路径重写这一行索引
+        let _ = self.reindex_doc(&np);
         Ok(np)
     }
 
@@ -1197,6 +1619,7 @@ impl Library {
             self.move_doc_file(&cur_dir, target_dir, &id);
         }
         self.ensure_chain(target_dir);
+        let _ = self.reindex_doc(&np);
         Ok(np)
     }
 
@@ -1220,6 +1643,16 @@ impl Library {
     pub fn delete_doc(&self, path: &str) {
         // 正文文件跟着一起删，否则会留下解不开的孤儿密文
         let mut folder = String::new();
+        let rowid: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT rowid FROM docs WHERE path = ?1",
+                params![path],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
         if let Some((f, id, _, _, _)) = self.doc_meta(path) {
             folder = f;
             if !id.is_empty() {
@@ -1227,6 +1660,9 @@ impl Library {
             }
         }
         let _ = self.conn.execute("DELETE FROM docs WHERE path = ?1", params![path]);
+        if let Some(rowid) = rowid {
+            self.remove_index_row(rowid);
+        }
         let _ = self
             .conn
             .execute("DELETE FROM drafts WHERE path = ?1", params![path]);
@@ -1991,6 +2427,81 @@ pub fn convert_file(path: &Path, from: Option<&str>, to: Option<&str>) -> Result
         return Err("转换后校验失败，库文件没有被正确写入".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn temp_lib(tag: &str) -> (PathBuf, Library) {
+        let dir = std::env::temp_dir().join(format!("dd-search-{tag}-{}", now_millis()));
+        let vault = dir.join("vault");
+        std::fs::create_dir_all(vault.join(".desktopdocs")).unwrap();
+        let lib = Library::open(&vault.join(".desktopdocs").join("library.db")).unwrap();
+        (dir, lib)
+    }
+
+    #[test]
+    fn chinese_phrase_search_and_incremental_index() {
+        let (dir, lib) = temp_lib("zh");
+        lib.put_doc(
+            "笔记/全文检索.md",
+            "# 全文检索\n\n倒排索引把正文切成词与位置，搜索时不必每次都扫全文。",
+        )
+        .unwrap();
+        lib.put_doc("笔记/Rust 所有权.md", "# Rust\n\n所有权与借用检查器。")
+            .unwrap();
+        lib.set_tags("笔记/全文检索.md", "[\"重要资料\",\"灵感标签\"]")
+            .unwrap();
+        assert_eq!(lib.search_indexed_count(), 2);
+
+        // 中文连续串必须按原样子串命中，不能被拆成互不相邻的单字
+        let hits = lib.search_docs("倒排索引", 10).unwrap().hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "笔记/全文检索.md");
+        assert!(hits[0].snippet.contains("倒排索引"));
+
+        // 标题与标签也进入索引
+        let hits = lib.search_docs("搜索", 10).unwrap().hits;
+        assert!(hits.iter().any(|h| h.path == "笔记/全文检索.md"));
+        let hits = lib.search_docs("Rust", 10).unwrap().hits;
+        assert!(hits.iter().any(|h| h.path == "笔记/Rust 所有权.md"));
+        let hits = lib.search_docs("灵感标签", 10).unwrap().hits;
+        assert_eq!(hits.len(), 1, "标签也要进索引");
+        assert_eq!(hits[0].path, "笔记/全文检索.md");
+
+        // 再保存一次：旧词应从索引里消失，新词能立刻搜到
+        lib.put_doc(
+            "笔记/全文检索.md",
+            "# 全文检索\n\n现在改讲中文分词与 n-gram。",
+        )
+        .unwrap();
+        assert!(lib.search_docs("倒排索引", 10).unwrap().hits.is_empty());
+        assert_eq!(lib.search_docs("中文分词", 10).unwrap().hits.len(), 1);
+
+        // 改名：索引跟着新标题走
+        let np = lib.rename_doc("笔记/全文检索.md", "检索设计.md").unwrap();
+        assert_eq!(np, "笔记/检索设计.md");
+        assert_eq!(lib.search_docs("检索设计", 10).unwrap().hits[0].path, np);
+
+        // 删除：索引行也一起清掉
+        lib.delete_doc(&np);
+        assert_eq!(lib.search_indexed_count(), 1);
+        assert!(lib.search_docs("检索设计", 10).unwrap().hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn english_prefix_and_empty_query() {
+        let (dir, lib) = temp_lib("en");
+        lib.put_doc("Milkdown.md", "# Milkdown\n\nProseMirror based editor.")
+            .unwrap();
+        let hits = lib.search_docs("milk", 10).unwrap().hits;
+        assert_eq!(hits.len(), 1, "英文应支持前缀命中");
+        assert!(lib.search_docs("  ", 10).unwrap().hits.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

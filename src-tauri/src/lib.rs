@@ -982,6 +982,21 @@ fn read_doc(app: AppHandle, state: State<AppState>, path: String) -> Result<Stri
 }
 
 #[tauri::command]
+fn search_docs(
+    app: AppHandle,
+    state: State<AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<db::SearchResponse, String> {
+    with_lib(&app, &state, |l| l.search_docs(&query, limit.unwrap_or(20)))
+}
+
+#[tauri::command]
+fn rebuild_search_index(app: AppHandle, state: State<AppState>) -> Result<i64, String> {
+    with_lib(&app, &state, |l| l.rebuild_search_index())
+}
+
+#[tauri::command]
 fn write_doc(app: AppHandle, state: State<AppState>, path: String, content: String) -> Result<(), String> {
     let r = with_lib(&app, &state, |l| l.put_doc(&path, &content));
     if r.is_ok() {
@@ -2506,6 +2521,8 @@ pub fn run() {
             open_vault,
             scan_tree,
             read_doc,
+            search_docs,
+            rebuild_search_index,
             write_doc,
             write_text_file,
             export_doc_html,

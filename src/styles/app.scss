@@ -2280,9 +2280,16 @@ textarea,
   padding: 6px;
 }
 
+.palette-head {
+  padding: 9px 10px 4px;
+  font-size: 10.5px;
+  color: var(--text-3);
+  letter-spacing: 0.06em;
+}
+
 .palette-item {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: t.$gap-2;
   width: 100%;
   padding: 8px 10px;
@@ -2290,6 +2297,34 @@ textarea,
   color: var(--text-2);
   text-align: left;
   font-size: 12.5px;
+
+  > .ic {
+    margin-top: 2px;
+    flex: none;
+  }
+
+  .pi-body {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .pi-top {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .t {
+    flex: none;
+    font-weight: 500;
+    color: var(--text);
+    @include m.ellipsis;
+    max-width: 70%;
+  }
 
   .h {
     margin-left: auto;
@@ -2300,20 +2335,71 @@ textarea,
     max-width: 46%;
   }
 
+  .snip {
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--text-3);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .hit-tags {
+    display: flex;
+    gap: 5px;
+    overflow: hidden;
+  }
+
+  .hit-tag {
+    font-size: 10px;
+    color: var(--brand);
+    background: var(--brand-soft);
+    border-radius: 999px;
+    padding: 1px 6px;
+    white-space: nowrap;
+  }
+
   &.on {
     background: var(--brand-soft);
     color: var(--brand);
+
+    .t {
+      color: var(--brand);
+    }
   }
+}
+
+.palette-spin {
+  font-size: 10.5px;
+  color: var(--brand);
+  white-space: nowrap;
+}
+
+.palette-empty {
+  padding: 22px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 
 .palette-foot {
   display: flex;
+  align-items: center;
   gap: 14px;
   padding: 8px 14px;
   border-top: 1px solid var(--line);
   background: var(--panel);
   font-size: 10.5px;
   color: var(--text-3);
+
+  .foot-keys {
+    margin-left: auto;
+  }
+
+  .err {
+    color: var(--danger, #cf4549);
+  }
 }
 
 // ---------------- 编辑器容器 / 提示 ----------------

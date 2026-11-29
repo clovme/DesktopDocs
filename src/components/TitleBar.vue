@@ -91,7 +91,7 @@ onBeforeUnmount(() => window.removeEventListener("click", closeMenus));
 
     <button v-if="!locked && !firstRun && !backVisible" class="tb-search" @click="emit('search')">
       <Icon name="search" size="sm" />
-      <span class="ph">搜索文档、标签或内容…</span>
+      <span class="ph">搜索标题、标签或正文…</span>
       <span class="kbd">Ctrl</span><span class="kbd">K</span>
     </button>
 
