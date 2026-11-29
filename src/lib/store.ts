@@ -55,6 +55,7 @@ export const app = reactive({
     hotkeyToggle: "Alt+Shift+D",
     openDirs: null,
     treeSort: "name",
+    treeOrder: {},
     apiEnabled: false,
     dataLocation: "documents",
     gitEnabled: false,
@@ -413,7 +414,11 @@ export async function updateLook(patch: Partial<Settings>) {
 }
 
 /** 目录树的展开状态 / 排序方式：改了就攒一下落盘，下次启动沿用 */
-export function rememberTree(patch: { openDirs?: string[] | null; treeSort?: TreeSort }) {
+export function rememberTree(patch: {
+  openDirs?: string[] | null;
+  treeSort?: TreeSort;
+  treeOrder?: Record<string, string[]>;
+}) {
   Object.assign(app.settings, patch);
   if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
   settingsSaveTimer = setTimeout(() => {

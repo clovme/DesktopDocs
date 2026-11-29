@@ -118,8 +118,10 @@ export interface Settings {
   hotkeyToggle: string;
   /** 导航树里展开着的文件夹；null / 缺省 = 还没记过 */
   openDirs?: string[] | null;
-  /** 导航树排序：name / mtime / usage */
+  /** 导航树排序：name / mtime / usage / manual */
   treeSort: TreeSort;
+  /** 手动排序：父目录 path（空串为根）→ 子项 path 的顺序；没记过的目录按名称兜底 */
+  treeOrder: Record<string, string[]>;
   /** 是否开启 API（开了才出现侧栏「接口」入口与标记入口） */
   apiEnabled: boolean;
   /** 数据文件夹位置：documents = 用户文档/DesktopDocs；program = 程序目录/data */
@@ -138,7 +140,7 @@ export interface Settings {
   gitSyncMinutes: number;
 }
 
-export type TreeSort = "name" | "mtime" | "usage";
+export type TreeSort = "name" | "mtime" | "usage" | "manual";
 
 /* ------------------------------- 字体库 ------------------------------- */
 

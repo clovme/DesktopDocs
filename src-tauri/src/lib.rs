@@ -93,8 +93,11 @@ pub struct Settings {
     /// 导航树里展开着的文件夹（None = 还没记过，按默认展开第一层）
     #[serde(default)]
     pub open_dirs: Option<Vec<String>>,
-    /// 导航树排序方式：name（名称）/ mtime（修改时间）/ usage（使用频率）
+    /// 导航树排序方式：name（名称）/ mtime（修改时间）/ usage（使用频率）/ manual（手动拖动）
     pub tree_sort: String,
+    /// 手动排序：父目录 path（空串为根）→ 子项 path 的顺序
+    #[serde(default)]
+    pub tree_order: std::collections::HashMap<String, Vec<String>>,
     /// 是否开启 API：开了才在侧栏露出「接口」入口、才允许把文档标记成可调用
     pub api_enabled: bool,
     /// 数据文件夹位置：documents（用户文档下的 DesktopDocs）/ program（程序目录下的 data）
@@ -238,6 +241,7 @@ impl Default for Settings {
             hotkey_toggle: "Alt+Shift+D".into(),
             open_dirs: None,
             tree_sort: "name".into(),
+            tree_order: std::collections::HashMap::new(),
             api_enabled: false,
             data_location: "documents".into(),
             git_enabled: false,

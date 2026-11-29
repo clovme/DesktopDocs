@@ -683,6 +683,32 @@ textarea,
     background: var(--brand-soft);
     box-shadow: inset 0 0 0 1px var(--brand);
   }
+
+  // 拖动排序：上沿 / 下沿各画一条插入线，说明会插到这一项前面 / 后面
+  &.drop-before::after,
+  &.drop-after::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    right: 3px;
+    height: 2px;
+    background: var(--brand);
+    border-radius: 2px;
+    box-shadow: 0 0 0 2px var(--brand-soft);
+    z-index: 3;
+  }
+
+  &.drop-before::after {
+    top: -1px;
+  }
+
+  &.drop-after::after {
+    bottom: -1px;
+  }
+
+  &[draggable="true"]:active {
+    cursor: grabbing;
+  }
 }
 
 .tree-node.open > .tree-row .chev {

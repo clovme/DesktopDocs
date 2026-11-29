@@ -307,18 +307,57 @@ const SORTS: { id: TreeSort; label: string }[] = [
   { id: "name", label: "名称" },
   { id: "mtime", label: "修改时间" },
   { id: "usage", label: "使用频率" },
+  { id: "manual", label: "手动排序" },
 ];
 
 const sortMode = computed<TreeSort>(() => app.settings.treeSort || "name");
 const sortLabel = computed(() => SORTS.find((s) => s.id === sortMode.value)?.label ?? "名称");
 
+/** 把当前屏幕上看到的顺序拍一张快照，切到手动排序时原样保留 */
+function snapshotOrder(): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const walk = (n: TreeNode) => {
+    if (n.children.length) out[n.path] = n.children.map((c) => c.path);
+    n.children.forEach(walk);
+  };
+  const root = treeSorted.value;
+  if (root) walk(root);
+  return out;
+}
+
 function setSort(id: TreeSort) {
   sortMenu.value = false;
   if (id === sortMode.value) return;
+  if (id === "manual") {
+    // 从「名称 / 时间 / 频率」切过来时，别把眼前这版顺序打乱
+    rememberTree({ treeSort: "manual", treeOrder: snapshotOrder() });
+    return;
+  }
   // 「使用频率 / 修改时间」要看后端记的计数：先重新拉一次目录再排，
   // 否则用的是启动时那份旧数，排出来跟没排一样
   rememberTree({ treeSort: id });
   if (id !== "name") refreshTree().catch(() => {});
+}
+
+/** 把 src 插到同一层的 target 前 / 后；拖动会自动切到手动排序 */
+function reorder(src: string, target: string, before: boolean) {
+  if (src === target) return;
+  if (parentOf(src) !== parentOf(target)) {
+    toast("同一层里的条目才能拖动排序");
+    return;
+  }
+  const parent = parentOf(src);
+  const parentNode = parent ? findNode(treeSorted.value ?? app.tree!, parent) : treeSorted.value;
+  if (!parentNode) return;
+  const ids = parentNode.children.map((c) => c.path);
+  const from = ids.indexOf(src);
+  if (from < 0) return;
+  ids.splice(from, 1);
+  let to = ids.indexOf(target);
+  if (to < 0) return;
+  ids.splice(before ? to : to + 1, 0, src);
+  const order = { ...(app.settings.treeOrder ?? {}), ...snapshotOrder(), [parent]: ids };
+  rememberTree({ treeOrder: order, treeSort: "manual" });
 }
 
 /** 文件夹自己没有时间戳，取子树里最新的一篇 */
@@ -334,7 +373,7 @@ function openWeight(n: TreeNode): number {
   return n.children.reduce((sum, c) => sum + openWeight(c), 0);
 }
 
-/** 按当前排序方式重排整棵树（文件夹永远在文档前面） */
+/** 按当前排序方式重排整棵树 */
 const treeSorted = computed<TreeNode | null>(() => {
   const root = app.tree;
   if (!root) return null;
@@ -345,6 +384,18 @@ const treeSorted = computed<TreeNode | null>(() => {
   const walk = (n: TreeNode): TreeNode => {
     const kids = n.children.map(walk);
     kids.sort((a, b) => {
+      if (mode === "manual") {
+        // 手动排序：父目录记过的顺序优先，没记过的（新文档 / 新文件夹）按名称落到后面
+        const order = app.settings.treeOrder?.[n.path] ?? [];
+        const ia = order.indexOf(a.path);
+        const ib = order.indexOf(b.path);
+        if (ia !== ib) {
+          if (ia < 0) return 1;
+          if (ib < 0) return -1;
+          return ia - ib;
+        }
+        return a.name.localeCompare(b.name, "zh");
+      }
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
       if (mode !== "name") {
         const d = weight(b) - weight(a);
@@ -673,6 +724,9 @@ function fmtSeen(t: number) {
               {{ s.label }}
               <Icon v-if="s.id === sortMode" name="check" size="sm" />
             </button>
+            <div class="lbl" style="border-top: 1px solid var(--line); margin-top: 4px; padding-top: 7px">
+              拖动行到另一项的上沿 / 下沿，也能直接排序
+            </div>
           </div>
         </div>
         <button v-if="!filtered" class="icon-btn" title="全部展开" @click="expandAll"><Icon name="expandAll" /></button>
@@ -817,6 +871,7 @@ function fmtSeen(t: number) {
           @ctx="openCtx"
           @pick="pick"
           @dropmove="dropMove"
+          @reorder="reorder"
           @renamecommit="(p, v) => commitRename(p, v)"
           @renamecancel="cancelRename"
         />
@@ -826,7 +881,7 @@ function fmtSeen(t: number) {
       </div>
     </div>
 
-    <div class="side-tip">右键重命名 / 移动 / 删除（F2 改名）· 右键空白处新建顶层 · 拖到文件夹即移动 · Ctrl 多选</div>
+    <div class="side-tip">右键重命名 / 移动 / 删除（F2 改名）· 右键空白处新建顶层 · 拖到行上下沿排序、拖进文件夹移动 · Ctrl 多选</div>
 
     <div v-if="selected.length > 1" class="bulk">
       <span>已选 {{ selected.length }} 项</span>

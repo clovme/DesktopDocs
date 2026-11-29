@@ -19,6 +19,7 @@ const emit = defineEmits<{
   (e: "ctx", node: TreeNode, x: number, y: number): void;
   (e: "pick", node: TreeNode, ev: MouseEvent): void;
   (e: "dropmove", src: string, dest: string): void;
+  (e: "reorder", src: string, dest: string, before: boolean): void;
   (e: "renamecommit", path: string, value: string): void;
   (e: "renamecancel"): void;
 }>();
@@ -28,6 +29,8 @@ const open = computed(() => props.openPaths.includes(props.node.path));
 const isSelected = computed(() => props.selected.includes(props.node.path));
 const isEmpty = computed(() => isDir.value && props.node.children.length === 0);
 const over = ref(false);
+/** 拖到行的上沿 / 下沿时改为「插到这一项前面 / 后面」 */
+const dropEdge = ref<"" | "before" | "after">("");
 
 /* ---------- 行内改名 ---------- */
 const editing = computed(() => props.renaming === props.node.path);
@@ -76,25 +79,55 @@ function onDragStart(ev: DragEvent) {
   if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
 }
 
+function clearDrop() {
+  over.value = false;
+  dropEdge.value = "";
+}
+
 function onDragOver(ev: DragEvent) {
-  if (!isDir.value || editing.value) return;
+  if (editing.value) return;
   ev.preventDefault();
   ev.stopPropagation();
   if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
-  over.value = true;
+
+  const row = ev.currentTarget as HTMLElement;
+  const rect = row.getBoundingClientRect();
+  const y = ev.clientY - rect.top;
+
+  // 文件夹中段还是「拖进去」；上下沿改成排序插槽，文件则整行都按上下沿排序
+  if (isDir.value) {
+    if (y < rect.height * 0.28) {
+      dropEdge.value = "before";
+      over.value = false;
+    } else if (y > rect.height * 0.72) {
+      dropEdge.value = "after";
+      over.value = false;
+    } else {
+      dropEdge.value = "";
+      over.value = true;
+    }
+  } else {
+    dropEdge.value = y < rect.height / 2 ? "before" : "after";
+    over.value = false;
+  }
 }
 
 function onDragLeave() {
-  over.value = false;
+  clearDrop();
 }
 
 function onDrop(ev: DragEvent) {
-  if (!isDir.value) return;
   ev.preventDefault();
   ev.stopPropagation();
-  over.value = false;
   const src = ev.dataTransfer?.getData("text/plain");
-  if (src && src !== props.node.path) emit("dropmove", src, props.node.path);
+  const edge = dropEdge.value;
+  clearDrop();
+  if (!src || src === props.node.path) return;
+  if (edge === "before" || edge === "after") {
+    emit("reorder", src, props.node.path, edge === "before");
+    return;
+  }
+  if (isDir.value) emit("dropmove", src, props.node.path);
 }
 </script>
 
@@ -102,11 +135,12 @@ function onDrop(ev: DragEvent) {
   <div class="tree-node" :class="{ open }">
     <div
       class="tree-row"
-      :class="{ selected: isSelected, folder: isDir, file: !isDir, dragover: over, editing }"
+      :class="{ selected: isSelected, folder: isDir, file: !isDir, dragover: over, editing, 'drop-before': dropEdge === 'before', 'drop-after': dropEdge === 'after' }"
       :draggable="!editing"
       @click="onClick"
       @contextmenu="openCtxMenu"
       @dragstart="onDragStart"
+      @dragend="clearDrop"
       @dragover="onDragOver"
       @dragleave="onDragLeave"
       @drop="onDrop"
@@ -151,6 +185,7 @@ function onDrop(ev: DragEvent) {
         @ctx="(n, x, y) => emit('ctx', n, x, y)"
         @pick="(n, ev) => emit('pick', n, ev)"
         @dropmove="(s, d) => emit('dropmove', s, d)"
+        @reorder="(s, d, before) => emit('reorder', s, d, before)"
         @renamecommit="(p, v) => emit('renamecommit', p, v)"
         @renamecancel="emit('renamecancel')"
       />
