@@ -17,6 +17,7 @@ use std::path::Path;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 pub const DOC_DOMAIN: &str = "doc";
 pub const ATT_DOMAIN: &str = "att";
@@ -78,8 +79,8 @@ fn key_for(domain: &str, salt: &[u8], id: &str) -> [u8; 32] {
 
 /// 加密：返回 nonce ‖ 密文（含 16 字节 GCM tag）
 pub fn seal(domain: &str, salt: &[u8], id: &str, plain: &[u8]) -> Result<Vec<u8>, String> {
-    let key = key_for(domain, salt, id);
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("初始化加密器失败：{e}"))?;
+    let key = Zeroizing::new(key_for(domain, salt, id));
+    let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|e| format!("初始化加密器失败：{e}"))?;
     let mut nonce = [0u8; 12];
     getrandom::getrandom(&mut nonce).map_err(|e| format!("生成随机数失败：{e}"))?;
     let body = cipher
@@ -96,8 +97,8 @@ pub fn open(domain: &str, salt: &[u8], id: &str, blob: &[u8]) -> Result<Vec<u8>,
     if blob.len() < 12 + 16 {
         return Err("文件内容不完整".into());
     }
-    let key = key_for(domain, salt, id);
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("初始化解密器失败：{e}"))?;
+    let key = Zeroizing::new(key_for(domain, salt, id));
+    let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|e| format!("初始化解密器失败：{e}"))?;
     let (nonce, body) = blob.split_at(12);
     cipher
         .decrypt(Nonce::from_slice(nonce), body)

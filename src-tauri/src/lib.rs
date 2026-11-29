@@ -10,6 +10,7 @@ mod api;
 mod brand;
 mod db;
 mod docfile;
+mod export;
 mod git;
 
 use std::fs;
@@ -19,6 +20,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
+use zeroize::Zeroizing;
 
 use db::{Library, DraftRow};
 
@@ -99,8 +101,8 @@ pub struct Settings {
     pub git_auto_commit: bool,
     /// 提交后再推到云端
     pub git_auto_push: bool,
-    /// 启动时先拉一次
-    pub git_pull_on_start: bool,
+    /// 保留最近多少个快照（0 = 不清理）
+    pub git_keep_snapshots: u32,
     /// 自动同步间隔（分钟），0 = 只在手动点
     pub git_sync_minutes: u32,
 }
@@ -112,6 +114,13 @@ pub struct Settings {
 pub struct FontFace {
     pub file: String,
     pub weight: u16,
+    /// src 里的 format()，默认 woff2；原生 ttf 写 truetype
+    #[serde(default = "face_format_default")]
+    pub format: String,
+}
+
+fn face_format_default() -> String {
+    "woff2".into()
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -123,7 +132,11 @@ pub struct FontEntry {
     pub kind: String,
     #[serde(default)]
     pub desc: String,
+    #[serde(default)]
     pub files: Vec<FontFace>,
+    /// 系统已装的字体族名：本地引用，不随安装包分发
+    #[serde(default)]
+    pub local: Option<String>,
 }
 
 /// 字体库目录：打包后在 exe 同级的 fonts/；开发时回落到 src-tauri/fonts
@@ -165,8 +178,13 @@ fn list_fonts(app: AppHandle) -> Result<Vec<FontEntry>, String> {
         serde_json::from_str(&text).map_err(|e| format!("fonts.json 解析失败：{e}"))?;
     Ok(parsed
         .into_iter()
-        .filter(|f| f.files.iter().all(|x| dir.join(&x.file).is_file()))
-        .filter(|f| !f.files.is_empty())
+        .filter(|f| {
+            if f.files.is_empty() {
+                f.local.is_some()
+            } else {
+                f.files.iter().all(|x| dir.join(&x.file).is_file())
+            }
+        })
         .collect())
 }
 
@@ -188,8 +206,8 @@ impl Default for Settings {
             onboarded: false,
             ui_font: "noto-sans-sc".into(),
             ui_size: 13.0,
-            accent: "violet".into(),
-            editor_font: "noto-serif-sc".into(),
+            accent: "blue".into(),
+            editor_font: "noto-sans-sc".into(),
             editor_size: 16.0,
             editor_line_height: 1.85,
             editor_width: 760,
@@ -217,10 +235,17 @@ impl Default for Settings {
             git_remote: String::new(),
             git_auto_commit: true,
             git_auto_push: true,
-            git_pull_on_start: true,
+            git_keep_snapshots: 30,
             git_sync_minutes: 10,
         }
     }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DocRef {
+    pub path: String,
+    pub title: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -302,7 +327,8 @@ pub struct AppState {
     vault: Mutex<Option<PathBuf>>,
     lib: Mutex<Option<Library>>,
     /// 当前库的数据库口令（只在本次进程里留着；锁屏不清，退出应用才没）
-    db_pwd: Mutex<Option<String>>,
+    /// Zeroizing：被覆盖或进程退出时把内存擦掉，别留一整天明文
+    db_pwd: Mutex<Option<Zeroizing<String>>>,
 }
 
 impl Default for AppState {
@@ -589,16 +615,13 @@ fn default_vault_path(app: AppHandle) -> String {
 }
 
 
-/* --------------------------- 数据位置（二选一） --------------------------- */
+/* ------------------------------ 数据位置 ------------------------------ */
 
-/// 数据文件夹只有两个合法位置：用户文档下的 DesktopDocs、程序目录下的 data
+/// 数据文件夹固定一个位置：用户文档下的 DesktopDocs。程序目录不再放数据。
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct DataDirs {
     pub documents: String,
-    pub program: String,
-    pub program_ok: bool,
-    pub program_note: String,
 }
 
 fn documents_dir(app: &AppHandle) -> PathBuf {
@@ -608,63 +631,22 @@ fn documents_dir(app: &AppHandle) -> PathBuf {
         .join("DesktopDocs")
 }
 
-fn program_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("data")))
-        .unwrap_or_else(|| PathBuf::from("data"))
-}
-
-/// 能不能在这个位置建文件（装在 Program Files 时通常不能）
-fn dir_writable(dir: &Path) -> bool {
-    if fs::create_dir_all(dir).is_err() {
-        return false;
-    }
-    let probe = dir.join(".dd-write-test");
-    match fs::write(&probe, b"1") {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
-}
-
 #[tauri::command]
 fn data_dirs(app: AppHandle) -> DataDirs {
-    let documents = documents_dir(&app);
-    let program = program_dir();
-    let ok = dir_writable(&program);
     DataDirs {
-        documents: documents.to_string_lossy().to_string(),
-        program: program.to_string_lossy().to_string(),
-        program_ok: ok,
-        program_note: if ok {
-            format!("便携位置：{}，跟着程序目录走", program.display())
-        } else {
-            "这个程序目录不可写（多半装在 Program Files）。请改用「用户文档」。".to_string()
-        },
+        documents: documents_dir(&app).to_string_lossy().to_string(),
     }
 }
 
-/// 按二选一的位置把根目录建好。只建根目录——走 git 克隆时，目标必须是空的
+/// 把根目录建好。只建根目录——走 git 克隆时，目标必须是空的
 #[tauri::command]
-fn prepare_data_dir(app: AppHandle, location: String) -> Result<String, String> {
-    let dir = match location.as_str() {
-        "program" => {
-            let p = program_dir();
-            if !dir_writable(&p) {
-                return Err("程序目录不可写，换成「用户文档」那个位置。".to_string());
-            }
-            p
-        }
-        _ => documents_dir(&app),
-    };
+fn prepare_data_dir(app: AppHandle, _location: String) -> Result<String, String> {
+    let dir = documents_dir(&app);
     fs::create_dir_all(&dir).map_err(|e| format!("创建数据文件夹失败：{e}"))?;
     Ok(dir.to_string_lossy().to_string())
 }
 
-/* ------------------------------- Git 同步 ------------------------------- */
+
 
 fn vault_of_settings(s: &Settings) -> Result<PathBuf, String> {
     if s.vault_path.trim().is_empty() {
@@ -681,18 +663,6 @@ fn checkpoint_lib(app: &AppHandle) {
                 let _ = lib.checkpoint();
             }
         }
-    }
-}
-
-/// 拉取会换掉工作区里的 library.db：丢掉连接，下次访问按新文件重开
-fn drop_lib(app: &AppHandle) {
-    if let Some(st) = app.try_state::<AppState>() {
-        if let Ok(mut g) = st.lib.lock() {
-            *g = None;
-        }
-    }
-    if let Ok(mut c) = REFS_CACHE.lock() {
-        *c = None;
     }
 }
 
@@ -760,59 +730,60 @@ async fn git_clone(url: String, path: String) -> Result<(), String> {
         .map_err(|e| format!("克隆线程出错：{e}"))?
 }
 
-/// 立即同步：有改动 → 提交 →（开了自动推送就）推送；没改动 → 跳过
+/// 立即备份：打一个快照（孤儿提交 + 标签）；开了自动推送就推到远端
 #[tauri::command]
-async fn git_sync_now(app: AppHandle) -> Result<git::SyncOutcome, String> {
+async fn git_snapshot_now(app: AppHandle) -> Result<git::SnapshotOutcome, String> {
     let s = read_settings(&app);
     let dir = vault_of_settings(&s)?;
     if !git::looks_syncable(&dir) {
-        return Err("这个数据文件夹还不是 git 仓库，先在「设置 › 同步」里配置仓库地址。".to_string());
+        return Err("这个数据文件夹还不是 git 仓库，先在「设置 › 备份」里配置仓库地址。".to_string());
     }
     if GIT_BUSY.swap(true, Ordering::SeqCst) {
-        return Err("上一次同步还没结束，稍等一下".to_string());
+        return Err("上一次备份还没结束，稍等一下".to_string());
     }
-    let push = s.git_auto_push;
+    // 手动点「立即备份」就当作真的要备份：配了远端就推，跟自动推送开关无关
+    let push = git::has_remote(&dir);
+    let keep = s.git_keep_snapshots;
     let msg = git::commit_message(&machine_name());
     checkpoint_lib(&app);
-    let r = tauri::async_runtime::spawn_blocking(move || git::sync(&dir, push, &msg)).await;
-    GIT_BUSY.store(false, Ordering::SeqCst);
-    match r {
-        Ok(Ok(out)) => {
-            remember_git(out.ok, out.blocked, &out.message);
-            Ok(out)
-        }
-        Ok(Err(e)) => {
-            remember_git(false, false, &e);
-            Err(e)
-        }
-        Err(e) => Err(format!("同步线程出错：{e}")),
-    }
-}
-
-/// 立即拉取：本机有改动先提交，再拉云端
-#[tauri::command]
-async fn git_pull_now(app: AppHandle) -> Result<git::SyncOutcome, String> {
-    let s = read_settings(&app);
-    let dir = vault_of_settings(&s)?;
-    if GIT_BUSY.swap(true, Ordering::SeqCst) {
-        return Err("上一次同步还没结束，稍等一下".to_string());
-    }
-    checkpoint_lib(&app);
-    let r = tauri::async_runtime::spawn_blocking(move || git::pull(&dir)).await;
-    GIT_BUSY.store(false, Ordering::SeqCst);
-    match r {
-        Ok(Ok(out)) => {
-            if out.ok {
-                drop_lib(&app);
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        // 先在本机提交一次：既清掉「未备份」提示，也是这次的变化检测
+        let mut out = git::snapshot(&dir, false, keep, &msg)?;
+        if push {
+            match git::push_latest(&dir, keep) {
+                Ok(Some(tag)) => {
+                    out.pushed = true;
+                    if out.skipped {
+                        out.message = format!("本机没有新改动；{tag} 之前还没推，这次补推上去了");
+                    } else {
+                        out.tag = tag.clone();
+                        out.message.push_str("；已推到远端");
+                    }
+                }
+                Ok(None) => {
+                    if !out.skipped {
+                        out.message.push_str("；远端已经有这个快照");
+                    }
+                }
+                Err(e) => return Err(e),
             }
-            remember_git(out.ok, out.blocked, &out.message);
+        } else if !out.skipped {
+            out.message.push_str("；只存在本机");
+        }
+        Ok(out)
+    })
+    .await;
+    GIT_BUSY.store(false, Ordering::SeqCst);
+    match r {
+        Ok(Ok(out)) => {
+            remember_git(out.ok, false, &out.message);
             Ok(out)
         }
         Ok(Err(e)) => {
             remember_git(false, false, &e);
             Err(e)
         }
-        Err(e) => Err(format!("拉取线程出错：{e}")),
+        Err(e) => Err(format!("备份线程出错：{e}")),
     }
 }
 
@@ -835,6 +806,9 @@ fn git_last_sync() -> Option<GitSyncInfo> {
 fn open_vault(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
     let root = PathBuf::from(&path);
     ensure_vault(&root)?;
+    // 记一下原来是哪个库：重新装界面时也会走这里（路径没变，口令必须留着）
+    #[cfg(feature = "sqlcipher")]
+    let prev = state.vault.lock().map_err(|e| e.to_string())?.clone();
     *state.vault.lock().map_err(|e| e.to_string())? = Some(root.clone());
     // 换库：丢掉旧连接，下次访问时打开新库（库为空则自动迁移磁盘内容）
     *state.lib.lock().map_err(|e| e.to_string())? = None;
@@ -848,9 +822,10 @@ fn open_vault(app: AppHandle, state: State<AppState>, path: String) -> Result<()
             with_lib(&app, &state, |_| Ok(()))?;
         }
     }
-    // 换库后旧密钥对新库不适用，一律清掉，强制重新解锁
+    // 换库后旧密钥对新库不适用，清掉强制重新解锁；
+    // 还是同一个库（加密之后重新装界面）就绝对不能清，否则刚设好的口令当场失效
     #[cfg(feature = "sqlcipher")]
-    {
+    if prev.as_ref() != Some(&root) {
         *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
     }
     // 换了库，引用索引整份作废
@@ -902,6 +877,94 @@ fn write_text_file(path: String, content: String) -> Result<(), String> {
         }
     }
     std::fs::write(p, content).map_err(|e| e.to_string())
+}
+
+/// 导出进度推给前端（导出在后台线程跑，界面照常能用）
+fn emit_export(app: &AppHandle, kind: &str, stage: &str, pct: u8) {
+    let _ = app.emit(
+        "export-progress",
+        serde_json::json!({ "kind": kind, "stage": stage, "pct": pct }),
+    );
+}
+
+/// 渲染成一份自带样式的 HTML：正文里的 docimg://@id 会解密成 base64 内联，发给别人也不掉图
+fn render_doc_html(
+    app: &AppHandle,
+    state: &State<AppState>,
+    path: &str,
+    title: &str,
+    kind: &str,
+) -> Result<String, String> {
+    let root = vault_root(app, state)?;
+    emit_export(app, kind, "读取正文", 6);
+    with_lib(app, state, |l| {
+        let md = l
+            .doc_content(path)
+            .ok_or_else(|| "读不到这篇文档的正文".to_string())?;
+        emit_export(app, kind, "排版", 14);
+        let body = export::md_to_html(&md);
+        let total = md.matches("docimg://").count().max(1) as u32;
+        let mut done = 0u32;
+        let body = export::inline_images(&body, |id| {
+            let row = l.attachment_by_id(id)?;
+            let bytes = l.attachment_bytes(&root, id)?;
+            let mime = if row.mime.trim().is_empty() {
+                export::mime_of(&row.name)
+            } else {
+                row.mime.clone()
+            };
+            done += 1;
+            let pct = 14 + ((done * 58) / total) as u8;
+            emit_export(app, kind, &format!("整理图片 {done}/{total}"), pct.min(72));
+            Some((mime, bytes))
+        });
+        emit_export(app, kind, "套用样式", 74);
+        Ok(export::page(title, &body))
+    })
+}
+
+/// 导出单篇为 HTML（单文件，图片内联）
+#[tauri::command]
+async fn export_doc_html(
+    app: AppHandle,
+    path: String,
+    title: String,
+    dest: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let html = render_doc_html(&app, &state, &path, &title, "html")?;
+        emit_export(&app, "html", "写出文件", 88);
+        let p = PathBuf::from(&dest);
+        if let Some(dir) = p.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        fs::write(p, html).map_err(|e| format!("写文件失败：{e}"))?;
+        emit_export(&app, "html", "完成", 100);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("导出线程异常：{e}"))?
+}
+
+/// 导出单篇为 PDF（同一份 HTML 交给本机 Edge 无头打印）
+#[tauri::command]
+async fn export_doc_pdf(
+    app: AppHandle,
+    path: String,
+    title: String,
+    dest: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let html = render_doc_html(&app, &state, &path, &title, "pdf")?;
+        emit_export(&app, "pdf", "正在打印 PDF（十几秒）", 78);
+        export::html_to_pdf(&html, Path::new(&dest))?;
+        emit_export(&app, "pdf", "完成", 100);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("导出线程异常：{e}"))?
 }
 
 #[tauri::command]
@@ -1128,6 +1191,22 @@ fn delete_path(app: AppHandle, state: State<AppState>, path: String) -> Result<V
 #[tauri::command]
 fn attachment_refs(app: AppHandle, state: State<AppState>) -> Result<Vec<(String, i64)>, String> {
     with_lib(&app, &state, |l| Ok(ref_counts_cached(l)))
+}
+
+/// 这个附件都被哪些文档引用了：返回 [{ path, title }]，点一下能直接跳过去
+#[tauri::command]
+fn attachment_docs(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    name: String,
+) -> Result<Vec<DocRef>, String> {
+    with_lib(&app, &state, |l| {
+        Ok(l.ref_docs(&id, &name)
+            .into_iter()
+            .map(|(path, title)| DocRef { path, title })
+            .collect())
+    })
 }
 
 /// 一键清理：删掉所有没有任何文档引用的附件（含磁盘文件），返回清掉的名称
@@ -1395,7 +1474,7 @@ fn unlock_db(app: AppHandle, state: State<AppState>, password: String) -> Result
     }
     #[cfg(feature = "sqlcipher")]
     {
-        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(password);
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(Zeroizing::new(password));
         *state.lib.lock().map_err(|e| e.to_string())? = None;
         if let Err(e) = with_lib(&app, &state, |_| Ok(())) {
             // 口令不对就别留在内存里，否则后面每个命令都会拿错密码反复失败
@@ -1440,7 +1519,7 @@ fn encrypt_db(app: AppHandle, state: State<AppState>, password: String) -> Resul
             *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
             db::convert_file(&db, None, Some(&password))?;
         }
-        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(password);
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(Zeroizing::new(password));
         *state.lib.lock().map_err(|e| e.to_string())? = None;
         with_lib(&app, &state, |_| Ok(()))?;
         Ok(())
@@ -1470,7 +1549,7 @@ fn change_db_password(
         *state.lib.lock().map_err(|e| e.to_string())? = None;
         *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
         db::convert_file(&db, Some(&old), Some(&new))?;
-        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(new);
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(Zeroizing::new(new));
         *state.lib.lock().map_err(|e| e.to_string())? = None;
         with_lib(&app, &state, |_| Ok(()))?;
         Ok(())
@@ -1503,12 +1582,17 @@ fn decrypt_db(app: AppHandle, state: State<AppState>, password: String) -> Resul
     }
 }
 
-/// 锁定：只清掉连接与口令。下次解锁输访问密码即可，
-/// 真正需要重新输数据库密码的情况只有「重启应用」或「换机器」。
+/// 锁定：关掉连接。有访问密码时口令留在内存（解锁那关要读门锁），
+/// 没有访问密码才连口令一起清掉。真正需要重输数据库密码的只有「重启应用」或「换机器」。
 #[tauri::command]
-fn lock_db(state: State<AppState>) -> Result<(), String> {
+fn lock_db(state: State<AppState>, keep_key: Option<bool>) -> Result<(), String> {
     *state.lib.lock().map_err(|e| e.to_string())? = None;
-    *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
+    // 锁屏只是把连接关掉。有访问密码时把数据库口令留在内存里，解锁那一关
+    // 读门锁（security_get）才能透明地把库重开；否则读不到 security 行，
+    // 好密码也会被判成「密码不正确」。没有访问密码才把口令一起丢掉。
+    if !keep_key.unwrap_or(false) {
+        *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
+    }
     Ok(())
 }
 
@@ -1519,8 +1603,12 @@ const CRED_SERVICE: &str = "com.desktopdocs.app";
 /// 凭据值前缀：`ddc1:` 后面是 base64(DPAPI 密文)，凭据管理器里看不到明文口令
 const CRED_PREFIX: &str = "ddc1:";
 
-/// 凭据条目的名字用库绝对路径的哈希，不把用户目录暴露在「凭据管理器」列表里
-fn cred_account(root: &Path) -> String {
+/// 凭据只用固定条目名：库换了文件夹、换了盘，这台电脑记住的密码照样能自动开库。
+/// 应用一次只服务一个库，没必要按路径分开记（也不把用户目录暴露在凭据管理器里）。
+const CRED_ACCOUNT: &str = "db-key";
+
+/// 老版本按「库绝对路径的哈希」记条目，读到就迁移到固定名下（见 cred_get）
+fn cred_account_legacy(root: &Path) -> String {
     use std::hash::{Hash, Hasher};
     let norm = root
         .canonicalize()
@@ -1614,10 +1702,10 @@ mod dpapi {
     }
 }
 
-/// 额外的熵：应用常量 + 这个库的账户名，别的程序即便拿到凭据也解不开
-fn cred_entropy(root: &Path) -> Vec<u8> {
+/// 额外的熵：应用常量 + 条目名，别的程序即便拿到凭据也解不开
+fn cred_entropy(account: &str) -> Vec<u8> {
     let mut v = b"DesktopDocs/cred/v1\0".to_vec();
-    v.extend_from_slice(cred_account(root).as_bytes());
+    v.extend_from_slice(account.as_bytes());
     v
 }
 
@@ -1680,25 +1768,35 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
 }
 
 /// 口令 → 凭据里存的字符串（加密后）
-fn cred_seal(root: &Path, plain: &str) -> Result<String, String> {
-    let ent = cred_entropy(root);
+fn cred_seal_as(account: &str, plain: &str) -> Result<String, String> {
+    let ent = cred_entropy(account);
     let blob = dpapi::protect(plain.as_bytes(), &ent)?;
     Ok(format!("{CRED_PREFIX}{}", b64_encode(&blob)))
 }
 
-/// 凭据里存的字符串 → 口令（解密后）；旧版明文凭据也会原样返回
-fn cred_open(root: &Path, raw: &str) -> Result<String, String> {
-    let enc = raw.strip_prefix(CRED_PREFIX).ok_or("凭据里不是密文")?;
-    let blob = b64_decode(enc)?;
-    let ent = cred_entropy(root);
-    let plain = dpapi::unprotect(&blob, &ent)?;
-    String::from_utf8(plain).map_err(|_| "凭据内容不是文本".into())
+/// 当前条目名下加密口令
+fn cred_seal(plain: &str) -> Result<String, String> {
+    cred_seal_as(CRED_ACCOUNT, plain)
 }
 
-#[tauri::command]
-fn cred_get(app: AppHandle, state: State<AppState>) -> Result<Option<String>, String> {
-    let root = vault_root(&app, &state)?;
-    let entry = keyring::Entry::new(CRED_SERVICE, &cred_account(&root)).map_err(|e| e.to_string())?;
+/// 凭据里存的字符串 → 口令（解密后）；旧版明文凭据也会原样返回
+fn cred_open_as(account: &str, raw: &str) -> Result<String, String> {
+    let enc = raw.strip_prefix(CRED_PREFIX).ok_or("凭据里不是密文")?;
+    let blob = b64_decode(enc)?;
+    let ent = cred_entropy(account);
+    let plain = Zeroizing::new(dpapi::unprotect(&blob, &ent)?);
+    String::from_utf8(plain.to_vec()).map_err(|_| "凭据内容不是文本".into())
+}
+
+/// 当前条目名下的口令（测试用）
+#[cfg_attr(not(test), allow(dead_code))]
+fn cred_open(raw: &str) -> Result<String, String> {
+    cred_open_as(CRED_ACCOUNT, raw)
+}
+
+/// 读某条目名下记住的口令；`upgrade` = 顺手把旧版明文凭据改成密文
+fn cred_read(account: &str, upgrade: bool) -> Result<Option<String>, String> {
+    let entry = keyring::Entry::new(CRED_SERVICE, account).map_err(|e| e.to_string())?;
     let raw = match entry.get_password() {
         Ok(p) => p,
         Err(keyring::Error::NoEntry) => return Ok(None),
@@ -1706,33 +1804,65 @@ fn cred_get(app: AppHandle, state: State<AppState>) -> Result<Option<String>, St
     };
     if !raw.starts_with(CRED_PREFIX) {
         // 旧版凭据里存的是明文：顺手升级成密文，这次照旧返回明文
-        if let Ok(sealed) = cred_seal(&root, &raw) {
-            let _ = entry.set_password(&sealed);
+        if upgrade {
+            if let Ok(sealed) = cred_seal_as(account, &raw) {
+                let _ = entry.set_password(&sealed);
+            }
         }
         return Ok(Some(raw));
     }
     // 解不开（换了机器 / 换了用户 / 被人改过）：当作这台机器没记过，转手输
-    Ok(cred_open(&root, &raw).ok())
+    Ok(cred_open_as(account, &raw).ok())
+}
+
+#[tauri::command]
+fn cred_get(app: AppHandle, state: State<AppState>) -> Result<Option<String>, String> {
+    let root = vault_root(&app, &state)?;
+    if let Some(p) = cred_read(CRED_ACCOUNT, true)? {
+        return Ok(Some(p));
+    }
+    // 老版本用「库路径哈希」当条目名：库一挪位置就自动开不了库，这里搬过来
+    let legacy = cred_account_legacy(&root);
+    if let Some(p) = cred_read(&legacy, false)? {
+        if let Ok(sealed) = cred_seal_as(CRED_ACCOUNT, &p) {
+            if let Ok(entry) = keyring::Entry::new(CRED_SERVICE, CRED_ACCOUNT) {
+                let _ = entry.set_password(&sealed);
+            }
+        }
+        if let Ok(entry) = keyring::Entry::new(CRED_SERVICE, &legacy) {
+            let _ = entry.delete_credential();
+        }
+        return Ok(Some(p));
+    }
+    Ok(None)
 }
 
 #[tauri::command]
 fn cred_set(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
     let root = vault_root(&app, &state)?;
-    let sealed = cred_seal(&root, &password)?;
-    let entry = keyring::Entry::new(CRED_SERVICE, &cred_account(&root)).map_err(|e| e.to_string())?;
+    let sealed = cred_seal(&password)?;
+    let entry = keyring::Entry::new(CRED_SERVICE, CRED_ACCOUNT).map_err(|e| e.to_string())?;
     entry
         .set_password(&sealed)
-        .map_err(|e| format!("写入凭据管理器失败：{e}"))
+        .map_err(|e| format!("写入凭据管理器失败：{e}"))?;
+    // 老条目留着会变成「看着记住了、其实开的还是旧库」的坑
+    if let Ok(old) = keyring::Entry::new(CRED_SERVICE, &cred_account_legacy(&root)) {
+        let _ = old.delete_credential();
+    }
+    Ok(())
 }
 
 #[tauri::command]
 fn cred_clear(app: AppHandle, state: State<AppState>) -> Result<(), String> {
     let root = vault_root(&app, &state)?;
-    let entry = keyring::Entry::new(CRED_SERVICE, &cred_account(&root)).map_err(|e| e.to_string())?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("清除凭据失败：{e}")),
+    for account in [CRED_ACCOUNT.to_string(), cred_account_legacy(&root)] {
+        let entry = keyring::Entry::new(CRED_SERVICE, &account).map_err(|e| e.to_string())?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(e) => return Err(format!("清除凭据失败：{e}")),
+        }
     }
+    Ok(())
 }
 
 /* --------------------------- 门锁（访问密码 / 密保，存在库内） --------------------------- */
@@ -2044,7 +2174,7 @@ pub fn run() {
     //   F7 —— 光标浏览、右键菜单
     // 打包后再关掉 DevTools（Ctrl+Shift+I）；开发时留着，不然没法调试。
     {
-        use tauri_plugin_prevent_default::Flags;
+        use tauri_plugin_prevent_default::{Builder as PdBuilder, Flags};
         #[allow(unused_mut)]
         let mut flags = Flags::RELOAD
             | Flags::PRINT
@@ -2052,12 +2182,22 @@ pub fn run() {
             | Flags::OPEN
             | Flags::DOWNLOADS
             | Flags::CARET_BROWSING
-            | Flags::CONTEXT_MENU;
+            | Flags::CONTEXT_MENU
+            // Ctrl+F / Ctrl+G / F3：编辑器自己做文内查找，不能让 WebView 弹自带的查找条
+            | Flags::FIND;
         #[cfg(not(debug_assertions))]
         {
             flags = flags | Flags::DEV_TOOLS;
         }
-        builder = builder.plugin(tauri_plugin_prevent_default::with_flags(flags));
+        let mut pd = PdBuilder::new().with_flags(flags);
+        // WebView2 的 Ctrl+F 查找条是浏览器级加速键，光靠页面的 preventDefault 拦不住，
+        // 得在 WebView2 设置里把浏览器加速键整个关掉，按键才会交回页面自己处理。
+        #[cfg(target_os = "windows")]
+        {
+            use tauri_plugin_prevent_default::PlatformOptions;
+            pd = pd.platform(PlatformOptions::new().browser_accelerator_keys(false));
+        }
+        builder = builder.plugin(pd.build());
     }
 
     builder
@@ -2137,47 +2277,77 @@ pub fn run() {
             // ---- 本地接口服务：进程内常驻，127.0.0.1 随机端口；开关只管放不放行 ----
             api::start(app.handle().clone());
 
-            // ---- git 自动同步：按设置里的间隔，先看有没有改动，再提交推送 ----
+            // ---- git：本机自动提交（清掉「未备份」、顺便做变化检测）+ 按间隔把新快照推上去 ----
             {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    let mut last: Option<std::time::Instant> = None;
+                    let mut last_commit: Option<std::time::Instant> = None;
+                    let mut last_push: Option<std::time::Instant> = None;
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(15));
                         let s = read_settings(&handle);
-                        if !s.git_enabled || !s.git_auto_commit || s.git_sync_minutes == 0 {
+                        if !s.git_enabled || !s.git_auto_commit {
                             continue;
-                        }
-                        let gap = std::time::Duration::from_secs(s.git_sync_minutes as u64 * 60);
-                        if let Some(t) = last {
-                            if t.elapsed() < gap {
-                                continue;
-                            }
                         }
                         let dir = PathBuf::from(s.vault_path.trim());
                         if !git::looks_syncable(&dir) {
                             continue;
                         }
+
+                        // 1) 本机提交：有改动就提，最多 30 秒一次（不提就永远显示「未备份」）
+                        let commit_due = last_commit
+                            .map(|t| t.elapsed() >= std::time::Duration::from_secs(30))
+                            .unwrap_or(true);
+                        if commit_due && git::dirty_now(&dir) > 0 {
+                            if GIT_BUSY.swap(true, Ordering::SeqCst) {
+                                continue;
+                            }
+                            let keep = s.git_keep_snapshots;
+                            let msg = git::commit_message(&machine_name());
+                            checkpoint_lib(&handle);
+                            let out = git::snapshot(&dir, false, keep, &msg);
+                            GIT_BUSY.store(false, Ordering::SeqCst);
+                            last_commit = Some(std::time::Instant::now());
+                            match out {
+                                Ok(o) if !o.skipped => {
+                                    remember_git(o.ok, false, &o.message);
+                                    let _ = handle.emit("git-sync", o);
+                                }
+                                Ok(_) => {}
+                                Err(e) => remember_git(false, false, &e),
+                            }
+                        }
+
+                        // 2) 推送：只有「有新快照还没推」才动网络，没变化直接跳过
+                        if !s.git_auto_push || s.git_sync_minutes == 0 {
+                            continue;
+                        }
+                        let gap = std::time::Duration::from_secs(s.git_sync_minutes as u64 * 60);
+                        if let Some(t) = last_push {
+                            if t.elapsed() < gap {
+                                continue;
+                            }
+                        }
                         if GIT_BUSY.swap(true, Ordering::SeqCst) {
                             continue;
                         }
-                        let push = s.git_auto_push;
-                        let msg = git::commit_message(&machine_name());
-                        checkpoint_lib(&handle);
-                        let out = git::sync(&dir, push, &msg);
+                        let keep = s.git_keep_snapshots;
+                        let r = git::push_latest(&dir, keep);
                         GIT_BUSY.store(false, Ordering::SeqCst);
-                        last = Some(std::time::Instant::now());
-                        match out {
-                            Ok(o) => {
-                                if !o.skipped {
-                                    remember_git(o.ok, o.blocked, &o.message);
-                                    let _ = handle.emit("git-sync", o);
-                                }
+                        last_push = Some(std::time::Instant::now());
+                        match r {
+                            Ok(Some(tag)) => {
+                                remember_git(true, false, &format!("已把快照 {tag} 推到远端"));
+                                let out = git::SnapshotOutcome {
+                                    ok: true,
+                                    pushed: true,
+                                    tag,
+                                    ..Default::default()
+                                };
+                                let _ = handle.emit("git-sync", out);
                             }
-                            Err(e) => {
-                                remember_git(false, false, &e);
-                                let _ = handle.emit("git-sync-error", e);
-                            }
+                            Ok(None) => {}
+                            Err(e) => remember_git(false, false, &e),
                         }
                     }
                 });
@@ -2205,8 +2375,7 @@ pub fn run() {
             git_probe,
             git_repo_state,
             git_clone,
-            git_sync_now,
-            git_pull_now,
+            git_snapshot_now,
             git_remote_set,
             git_last_sync,
             path_exists,
@@ -2215,6 +2384,8 @@ pub fn run() {
             read_doc,
             write_doc,
             write_text_file,
+            export_doc_html,
+            export_doc_pdf,
             write_attachment_file,
             fs_exists,
             create_doc,
@@ -2240,6 +2411,7 @@ pub fn run() {
             open_attachment,
             export_docs,
             attachment_refs,
+            attachment_docs,
             purge_orphan_attachments,
             draft_save,
             draft_get,
@@ -2275,26 +2447,25 @@ mod cred_seal_tests {
 
     #[test]
     fn seal_roundtrip() {
-        let root = Path::new("C:\\DesktopDocsCredTest");
-        let sealed = cred_seal(root, "p@ss-中文-42").expect("封口失败");
+        let sealed = cred_seal("p@ss-中文-42").expect("封口失败");
         assert!(sealed.starts_with(CRED_PREFIX));
         assert!(!sealed.contains("p@ss"), "凭据里不该出现明文");
-        assert_eq!(cred_open(root, &sealed).expect("解封失败"), "p@ss-中文-42");
-        // 换成别的库（entropy 不同）就解不开
-        assert!(cred_open(Path::new("C:\\OtherVault"), &sealed).is_err());
+        assert_eq!(cred_open(&sealed).expect("解封失败"), "p@ss-中文-42");
+        // 条目名不同（entropy 不同）就解不开
+        assert!(cred_open_as("other-entry", &sealed).is_err());
     }
 
     /// 真进一次 Windows 凭据管理器：写进去的必须是密文（用完即删）
     #[test]
     fn keyring_stores_ciphertext() {
-        let root = Path::new("C:\\DesktopDocsCredTest");
         let entry = keyring::Entry::new("com.desktopdocs.app.selftest", "cred-format").unwrap();
-        let sealed = cred_seal(root, "db-pass-123").unwrap();
+        let sealed = cred_seal("db-pass-123").unwrap();
         entry.set_password(&sealed).unwrap();
         let stored = entry.get_password().unwrap();
         assert!(stored.starts_with(CRED_PREFIX), "凭据里存的应是 ddc1: 前缀的密文");
         assert!(!stored.contains("db-pass-123"), "凭据里不该有明文口令");
-        assert_eq!(cred_open(root, &stored).unwrap(), "db-pass-123");
+        assert_eq!(cred_open(&stored).unwrap(), "db-pass-123");
         entry.delete_credential().unwrap();
     }
 }
+

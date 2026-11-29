@@ -8,7 +8,7 @@ import { history } from "@milkdown/kit/plugin/history";
 import { clipboard } from "@milkdown/kit/plugin/clipboard";
 import { cursor } from "@milkdown/kit/plugin/cursor";
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
-import { resolveAsset, attachmentUrl, importAttachmentBytes } from "../lib/api";
+import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl } from "../lib/api";
 import { app, refreshAttachments, toast } from "../lib/store";
 import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
@@ -66,6 +66,7 @@ function onReady() {
   emit("ready");
   fixImages();
   bindPaste();
+  bindLinks();
 }
 
 /** 设置里的拼写检查落到 ProseMirror 的 contenteditable 上 */
@@ -137,6 +138,26 @@ function bindPaste() {
   pasteBound = true;
 }
 
+/* 正文里的链接：阅读模式下直接点开，编辑模式 Ctrl / Cmd + 点击也能开 */
+function onLinkClick(ev: MouseEvent) {
+  const a = (ev.target as HTMLElement | null)?.closest("a[href]") as HTMLAnchorElement | null;
+  if (!a) return;
+  const href = a.getAttribute("href") || "";
+  if (!/^(https?:|mailto:)/i.test(href)) return;
+  const plain = app.mode !== "edit" || ev.ctrlKey || ev.metaKey;
+  if (!plain) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  openUrl(href).catch(() => toast("这个链接打不开"));
+}
+
+let linkBound = false;
+function bindLinks() {
+  if (linkBound || !rootEl) return;
+  rootEl.addEventListener("click", onLinkClick, true);
+  linkBound = true;
+}
+
 // 阅读/编辑切换时实时同步（不依赖外层事件）
 watch(
   () => app.mode,
@@ -144,8 +165,12 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  if (rootEl) rootEl.removeEventListener("paste", onPaste, true);
+  if (rootEl) {
+    rootEl.removeEventListener("paste", onPaste, true);
+    rootEl.removeEventListener("click", onLinkClick, true);
+  }
   pasteBound = false;
+  linkBound = false;
   if (lastEditor) clearEditor(lastEditor);
 });
 

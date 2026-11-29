@@ -1,8 +1,8 @@
 [package]
 name = "DesktopDocs"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "本地优先的 Markdown 笔记与文档库，SQLCipher 加密、Git 快照备份"
+authors = ["晴天雨露"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -23,13 +23,19 @@ tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-single-instance = "2.4.4"
-tauri-plugin-prevent-default = "6.0.1"
+tauri-plugin-prevent-default = { version = "6.0.1", features = ["platform-windows"] }
 tauri-plugin-global-shortcut = "2"
 window-shadows-v2 = "0.1.1"
 tauri-plugin-window-state = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+pulldown-cmark = "0.12"
+base64 = "0.22"
+# 口令、派生密钥用完即擦，别在进程里留一整天
+zeroize = "1"
+# 导出时把超大截图缩到 1400px 宽，PDF/HTML 才不会几十 MB
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # 数据库密码记进 Windows 凭据管理器（本地模式的「记住这台机器」）
 keyring = { version = "3", features = ["windows-native"] }
 # 正文/附件落盘加密：AES-256-GCM，密钥由 库内 salt + 文件 id 派生（与数据库密码无关）
@@ -48,11 +54,13 @@ default = []
 # 普通 dev / build 不带这个特性，仍然编译普通 SQLite，速度不受影响
 sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
+[profile.dev]
+incremental = true # 以较小的步骤编译您的二进制文件。
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
-codegen-units = 1
-lto = true
-opt-level = 3
-panic = "abort"
-strip = true
+opt-level = "s"     # 修正："z" 为极致优化体积，"s" 为平衡体积与速度。
+codegen-units = 1   # 最大化优化，代价是单线程缓慢编译。
+lto = "fat"         # 跨 crate 的全局深度优化（写 true 也可以，fat 更明确）。
+# panic = "abort"   # 禁用栈展开代码。 ⚠️ 已注释/删除，防止 UI 闪退
+strip = true        # 剔除调试信息和符号表。

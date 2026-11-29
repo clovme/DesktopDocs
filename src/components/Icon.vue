@@ -7,9 +7,11 @@ const props = withDefaults(defineProps<{ name: string; size?: "sm" | "lg" | "" }
 });
 
 const cls = computed(() => ["ic", props.size].filter(Boolean).join(" "));
-const body = computed(() => iconMap[props.name] ?? iconMap.file);
+const def = computed(() => iconMap[props.name] ?? iconMap.file);
+const body = computed(() => def.value.body);
+const vb = computed(() => def.value.vb);
 </script>
 
 <template>
-  <svg :class="cls" viewBox="0 0 24 24" aria-hidden="true" v-html="body" />
+  <svg :class="cls" :viewBox="vb" aria-hidden="true" v-html="body" />
 </template>

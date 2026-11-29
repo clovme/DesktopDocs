@@ -14,12 +14,14 @@ import Icon from "./components/Icon.vue";
 import AttachmentsView from "./views/AttachmentsView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import * as api from "./lib/api";
+import { openFind } from "./lib/find";
 import {
   app,
   activeTab,
   applyAttachmentRefs,
   boot,
   copyDocText,
+  exportJob,
   importDocs,
   lockNow,
   newDoc,
@@ -139,6 +141,13 @@ function onKey(e: KeyboardEvent) {
     palette.value = !palette.value;
     return;
   }
+  // 文内查找 / 替换：Ctrl+F 查，Ctrl+H 带替换行（浏览器自带的那个由 Rust 侧屏蔽）
+  if (ctrl && (k === "f" || k === "h")) {
+    e.preventDefault();
+    // 只有正文档区里才有「本篇」可查；设置页 / 附件库 / 锁屏都不弹
+    if (app.view === "workspace") openFind(k === "h");
+    return;
+  }
   if (ctrl && k === "s") {
     e.preventDefault();
     saveActive(false).then((ok) => {
@@ -189,6 +198,15 @@ onMounted(async () => {
   // 后台线程算完附件引用会推过来，附件面板直接跟着更新
   if (api.isTauri) {
     listen<[string, number][]>("attachment-refs", (e) => applyAttachmentRefs(e.payload));
+    // 导出进度：后端在后台线程逐步推过来
+    listen<{ kind: string; stage: string; pct: number }>("export-progress", (e) => {
+      if (!exportJob.value) return;
+      exportJob.value = {
+        kind: exportJob.value.kind,
+        stage: e.payload.stage,
+        pct: Math.max(exportJob.value.pct, e.payload.pct),
+      };
+    });
   }
 });
 
@@ -275,5 +293,25 @@ onBeforeUnmount(() => {
     <ConfirmDialog />
 
     <div v-if="app.toast" class="toast fade-up">{{ app.toast }}</div>
+
+    <!-- 导出进度：不挡操作，导出在后台线程跑，窗口不会假死 -->
+    <div
+      v-if="exportJob"
+      class="export-hud"
+      :class="{ printing: exportJob.kind === 'pdf' && exportJob.pct >= 76 && exportJob.pct < 100 }"
+    >
+      <div class="hd-row">
+        <Icon name="export" size="sm" />
+        <b>正在导出 {{ exportJob.kind === "pdf" ? "PDF" : "HTML" }}</b>
+        <span class="pct">{{ exportJob.pct }}%</span>
+      </div>
+      <div class="stage">{{ exportJob.stage }}</div>
+      <div class="bar"><i :style="{ width: String(Math.max(4, exportJob.pct)) + '%' }"></i></div>
+      <div v-if="exportJob.kind === 'pdf' && exportJob.pct >= 76 && exportJob.pct < 100" class="hint">
+        打印交给本机 Edge，这一段会慢一些
+      </div>
+      <div class="hint">导出期间可以继续写，不会打断你</div>
+    </div>
   </div>
 </template>
+

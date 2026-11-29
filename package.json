@@ -13,7 +13,8 @@
     "tauri:release": "tauri build --features sqlcipher",
     "tauri:dev:secure": "tauri dev --features sqlcipher",
     "dev:secure": "tauri dev --features sqlcipher",
-    "build:secure": "tauri build --features sqlcipher"
+    "build:secure": "tauri build --features sqlcipher",
+    "app:icon": "pnpm tauri icon ./app-icon.svg && node -e \"const fs=require('node:fs');['android','ios'].forEach(d=>fs.rmSync('src-tauri/icons/'+d,{recursive:true,force:true}))\""
   },
   "dependencies": {
     "@milkdown/kit": "^7.23.0",

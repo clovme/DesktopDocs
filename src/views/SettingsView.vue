@@ -10,22 +10,23 @@ import {
   clearAccessPassword,
   clearDbPassword,
   clearRecovery,
+  exportDocAsHtml,
+  exportDocAsPdf,
   exportToFolder,
   forgetDevicePassword,
   lockNow,
-  pullNow,
   refreshGit,
   restartOnboarding,
   saveActive,
   saveGitRemote,
-  syncNow,
+  snapshotNow,
   saveRecovery,
   setDbPassword,
   toast,
   updateLook,
   verifyAccess,
 } from "../lib/store";
-import { apiStatus, openExternal, pickFolder, pickImage, saveSettings, setToggleHotkey, verifyDbPassword } from "../lib/api";
+import { apiStatus, openExternal, pickFolder, pickImage, revealPath, saveSettings, setToggleHotkey, verifyDbPassword } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { APP_NAME } from "../lib/brand";
 import { fontLibrary, fontsOfKind, loadFonts } from "../lib/fonts";
@@ -38,7 +39,7 @@ const navs = [
   { id: "editor", name: "编辑器", icon: "pen" },
   { id: "general", name: "通用", icon: "settings" },
   { id: "storage", name: "存储与数据", icon: "disk" },
-  { id: "sync", name: "同步", icon: "refresh" },
+  { id: "sync", name: "备份", icon: "refresh" },
   { id: "api", name: "接口", icon: "api" },
   { id: "security", name: "安全与加密", icon: "shield" },
   { id: "keys", name: "快捷键", icon: "list" },
@@ -272,6 +273,8 @@ const ACCENTS = [
 
 const SHORTCUTS = [
   { keys: ["Ctrl", "K"], name: "命令面板", desc: "搜文档、标签，也能当快速跳转用" },
+  { keys: ["Ctrl", "F"], name: "文内查找", desc: "在当前文档里找字，Enter 下一个，Shift+Enter 上一个" },
+  { keys: ["Ctrl", "H"], name: "查找替换", desc: "带替换行打开；替换 / 全部替换都走这一份命中" },
   { keys: ["Ctrl", "N"], name: "新建文档", desc: "在当前目录树里新建一篇空文档" },
   { keys: ["Ctrl", "S"], name: "保存", desc: "立刻写回数据库，不等自动保存" },
   { keys: ["Ctrl", "Shift", "C"], name: "复制全文", desc: "把当前 Markdown 正文复制到剪贴板" },
@@ -344,7 +347,7 @@ const closeToTray = computed({
   },
 });
 
-/* ---------- Git 同步 ---------- */
+/* ---------- Git 备份（快照） ---------- */
 
 const gitRemoteDraft = ref(app.settings.gitRemote);
 
@@ -353,7 +356,7 @@ const gitAutoCommit = computed({
   set: async (v: boolean) => {
     app.settings.gitAutoCommit = v;
     await saveSettings(app.settings);
-    toast(v ? "有改动就自动提交" : "已关掉自动提交");
+    toast(v ? "会按间隔自动打快照" : "已关掉自动备份");
   },
 });
 
@@ -362,16 +365,16 @@ const gitAutoPush = computed({
   set: async (v: boolean) => {
     app.settings.gitAutoPush = v;
     await saveSettings(app.settings);
-    toast(v ? "提交后会推到云端" : "只提交，不推送");
+    toast(v ? "快照生成后会推到远端" : "只在本机打快照，不推送");
   },
 });
 
-const gitPullOnStart = computed({
-  get: () => !!app.settings.gitPullOnStart,
-  set: async (v: boolean) => {
-    app.settings.gitPullOnStart = v;
+const gitKeepSnapshots = computed({
+  get: () => app.settings.gitKeepSnapshots ?? 30,
+  set: async (v: number) => {
+    app.settings.gitKeepSnapshots = Number(v);
     await saveSettings(app.settings);
-    toast(v ? "启动时先拉一次" : "启动不再自动拉取");
+    toast(Number(v) === 0 ? "不清理旧快照，仓库会一直变大" : `只保留最近 ${v} 个快照，旧的本地和远端一起删`);
   },
 });
 
@@ -380,9 +383,21 @@ const gitSyncMinutes = computed({
   set: async (v: number) => {
     app.settings.gitSyncMinutes = Number(v);
     await saveSettings(app.settings);
-    toast(Number(v) === 0 ? "只在手动点「立即同步」时同步" : `每 ${v} 分钟自动同步一次`);
+    toast(Number(v) === 0 ? "不自动推远端，只在手动点「立即备份」时推" : `每 ${v} 分钟把新快照推一次`);
   },
 });
+
+/** 备份状态一句话：先看还没提交的改动，再看有没有没推上去的快照 */
+const gitStateText = computed(() => {
+  if (!app.settings.gitEnabled) return "未启用";
+  if (!app.git.isRepo) return "仓库异常";
+  if (app.git.dirty > 0) return `未提交 ${app.git.dirty}`;
+  if (app.git.latestTag && app.git.latestTag !== app.git.pushedTag) return "待推送";
+  return app.git.latestTag ? "已提交" : "还没有快照";
+});
+const gitStateWarn = computed(
+  () => app.settings.gitEnabled && (app.git.dirty > 0 || !app.git.isRepo || (!!app.git.latestTag && app.git.latestTag !== app.git.pushedTag)),
+);
 
 async function reloadGit() {
   await refreshGit();
@@ -393,11 +408,44 @@ async function applyRemote() {
 }
 
 function fmtGitTime(ms: number) {
-  if (!ms) return "还没有提交";
+  if (!ms) return "还没有记录";
   const d = new Date(ms);
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+
+/* ---------- 关于 ---------- */
+
+/** 字节数说人话 */
+function fmtSize(n: number) {
+  if (!n) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+async function revealVault() {
+  if (!app.settings.vaultPath) return toast("还没有打开文档库");
+  await revealPath(app.settings.vaultPath).catch(() => toast("打不开这个文件夹"));
+}
+
+/** 反馈问题时贴这段就够，不夹任何正文内容 */
+async function copyDiag() {
+  const lines = [
+    `文档笔记 v${appVersion.value}（${app.secure ? "加密版" : "开发版"}）`,
+    `平台：${navigator.userAgent.match(/Windows NT [0-9.]+/)?.[0] || "Windows"}`,
+    `文档库：${app.settings.vaultPath || "（未打开）"}`,
+    `规模：${app.stats.docs} 篇文档 / ${app.stats.attachments} 个附件 / ${fmtSize(app.stats.size)}`,
+    `保护：数据库${app.secure ? "已加密" : "未加密"}，访问密码${app.hasKey ? "已设" : "未设"}，密保${app.hasRecovery ? "已设" : "未设"}`,
+    app.settings.gitEnabled
+      ? `备份：已启用，${app.git.snapshots} 个快照，最近 ${app.git.latestTag || "无"}，远端 ${app.settings.gitRemote || "未配置"}`
+      : "备份：未启用",
+  ];
+  const ok = await copyText(lines.join("\n"));
+  toast(ok ? "版本信息已复制" : "复制失败，可以手动截图");
+}
+
 
 /* ---------- 接口（API） ---------- */
 
@@ -580,15 +628,14 @@ async function openSub(path: string) {
             <div class="bd">
               <div class="path-box">
                 <div class="p"><Icon name="folder" size="sm" /><span class="v">{{ app.settings.vaultPath || "未选择" }}</span></div>
-                <span class="chip">{{ app.settings.dataLocation === "program" ? "程序目录 · data" : "用户文档 · DesktopDocs" }}</span>
                 <button class="btn" @click="openSub('')"><Icon name="export" size="sm" />打开</button>
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                位置只有两个：用户文档下的 DesktopDocs，或程序目录下的 data。换位置走「重新引导」，旧数据不会自动搬过去。
+                数据文件夹固定在用户文档下的 DesktopDocs。换位置走「重新引导」，旧数据不会自动搬过去。
               </div>
               <div class="set-row">
-                <div class="txt"><b>首次启动配置</b><span>重新走一遍「数据文件夹 / 访问密钥 / 外观」引导，不会动已有数据。</span></div>
+                <div class="txt"><b>首次启动配置</b><span>重新走一遍「Git / 门锁 / 外观」引导，不会动已有数据。</span></div>
                 <div class="ctl"><button class="btn" @click="restartOnboarding">重新引导</button></div>
               </div>
             </div>
@@ -638,6 +685,13 @@ async function openSub(path: string) {
                 <div class="ctl"><button class="btn" @click="doExport">选择目录…</button></div>
               </div>
               <div class="set-row">
+                <div class="txt"><b>导出当前文档</b><span>HTML 是单文件，图片已内联，可以直接发给别人；PDF 按 A4 排版、无页眉页脚，用本机 Edge 打印。</span></div>
+                <div class="ctl" style="display: flex; gap: 6px">
+                  <button class="btn" @click="exportDocAsHtml()">HTML</button>
+                  <button class="btn" @click="exportDocAsPdf()">PDF</button>
+                </div>
+              </div>
+              <div class="set-row">
                 <div class="txt"><b>保存全部</b><span>把所有未保存的改动写回文档库（并清掉草稿缓存）。</span></div>
                 <div class="ctl"><button class="btn" @click="saveActive(false)">立即保存</button></div>
               </div>
@@ -647,11 +701,11 @@ async function openSub(path: string) {
       </template>
 
 
-      <!-- 同步 -->
+      <!-- 备份 -->
       <template v-else-if="nav === 'sync'">
         <div class="hd">
-          <h2>同步</h2>
-          <p>数据文件夹本身就是一个 Git 仓库：元数据库、正文密文、附件、缓存整份提交，不写 .gitignore。私有库的登录交给 git 自己的凭据窗口，应用不存账号密码。</p>
+          <h2>备份</h2>
+          <p>每次备份 = 一个孤儿提交 + 一个标签（<code>snap-时间</code>），不推进任何分支：没有版本、没有合并、也不会冲突。数据文件夹里全是密文，远端拿到手也没有钥匙。</p>
         </div>
         <div class="stack">
           <div class="set-card">
@@ -678,28 +732,23 @@ async function openSub(path: string) {
                 </div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>环境</b><span>{{ app.git.installed ? app.git.version : "这台机器没检测到 git，同步用不了" }}</span></div>
-                <div class="ctl"><span class="chip">{{ app.git.branch || "main" }}</span></div>
+                <div class="txt"><b>环境</b><span>{{ app.git.installed ? app.git.version : "这台机器没检测到 git，备份用不了" }}</span></div>
+                <div class="ctl"><span class="chip">快照模式</span></div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>工作区</b><span>改动条数 / 领先云端 / 落后云端。落后大于 0 说明别的机器先写过。</span></div>
+                <div class="txt"><b>快照</b><span>每个快照都是一份独立、不可变的东西；远端不会因为多台机器写入而打架。</span></div>
                 <div class="ctl">
-                  <span class="chip">未提交 {{ app.git.dirty }}</span>
-                  <span class="chip">领先 {{ app.git.ahead }}</span>
-                  <span class="chip" :class="{ warn: app.git.behind > 0 }">落后 {{ app.git.behind }}</span>
+                  <span class="chip">{{ app.git.snapshots }} 个快照</span>
+                  <span class="chip">{{ app.git.latestTag || "还没有快照" }}</span>
+                  <span class="chip" :class="{ warn: gitStateWarn }">{{ gitStateText }}</span>
                 </div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>最近一次提交</b><span>{{ app.git.commitSubject || "还没有提交记录" }}</span></div>
-                <div class="ctl"><span class="chip">{{ fmtGitTime(app.git.commitTime) }}</span></div>
-              </div>
-              <div class="set-row">
-                <div class="txt"><b>立即同步</b><span>先看有没有改动：没有就跳过这次；有就提交，开了推送再一条龙推上去。</span></div>
+                <div class="txt"><b>立即备份</b><span>先在本机提交（清掉「未提交」计数），有变化才生成新快照；开了推送再推上去，内容没变就跳过。</span></div>
                 <div class="ctl">
-                  <button class="btn" :disabled="app.git.busy" @click="syncNow">
-                    {{ app.git.busy ? "处理中…" : "立即同步" }}
+                  <button class="btn" :disabled="app.git.busy" @click="snapshotNow">
+                    {{ app.git.busy ? "处理中…" : "立即备份" }}
                   </button>
-                  <button class="btn" :disabled="app.git.busy" @click="pullNow">立即拉取</button>
                 </div>
               </div>
               <div v-if="!app.settings.gitEnabled" class="set-note">
@@ -711,38 +760,46 @@ async function openSub(path: string) {
 
           <div class="set-card">
             <div class="t">
-              <b>自动同步</b>
+              <b>自动备份</b>
               <span class="tag">{{ app.settings.gitSyncMinutes ? `每 ${app.settings.gitSyncMinutes} 分钟` : "仅手动" }}</span>
             </div>
             <div class="bd">
               <div class="set-row">
-                <div class="txt"><b>自动提交</b><span>库里有改动（写文档、传附件、改标签）就自动 commit，提交消息带机名与时间。</span></div>
+                <div class="txt"><b>自动提交</b><span>数据文件夹里有改动就先在本机提交一次（30 秒最多一次），不去碰网络；提交也顺便当作变化检测。</span></div>
                 <div class="ctl"><button class="switch" :class="{ on: gitAutoCommit }" @click="gitAutoCommit = !gitAutoCommit"></button></div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>自动推送</b><span>提交后推到云端。推之前会先 fetch：云端有新提交就停手，不覆盖别人的。</span></div>
+                <div class="txt"><b>推到远端</b><span>只推标签，不推分支；推之前不 fetch、不比对，永远不会有「被抢先」这回事。</span></div>
                 <div class="ctl"><button class="switch" :class="{ on: gitAutoPush }" @click="gitAutoPush = !gitAutoPush"></button></div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>启动时拉取</b><span>开库之前先拉一次：本机有未提交改动会先自动提交，再合并云端。</span></div>
-                <div class="ctl"><button class="switch" :class="{ on: gitPullOnStart }" @click="gitPullOnStart = !gitPullOnStart"></button></div>
+                <div class="txt"><b>保留快照</b><span>超过这个数量就删最旧的：本地标签、远端标签一起删，再 gc 掉对象。0 = 不清理。</span></div>
+                <div class="ctl">
+                  <select class="select" v-model.number="gitKeepSnapshots">
+                    <option :value="10">保留 10 个</option>
+                    <option :value="20">保留 20 个</option>
+                    <option :value="30">保留 30 个</option>
+                    <option :value="50">保留 50 个</option>
+                    <option :value="0">不清理</option>
+                  </select>
+                </div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>同步间隔</b><span>每隔一段时间检查一次：有改动才提交推送，没改动直接跳过。</span></div>
+                <div class="txt"><b>推送间隔</b><span>每到一个间隔点才看远端：有没推过的新快照就推一次，没有就跳过，不推空快照。</span></div>
                 <div class="ctl">
                   <select class="select" v-model.number="gitSyncMinutes">
                     <option :value="0">仅手动</option>
                     <option :value="5">每 5 分钟</option>
                     <option :value="10">每 10 分钟</option>
-                    <option :value="15">每 15 分钟</option>
                     <option :value="30">每 30 分钟</option>
                     <option :value="60">每 60 分钟</option>
+                    <option :value="180">每 3 小时</option>
                   </select>
                 </div>
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                {{ app.git.lastMsg || "还没有同步记录。改动会在下一个间隔点被提交。" }}
+                {{ app.git.lastMsg || "还没有备份记录。改动会在下一个间隔点打成快照。" }}
               </div>
             </div>
           </div>
@@ -896,7 +953,7 @@ async function openSub(path: string) {
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                字体随安装包一起分发，安装在程序目录的 fonts 里，均为此类应用可再分发的 OFL 开源字体（思源黑体、思源宋体、霞鹜文楷、JetBrains Mono）。
+                字体随安装包一起分发，安装在程序目录的 fonts 里：思源黑体、思源宋体、霞鹜文楷、JetBrains Mono（OFL 开源）；鸿蒙黑体（华为免费商用协议，原样分发）；Ubuntu 与 Ubuntu Mono（OFL）。微软雅黑不随包分发，直接用这台电脑已装的。
               </div>
             </div>
           </div>
@@ -1105,7 +1162,7 @@ async function openSub(path: string) {
           <h2>安全与加密</h2>
           <p>
             两个密码分工不同：访问密码只负责开门（可改、可清、可用密保找回），数据库密码只负责整库加密（丢了只能重建）。
-            访问密码与密保存在这个文档库里，数据库密码只记在 Windows 凭据管理器——文件夹里没有别的元文件。
+            访问密码与密保存在这个文档库里；数据库密码不进文件夹，文件夹里也没有别的元文件。
           </p>
         </div>
         <div class="stack">
@@ -1250,16 +1307,12 @@ async function openSub(path: string) {
             <div class="bd">
               <div class="set-row">
                 <div class="txt">
-                  <b>Windows 凭据管理器</b>
-                  <span>记住之后启动不用再输长密码；代价是同一 Windows 账号下的其它程序也读得到，换电脑则没有这份记忆。</span>
+                  <b>启动时自动带上</b>
+                  <span>记住之后启动不用再输长密码；换台电脑就没有这份记忆了。</span>
                 </div>
                 <div class="ctl">
                   <button class="btn" :disabled="!app.credSaved" @click="forgetCred">清除</button>
                 </div>
-              </div>
-              <div class="set-note">
-                <Icon name="key" size="sm" />
-                条目名是库路径的哈希，不在凭据列表里暴露你的文件夹位置。
               </div>
             </div>
           </div>
@@ -1424,22 +1477,129 @@ async function openSub(path: string) {
 
       <!-- 关于 -->
       <template v-else-if="nav === 'about'">
-        <div class="hd"><h2>关于</h2><p>一个把 Markdown 文档收进本地库、又能随时导出成普通文件的写作工具。</p></div>
+        <div class="hd">
+          <h2>关于</h2>
+          <p>本地优先的写作工具：文档在自己电脑的一个文件夹里，明文结构、可选加密、可选 Git 备份，哪天不用了直接拿文件夹走人。</p>
+        </div>
         <div class="stack">
           <div class="set-card">
             <div class="t"><b>{{ APP_NAME }}</b><span class="tag">v{{ appVersion }}</span></div>
             <div class="bd">
               <div class="set-row">
-<div class="txt"><b>技术栈</b><span>Tauri 2 · Rust · Vue 3 · TypeScript · Vite · Milkdown / ProseMirror · SQLite</span></div>
-                <div class="ctl"><span class="chip">{{ app.secure ? "加密版" : "开发版" }}</span></div>
-              </div>
-              <div class="set-row">
-                <div class="txt"><b>字体库</b><span>{{ fontLibrary.length }} 个字体族，随安装包分发，装好即用。</span></div>
-                <div class="ctl"><button class="btn" @click="openFontsDir">打开字体目录</button></div>
+                <div class="txt"><b>技术栈</b><span>Tauri 2 · Rust · Vue 3 · TypeScript · Vite · Milkdown / ProseMirror · SQLite</span></div>
+                <div class="ctl"><button class="btn" @click="copyDiag">复制版本信息</button></div>
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                字体：思源黑体 / 思源宋体 / 霞鹜文楷 / JetBrains Mono，均为 SIL Open Font License 1.1，许可全文在字体目录的 OFL.txt。
+                单文件安装、无账号、无云服务。所有文档都留在自己的文件夹里，备份只发生在你自己的 Git 远端之间。
+              </div>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <div class="t"><b>怎么用</b><span class="tag">四步就能写起来</span></div>
+            <div class="bd">
+              <div class="set-row">
+                <div class="txt"><b>建文档</b><span>左侧目录树右键「新建文档」；电脑里现成的 <code>.md</code> 用 Ctrl+Shift+O 导入，原文件会被收进库里。</span></div>
+              </div>
+              <div class="set-row">
+                <div class="txt"><b>写正文</b><span>Markdown 所见即所得：标题、列表、表格、代码块都能直接敲；默认停笔两秒自动保存，Ctrl+S 立刻存一次。</span></div>
+              </div>
+              <div class="set-row">
+                <div class="txt"><b>插图和附件</b><span>截图直接粘贴进正文，图片自动进附件库、正文只留引用；同一张图在多篇文档里引用不会重复占空间，没人引用的会标灰。</span></div>
+              </div>
+              <div class="set-row">
+                <div class="txt"><b>找东西</b><span>Ctrl+K 命令面板搜文档和标签，右侧属性栏还能加标签、打星标，按标签筛出同一类笔记。</span></div>
+              </div>
+              <div class="set-row">
+                <div class="txt"><b>带走</b><span>单篇可以导出成 <code>.md</code>、单文件 HTML 或 PDF；整库能在「存储与数据」里一键导出成普通 Markdown 加附件。想跨机器备份或换机器就接一个自己的 Git 远端，不用它也能一直单机写。</span></div>
+              </div>
+              <div class="set-note">
+                <Icon name="info" size="sm" />
+                键位都在「快捷键」页里，那里改起来更直观。
+              </div>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <div class="t">
+              <b>当前文档库</b>
+              <span class="tag">{{ app.stats.docs }} 篇 · {{ app.stats.attachments }} 个附件</span>
+            </div>
+            <div class="bd">
+              <div class="set-row">
+                <div class="txt">
+                  <b>文件夹</b>
+                  <span>{{ app.settings.vaultPath || "还没有打开文档库" }}</span>
+                </div>
+                <div class="ctl">
+                  <button class="btn" :disabled="!app.settings.vaultPath" @click="revealVault">打开文件夹</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>占用</b>
+                  <span>{{ fmtSize(app.stats.size) }} · 正文、附件、索引与缓存都算在里面{{ app.stats.drafts ? `，另有 ${app.stats.drafts} 份未保存草稿` : "" }}</span>
+                </div>
+                <div class="ctl"><span class="chip">本地</span></div>
+              </div>
+              <div class="set-row">
+                <div class="txt"><b>保护</b><span>数据库加密、入口密码、密保问题三件事，互不影响。</span></div>
+                <div class="ctl">
+                  <span class="chip" :class="{ ok: app.secure }">库{{ app.secure ? "已加密" : "未加密" }}</span>
+                  <span class="chip" :class="{ ok: app.hasKey }">访问密码{{ app.hasKey ? "已设" : "未设" }}</span>
+                  <span class="chip" :class="{ ok: app.hasRecovery }">密保{{ app.hasRecovery ? "已设" : "未设" }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <div class="t">
+              <b>备份</b>
+              <span class="tag">{{ app.settings.gitEnabled ? (app.git.isRepo ? "已启用" : "仓库异常") : "未启用" }}</span>
+            </div>
+            <div class="bd">
+              <div class="set-row">
+                <div class="txt">
+                  <b>远端</b>
+                  <span>{{ app.settings.gitRemote || "还没配远端仓库，现在只在本地存" }}</span>
+                </div>
+                <div class="ctl"><span class="chip">{{ app.git.latestTag || "还没有快照" }}</span></div>
+              </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>快照</b>
+                  <span>{{ app.git.snapshots }} 个，只保留最近 {{ app.settings.gitKeepSnapshots || 30 }} 个（0 = 不清理）</span>
+                </div>
+                <div class="ctl"><span class="chip" :class="{ warn: gitStateWarn }">{{ gitStateText }}</span></div>
+              </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>上次备份</b>
+                  <span>{{ app.git.lastMsg || (app.git.lastAt ? "备份完成，没有需要报告的事" : "还没跑过备份") }}</span>
+                </div>
+                <div class="ctl">
+                  <span class="chip" :class="{ warn: !app.git.lastOk }">{{ fmtGitTime(app.git.lastAt) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <div class="t"><b>字体与许可</b><span class="tag">{{ fontLibrary.length }} 个字体族</span></div>
+            <div class="bd">
+              <div class="set-row">
+                <div class="txt"><b>随包分发</b><span>思源黑体、思源宋体、霞鹜文楷、JetBrains Mono、鸿蒙黑体、Ubuntu、Ubuntu Mono。</span></div>
+                <div class="ctl"><button class="btn" @click="openFontsDir">打开字体目录</button></div>
+              </div>
+              <div class="set-row">
+                <div class="txt"><b>用本机的</b><span>微软雅黑、宋体、楷体、Consolas 不进安装包，直接用这台电脑系统里装的那份。</span></div>
+                <div class="ctl"><span class="chip">系统字体</span></div>
+              </div>
+              <div class="set-note">
+                <Icon name="info" size="sm" />
+                思源黑体 / 思源宋体 / 霞鹜文楷 / JetBrains Mono 为 SIL Open Font License 1.1；鸿蒙黑体按 HarmonyOS 字体许可原样分发；Ubuntu 与 Ubuntu Mono 为 Ubuntu Font Licence。许可全文都在字体目录里。
               </div>
             </div>
           </div>

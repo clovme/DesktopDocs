@@ -5,13 +5,20 @@ import {
   app,
   activeAttachment,
   askConfirm,
-  attachmentMarkdown,
-  insertIntoDoc,
+  openDoc,
   refreshAttachments,
   toast,
   uploadAttachments,
 } from "../lib/store";
-import { deleteAttachment, openExternal, openAttachment, purgeOrphanAttachments, resolveAsset } from "../lib/api";
+import {
+  attachmentDocs,
+  deleteAttachment,
+  openExternal,
+  openAttachment,
+  purgeOrphanAttachments,
+  resolveAsset,
+} from "../lib/api";
+import type { DocRef } from "../lib/types";
 
 const filter = ref<"all" | "image" | "doc" | "media" | "other" | "unused">("all");
 const q = ref("");
@@ -98,15 +105,36 @@ function iconOf(kind: string) {
   return "inbox";
 }
 
-async function insert() {
+const refDocs = ref<DocRef[]>([]);
+const refsOpen = ref(false);
+const refsBusy = ref(false);
+
+watch(activeAttachment, () => {
+  refsOpen.value = false;
+  refDocs.value = [];
+});
+
+/** 展开「哪些文档引用了它」，点条目直接跳过去 */
+async function toggleRefs() {
   const a = activeAttachment.value;
   if (!a) return;
-  if (!app.active) {
-    toast("先打开一篇文档");
+  if (refsOpen.value) {
+    refsOpen.value = false;
     return;
   }
-  insertIntoDoc(attachmentMarkdown(a, a.name.replace(/\.[^.]+$/, "")));
-  toast("已插入到当前文档");
+  refsBusy.value = true;
+  try {
+    refDocs.value = await attachmentDocs(a.id ?? "", a.name);
+  } catch {
+    refDocs.value = [];
+  }
+  refsBusy.value = false;
+  refsOpen.value = true;
+  if (!refDocs.value.length) toast("还没有文档引用这个附件");
+}
+
+async function openRefDoc(path: string) {
+  await openDoc(path, true, "read");
 }
 
 async function copyPath() {
@@ -232,14 +260,39 @@ async function purgeOrphans() {
         <div class="att-kv">
           <div class="row"><span class="k">修改于</span><span class="v">{{ fmtDate(activeAttachment.mtime) }}</span></div>
           <div class="row"><span class="k">位置</span><span class="v">{{ activeAttachment.rel }}</span></div>
-          <div class="row"><span class="k">引用</span><span class="v">{{ usedBy ? `${usedBy} 篇文档` : "未被引用" }}</span></div>
+          <div class="row refs" :class="{ open: refsOpen }" @click="toggleRefs">
+            <span class="k">引用</span>
+            <span class="v">
+              {{ refsBusy ? "读取中…" : usedBy ? `${usedBy} 篇文档` : "未被引用" }}
+              <span v-if="usedBy" class="caret">{{ refsOpen ? "收起" : "查看" }}</span>
+            </span>
+          </div>
+        </div>
+
+        <div v-if="refsOpen" class="ref-list">
+          <button v-for="d in refDocs" :key="d.path" class="ref-item" :title="d.path" @click="openRefDoc(d.path)">
+            <Icon name="file" size="sm" />
+            <span class="rt">{{ d.title }}</span>
+            <span class="rp">{{ d.path }}</span>
+          </button>
+          <div v-if="!refDocs.length" class="ref-empty">还没有文档引用它</div>
         </div>
 
         <div class="att-acts">
-          <button class="btn" @click="insert"><Icon name="plus" size="sm" />插入到文档</button>
-          <button class="btn" @click="openAttachment(activeAttachment.rel)"><Icon name="eye" size="sm" />打开原文件</button>
-          <button class="btn" @click="copyPath"><Icon name="link" size="sm" />复制引用</button>
-          <button class="btn danger" @click="del"><Icon name="trash" size="sm" />删除附件</button>
+          <button @click="openAttachment(activeAttachment.rel)">
+            <Icon name="eye" size="sm" />
+            <b>打开原文件</b>
+            <span>系统默认程序</span>
+          </button>
+          <button @click="copyPath">
+            <Icon name="link" size="sm" />
+            <b>复制引用</b>
+            <span>docimg:// 写法</span>
+          </button>
+          <button class="danger" @click="del">
+            <Icon name="trash" size="sm" />
+            <b>删除附件</b>
+          </button>
         </div>
 
         <div class="att-tip">

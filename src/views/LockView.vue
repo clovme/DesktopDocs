@@ -6,6 +6,7 @@ import {
   setAccessPassword,
   setDbPassword,
   unlockAccess,
+  reloadVault,
   unlockWithDbPassword,
   resumeEncryptedDb,
   openVaultAfterDb,
@@ -137,6 +138,7 @@ async function doSetup() {
     if (app.secure && !app.hasDbKey && dbPwd.value) {
       await setDbPassword(dbPwd.value);
     }
+    await reloadVault();
     app.locked = false;
     app.view = "workspace";
   } catch (e) {
@@ -222,8 +224,9 @@ async function clearLock() {
       </template>
       <div class="lerr"><span v-if="err">{{ err }}</span></div>
       <div class="lfoot">
-        <span class="lhint">密码丢了就只能重建文档库（数据不加密回不来）</span>
-        <a @click="app.view = 'welcome'">换个文件夹</a>
+        <span class="lhint">
+          {{ app.credSaved ? "密码丢了就只能重建文档库（数据不加密回不来）" : "这台电脑还没记住密码 · 输一次就记住了，下次自动开" }}
+        </span>
       </div>
     </div>
 
@@ -232,7 +235,6 @@ async function clearLock() {
       <div class="lock-badge"><Icon name="lock" /></div>
       <h1>解锁文档库</h1>
       <p class="lock-sub">
-        {{ vaultName }}<br />
         {{ app.hasDbKey ? "库已经打开，输访问密码进门" : "访问密码只做入口校验" }}
       </p>
 
@@ -253,11 +255,9 @@ async function clearLock() {
       </button>
       <div class="lerr"><span v-if="err">{{ err }}</span></div>
 
-      <div class="lfoot">
+      <div v-if="app.hasRecovery || verifiedDb" class="lfoot">
         <a v-if="app.hasRecovery" @click="mode = 'forgot'">忘记密码 · 用密保找回</a>
         <a v-if="verifiedDb" @click="clearLock">清除访问密码</a>
-        <a v-else-if="app.hasDbKey" @click="mode = 'db'">改用数据库密码打开</a>
-        <a v-else @click="app.view = 'welcome'">切换文档库</a>
       </div>
     </div>
 
@@ -291,7 +291,6 @@ async function clearLock() {
       <div class="lerr"><span v-if="err">{{ err }}</span></div>
       <div class="lfoot">
         <a @click="mode = 'main'">返回解锁</a>
-        <a @click="app.view = 'welcome'">切换文档库</a>
       </div>
     </div>
 

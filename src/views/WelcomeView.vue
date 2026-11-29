@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
 import {
   app,
@@ -14,12 +14,12 @@ import {
 import * as api from "../lib/api";
 import type { DataDirs, GitRepoState } from "../lib/types";
 
-/* 1 位置 → 2 Git → 3 密码 → 4 外观 */
+/* 1 Git → 2 数据库密码（核对 / 加密）→ 3 访问密码 → 4 外观 */
 
 const step = ref(1);
 const dirs = ref<DataDirs | null>(null);
 const gitInfo = ref({ installed: false, version: "", exe: "" });
-const loc = ref<"documents" | "program">(app.settings.dataLocation || "documents");
+const loc = ref<"documents">("documents");
 const vault = ref(app.settings.vaultPath || "");
 const useGit = ref(true);
 const remote = ref(app.settings.gitRemote || "");
@@ -35,14 +35,19 @@ const busy = ref(false);
 const err = ref("");
 
 const dbPwd = ref("");
+const dbPwd2 = ref("");
 const showDb = ref(false);
+const showDb2 = ref(false);
 const dbOk = ref(false);
+/** 刚才在这一步亲手输过访问密码：进工作区就不用再锁一次 */
+const accessOk = ref(false);
 const q = ref("");
 const a = ref("");
 const wantRecovery = ref(false);
 
-/** 这个文件夹里的库是密文，且还没打开 → 先要数据库密码 */
-const needDb = computed(() => app.dbState === "encrypted" && !dbOk && !app.dbReady);
+/** 第 2 步的形态由「这个文件夹里的库到底是什么」决定，探完就钉死，避免跟全局状态互相打架 */
+type DbMode = "loading" | "verify" | "create" | "skip" | "bad";
+const dbMode = ref<DbMode>("loading");
 const vaultName = computed(() => vault.value.split(/[\\/]/).filter(Boolean).pop() || "还没有选择");
 const strength = computed(() => {
   const p = pwd.value;
@@ -53,46 +58,63 @@ const strength = computed(() => {
   return s;
 });
 const strengthLabel = computed(() => ["太短", "一般 · 建议 8 位以上", "较强 · 可再加符号", "强"][strength.value]);
+const dbStrength = computed(() => {
+  const p = dbPwd.value;
+  let s = 0;
+  if (p.length >= 8) s++;
+  if (p.length >= 12) s++;
+  if (/[^a-zA-Z0-9]/.test(p) || /\d/.test(p)) s++;
+  return s;
+});
+const dbStrengthLabel = computed(() => ["还没设", "一般 · 建议 12 位以上", "较强 · 够用了", "强"][dbStrength.value]);
 /** 这个文件夹已经是仓库了（重新引导时会看到） */
 const hasRepo = computed(() => !!repo.value?.isRepo);
 
 onMounted(async () => {
+
   dirs.value = await api.dataDirs().catch(() => null);
   gitInfo.value = await api.gitProbe().catch(() => ({ installed: false, version: "", exe: "" }));
-  if (app.settings.vaultPath) {
-    vault.value = app.settings.vaultPath;
-    if (dirs.value) {
-      if (app.settings.vaultPath === dirs.value.program) loc.value = "program";
-      else if (app.settings.vaultPath === dirs.value.documents) loc.value = "documents";
-    }
-  }
+  // 位置不让用户挑：固定在用户文档下的 DesktopDocs
+  vault.value = app.settings.vaultPath || (await api.prepareDataDir().catch(() => ""));
+  repo.value = await api.gitRepoState(vault.value).catch(() => null);
+  if (repo.value?.remote) remote.value = repo.value.remote;
+  if (repo.value?.isRepo) useGit.value = true;
+});
+
+/**
+ * 探这个文件夹里的库头，定第 2 步长什么样：
+ * 密文 → 只给「输密码打开」，不再给加密入口，否则必然撞上「库已经是加密的」；
+ * 没有库 / 明文库 → 才问「要不要加密」；
+ * 非加密构建 → 说明一句跳过；文件头读不出 → 提示别动、去查备份。
+ */
+async function probeDbStep() {
+  dbMode.value = "loading";
+  const probe = await refreshKeyState().catch(() => null);
+  const st = probe?.dbState ?? (app.dbState === "encrypted" ? "encrypted" : "none");
+  if (st === "encrypted") dbMode.value = "verify";
+  else if (st === "corrupt") dbMode.value = "bad";
+  else if (!app.secure) dbMode.value = "skip";
+  else dbMode.value = "create";
+  // 每次走到这一步都当没验过：钥匙必须当场再输一遍
+  dbOk.value = false;
+}
+
+// 每次走到第 2 步都重新探一次库文件头：不要拿启动时（甚至是上一个文件夹）的判断凑数，
+// 否则界面会显示「数据库已打开」，其实这个库根本没被打开、钥匙也不在本机
+watch(step, async (v) => {
+  if (v !== 2) return;
+  await probeDbStep();
 });
 
 function msgOf(e: unknown) {
   return String(e instanceof Error ? e.message : e);
 }
 
-/** 选位置：建好根目录（只建根，里面若走克隆必须是空的） */
-async function pickLoc(l: "documents" | "program") {
-  if (busy.value) return;
-  if (l === "program" && dirs.value && !dirs.value.programOk) {
-    err.value = dirs.value.programNote;
-    return;
-  }
-  err.value = "";
-  loc.value = l;
-  busy.value = true;
-  try {
-    const p = await api.prepareDataDir(l);
-    if (p !== vault.value) {
-      vault.value = p;
-      repo.value = null;
-      cloned.value = false;
-    }
-  } catch (e) {
-    err.value = "这个位置用不了：" + msgOf(e);
-  }
-  busy.value = false;
+/** 换了文件夹 / 仓库就不算验证过：数据库密码要重新确认一次 */
+function resetDbProof() {
+  dbOk.value = false;
+  dbPwd.value = "";
+  dbPwd2.value = "";
 }
 
 async function recheckGit() {
@@ -107,20 +129,6 @@ async function recheckGit() {
   busy.value = false;
 }
 
-/** 第 1 步 → 第 2 步，顺手看看这个文件夹是不是已经是仓库 */
-async function toGitStep() {
-  if (!vault.value) {
-    err.value = "先选一个数据位置";
-    return;
-  }
-  if (busy.value) return;
-  err.value = "";
-  step.value = 2;
-  repo.value = await api.gitRepoState(vault.value).catch(() => null);
-  if (repo.value?.remote) remote.value = repo.value.remote;
-  if (repo.value?.isRepo) useGit.value = true;
-}
-
 /** 纯本地：不接 git，直接去密码那一步 */
 async function finishLocal() {
   if (busy.value) return;
@@ -130,9 +138,10 @@ async function finishLocal() {
     app.settings.dataLocation = loc.value;
     app.settings.gitEnabled = false;
     app.settings.gitRemote = "";
+    resetDbProof();
     await chooseOnboardVault(vault.value);
     await refreshKeyState();
-    step.value = 3;
+    step.value = 2;
   } catch (e) {
     err.value = "使用这个文件夹失败：" + msgOf(e);
   }
@@ -148,9 +157,10 @@ async function finishRepo() {
     app.settings.dataLocation = loc.value;
     app.settings.gitEnabled = true;
     app.settings.gitRemote = remote.value.trim() || repo.value?.remote || "";
+    resetDbProof();
     await chooseOnboardVault(vault.value);
     await refreshKeyState();
-    step.value = 3;
+    step.value = 2;
   } catch (e) {
     err.value = "使用这个仓库失败：" + msgOf(e);
   }
@@ -172,9 +182,10 @@ async function startClone() {
     app.settings.dataLocation = loc.value;
     app.settings.gitEnabled = true;
     app.settings.gitRemote = remote.value.trim();
+    resetDbProof();
     await chooseOnboardVault(vault.value);
     await refreshKeyState();
-    step.value = 3;
+    step.value = 2;
   } catch (e) {
     err.value = "克隆失败：" + msgOf(e);
   }
@@ -203,9 +214,51 @@ async function openDb() {
 async function next() {
   err.value = "";
 
-  if (step.value === 3) {
-    if (needDb.value) return; // 用「打开这个文档库」那个按钮
+  /* 第 2 步：数据库密码。密文库只验证；新库 / 明文库才谈加密 */
+  if (step.value === 2) {
+    if (dbMode.value === "verify") {
+      if (!dbOk.value) {
+        err.value = "先输数据库密码把库打开";
+      }
+      return; // 用「核对并打开」那个按钮
+    }
+    if (dbMode.value === "create" && (dbPwd.value || dbPwd2.value)) {
+      if (dbPwd.value.length < 8) {
+        err.value = "数据库密码至少 8 位";
+        return;
+      }
+      if (dbPwd.value !== dbPwd2.value) {
+        err.value = "两次输入的数据库密码不一致";
+        return;
+      }
+      busy.value = true;
+      try {
+        await setDbPassword(dbPwd.value);
+        // 刚设完密码，本就是对钥匙的确认，下一步直接过
+        dbOk.value = true;
+        dbPwd.value = "";
+        dbPwd2.value = "";
+      } catch (e) {
+        const m = msgOf(e);
+        // 状态和实际文件对不上（比如这个文件夹的库其实是密文）：别把错误甩给用户，切到验证形态
+        if (m.includes("已经是加密")) {
+          await probeDbStep();
+          err.value = "这个库其实是加密的，先输数据库密码把它打开";
+          busy.value = false;
+          return;
+        }
+        err.value = "设数据库密码失败：" + m;
+        busy.value = false;
+        return;
+      }
+      busy.value = false;
+    }
+    step.value = 3;
+    return;
+  }
 
+  /* 第 3 步：访问密码（可留空，密保只跟访问密码有关） */
+  if (step.value === 3) {
     // 这个库已经有访问密码：验一次就过
     if (app.hasKey) {
       if (!pwd.value) {
@@ -219,6 +272,7 @@ async function next() {
         err.value = "访问密码不对";
         return;
       }
+      accessOk.value = true;
       step.value = 4;
       return;
     }
@@ -235,10 +289,6 @@ async function next() {
       err.value = "两次输入不一致";
       return;
     }
-    if (dbPwd.value && dbPwd.value.length < 8) {
-      err.value = "数据库密码至少 8 位";
-      return;
-    }
     if (wantRecovery.value && (!q.value.trim() || a.value.trim().length < 2)) {
       err.value = "密保问题要写全，答案至少 2 个字";
       return;
@@ -249,8 +299,8 @@ async function next() {
         question: wantRecovery.value ? q.value : undefined,
         answer: wantRecovery.value ? a.value : undefined,
       });
-      // 普通构建没设访问密码也能进；正式版顺手把库加密
-      if (app.secure && dbPwd.value) await setDbPassword(dbPwd.value);
+      // 普通构建没设访问密码也能进；这里只负责应用层门锁
+      accessOk.value = true;
       step.value = 4;
     } catch (e) {
       err.value = "设置失败：" + msgOf(e);
@@ -268,10 +318,21 @@ function skipKey() {
   step.value = 4;
 }
 
+/** 回到上一步：退回数据库密码那一步时，之前那次核对作废，必须重新输一遍 */
+function back() {
+  if (step.value === 3) {
+    resetDbProof();
+    accessOk.value = false;
+  } else if (step.value === 2) {
+    resetDbProof();
+  }
+  step.value = Math.max(1, step.value - 1);
+}
+
 async function finish() {
   busy.value = true;
   try {
-    await completeOnboarding(theme.value);
+    await completeOnboarding(theme.value, accessOk.value);
   } finally {
     busy.value = false;
   }
@@ -289,17 +350,33 @@ async function finish() {
           </svg>
         </div>
         <div class="tt">
-          <h1 v-if="step === 1">先给文档安个家</h1>
-          <h1 v-else-if="step === 2">要不要让这份数据跟着 Git 走</h1>
-          <h1 v-else-if="step === 3">{{ needDb ? "这个库是加密的" : "给这个库加把门锁" }}</h1>
+          <h1 v-if="step === 1">要不要让这份数据跟着 Git 走</h1>
+          <h1 v-else-if="step === 2">
+            {{
+              dbMode === "verify"
+                ? "这个库是加密的，先核对密码"
+                : dbMode === "skip"
+                  ? "这版没有数据库加密"
+                  : dbMode === "bad"
+                    ? "库文件头读不出来"
+                    : "要不要把库加密"
+            }}
+          </h1>
+          <h1 v-else-if="step === 3">{{ app.hasKey ? "确认这个库的访问密码" : "再给库设个访问密码" }}</h1>
           <h1 v-else>最后挑个顺眼的样子</h1>
           <p class="p">
-            <span v-if="step === 1">只有两个位置可选：跟着 Windows 账户走，或者跟着程序走。</span>
-            <span v-else-if="step === 2">
+            <span v-if="step === 1">
               数据文件夹可以是一个 Git 仓库：换电脑时克隆下来就是同一份。私有库用 git 自己的登录窗口，应用不碰你的账号密码。
             </span>
+            <span v-else-if="step === 2">
+              {{
+                dbMode === "verify"
+                  ? "这个文件夹里的库已经是密文：只需要把密码输对，把它打开；加密方式这里不改。"
+                  : "加密与否只看这个库自己的文件头。这里没有找到加密的库，才轮到你决定要不要加密；访问密码是下一步的应用层门锁。"
+              }}
+            </span>
             <span v-else-if="step === 3">
-              加密与否只看这个库自己的文件头；访问密码和密保都存在库里面，删掉别的文件也不影响判断。
+              访问密码和密保都存在库里面，跟着库一起走；忘了可以用密保找回，也能在设置里清掉。
             </span>
             <span v-else>随时可以在设置里改回来。</span>
           </p>
@@ -307,46 +384,17 @@ async function finish() {
       </div>
 
       <div class="steps">
-        <div class="st" :class="{ on: step === 1, done: step > 1 }"><i>1</i>位置</div>
+        <div class="st" :class="{ on: step === 1, done: step > 1 }"><i>1</i>Git</div>
         <div class="bar" :class="{ done: step > 1 }"></div>
-        <div class="st" :class="{ on: step === 2, done: step > 2 }"><i>2</i>Git</div>
+        <div class="st" :class="{ on: step === 2, done: step > 2 }"><i>2</i>数据库密码</div>
         <div class="bar" :class="{ done: step > 2 }"></div>
-        <div class="st" :class="{ on: step === 3, done: step > 3 }"><i>3</i>{{ needDb ? "库密码" : "门锁" }}</div>
+        <div class="st" :class="{ on: step === 3, done: step > 3 }"><i>3</i>访问密码</div>
         <div class="bar" :class="{ done: step > 3 }"></div>
         <div class="st" :class="{ on: step === 4 }"><i>4</i>外观</div>
       </div>
 
-      <!-- 1 位置：只有两个 -->
+      <!-- 1 Git -->
       <div v-if="step === 1" class="onb-body">
-        <div class="loc-grid">
-          <button class="loc" :class="{ on: loc === 'documents' }" :disabled="busy" @click="pickLoc('documents')">
-            <div class="ic"><Icon name="folder" /></div>
-            <b>用户文档下</b>
-            <em>DesktopDocs</em>
-            <span class="pth">{{ dirs?.documents || "文档 / DesktopDocs" }}</span>
-            <span class="ds">跟着 Windows 账户走，重装系统前拷走这个文件夹就行。</span>
-          </button>
-          <button
-            class="loc"
-            :class="{ on: loc === 'program', off: dirs && !dirs.programOk }"
-            :disabled="busy || (dirs ? !dirs.programOk : false)"
-            @click="pickLoc('program')"
-          >
-            <div class="ic"><Icon name="disk" /></div>
-            <b>程序目录下</b>
-            <em>data</em>
-            <span class="pth">{{ dirs?.program || "程序目录 / data" }}</span>
-            <span class="ds">{{ dirs?.programOk ? "便携用法：整个程序文件夹拷到 U 盘，数据跟着走。" : dirs?.programNote || "这个位置不可写" }}</span>
-          </button>
-        </div>
-        <div class="onb-tip">
-          <Icon name="info" size="sm" />
-          不再支持随便挑路径。数据文件夹里是元数据库、正文密文和附件，全部跟着这个文件夹走。
-        </div>
-      </div>
-
-      <!-- 2 Git -->
-      <div v-else-if="step === 2" class="onb-body">
         <div class="pathbox">
           <Icon name="folder" />
           <div class="ptxt">
@@ -361,12 +409,12 @@ async function finish() {
             <Icon name="checkRound" />
             <div>
               <b>这个文件夹已经是一个 Git 仓库</b>
-              <span>{{ repo?.remote || "还没配远端地址" }} · 分支 {{ repo?.branch || "main" }} · {{ repo?.dirty || 0 }} 处未提交</span>
+              <span>{{ repo?.remote || "还没配远端地址" }} · {{ repo?.snapshots || 0 }} 个快照 · {{ repo?.dirty || 0 }} 处未备份</span>
             </div>
           </div>
           <div class="onb-tip">
             <Icon name="info" size="sm" />
-            继续用这个仓库就行。要换地址，装好之后在「设置 › 同步」里改，那里还能配自动提交与推送。
+            继续用这个仓库就行。要换地址，装好之后在「设置 › 备份」里改，那里还能配自动打快照与推送。
           </div>
         </template>
 
@@ -386,14 +434,14 @@ async function finish() {
           </div>
         </template>
 
-        <!-- 装了 git：选同步 / 纯本地 -->
+        <!-- 装了 git：选备份 / 纯本地 -->
         <template v-else>
           <div class="git-row">
             <div class="git-sel" :class="{ on: useGit }" @click="useGit = true">
               <Icon name="refresh" />
               <div>
-                <b>用 Git 同步</b>
-                <span>克隆仓库到这个文件夹；之后在设置里配自动提交、自动推送。</span>
+                <b>用 Git 备份</b>
+                <span>克隆仓库到这个文件夹；之后每次备份只推一个快照标签，不会有版本冲突。</span>
               </div>
             </div>
             <div class="git-sel" :class="{ on: !useGit }" @click="useGit = false">
@@ -426,91 +474,147 @@ async function finish() {
         </template>
       </div>
 
-      <!-- 3 密码 -->
-      <div v-else-if="step === 3" class="onb-body">
-        <template v-if="needDb">
+      <!-- 2 数据库密码：密文库只验证；新库 / 明文库才谈加密 -->
+      <div v-else-if="step === 2" class="onb-body">
+        <!-- 形态 1：库已经是密文 → 只有「输密码打开」 -->
+        <template v-if="dbMode === 'verify'">
           <div class="onb-tip">
             <Icon name="database" size="sm" />
-            这个文件夹里的库文件头是密文（多半是从别的机器克隆下来的）。先输数据库密码把库打开，之后才轮到访问密码。
+            这个文件夹里的库文件头是密文。先输一次数据库密码：既是把库打开，也是确认这把钥匙确实在你手里（这台电脑记过密码也要再确认一次）。
           </div>
+
+          <div v-if="dbOk" class="keydone">
+            <Icon name="checkRound" />
+            <div>
+              <b>数据库已打开 · 刚才核对过钥匙</b>
+              <span>点「下一步」去设访问密码；库本身已经是加密的，这里不再改它。</span>
+            </div>
+          </div>
+
+          <template v-else>
+            <div class="lfield">
+              <input
+                v-model="dbPwd"
+                :type="showDb ? 'text' : 'password'"
+                placeholder="数据库密码"
+                autofocus
+                @keyup.enter="openDb"
+              />
+              <button class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
+            </div>
+            <button class="w-btn primary full" :disabled="busy" @click="openDb">
+              <Icon name="database" />{{ busy ? "打开中…" : "核对并打开文档库" }}
+            </button>
+          </template>
+        </template>
+
+        <!-- 形态 2：新库 / 明文库 → 才问要不要加密 -->
+        <template v-else-if="dbMode === 'loading'">
+          <div class="onb-tip">
+            <Icon name="refresh" size="sm" />
+            正在检查这个文件夹里的库…
+          </div>
+        </template>
+
+        <template v-else-if="dbMode === 'bad'">
+          <div class="onb-tip warn">
+            <Icon name="info" size="sm" />
+            这个文件夹里的库文件头读不出来（文件可能坏了）。这里先别动它，下一步直接跳过，去「设置 › 安全」查备份。
+          </div>
+        </template>
+
+        <template v-else-if="dbMode === 'skip'">
+          <div class="onb-tip warn">
+            <Icon name="info" size="sm" />
+            当前这版不带数据库加密，这一步直接跳过；以后换成加密版再补也一样。
+          </div>
+        </template>
+
+        <template v-else>
           <div class="lfield">
             <input
               v-model="dbPwd"
               :type="showDb ? 'text' : 'password'"
-              placeholder="数据库密码"
+              placeholder="数据库密码（至少 8 位，留空就先不加密）"
               autofocus
-              @keyup.enter="openDb"
+              @keyup.enter="next"
             />
             <button class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
           </div>
-          <button class="w-btn primary" :disabled="busy" @click="openDb">
-            <Icon name="database" />{{ busy ? "打开中…" : "打开这个文档库" }}
-          </button>
-        </template>
-
-        <template v-else>
-          <div v-if="app.hasDbKey" class="keydone">
-            <Icon name="checkRound" />
-            <div>
-              <b>数据库已打开</b>
-              <span>接下来是门锁那一段；访问密码与密保都存在库内。</span>
-            </div>
-          </div>
-
-          <div v-if="app.hasKey" class="keydone">
-            <Icon name="shield" />
-            <div>
-              <b>这个库已经有访问密码</b>
-              <span>输一次确认即可进入，之后可以在设置里改或清除。</span>
-            </div>
-          </div>
-
-          <div class="lfield">
+          <div v-if="dbPwd" class="lfield">
             <input
-              v-model="pwd"
-              :type="show ? 'text' : 'password'"
-              :placeholder="app.hasKey ? '已有访问密码，输一次确认' : '访问密码（至少 8 位）'"
+              v-model="dbPwd2"
+              :type="showDb2 ? 'text' : 'password'"
+              placeholder="再输一次确认"
               @keyup.enter="next"
             />
-            <button class="eye" @click="show = !show"><Icon :name="show ? 'eyeOff' : 'eye'" size="sm" /></button>
+            <button class="eye" @click="showDb2 = !showDb2"><Icon :name="showDb2 ? 'eyeOff' : 'eye'" size="sm" /></button>
           </div>
-          <template v-if="!app.hasKey">
-            <div class="lfield">
-              <input v-model="pwd2" :type="show2 ? 'text' : 'password'" placeholder="再输入一次确认" @keyup.enter="next" />
-              <button class="eye" @click="show2 = !show2"><Icon :name="show2 ? 'eyeOff' : 'eye'" size="sm" /></button>
-            </div>
-            <div class="strength"><i v-for="n in 4" :key="n" :class="{ on: n <= strength }"></i></div>
-            <div class="strength-lbl">强度：{{ strengthLabel }}</div>
+          <div class="strength" v-if="dbPwd"><i v-for="n in 4" :key="n" :class="{ on: n <= dbStrength }"></i></div>
+          <div class="strength-lbl" v-if="dbPwd">强度：{{ dbStrengthLabel }}</div>
 
-            <div v-if="app.secure && !app.hasDbKey" class="lfield gap">
-              <input v-model="dbPwd" :type="showDb ? 'text' : 'password'" placeholder="顺便给库设数据库密码（可选，推荐）" @keyup.enter="next" />
-              <button class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
-            </div>
+          <div class="onb-tip">
+            <Icon name="shield" size="sm" />
+            这个文件夹还没有加密的库。数据库密码锁的是库文件本身，忘了只能靠备份；访问密码是下一步的应用层门锁。留空就先保持明文，之后在「设置 › 安全」里补也一样。
+          </div>
+        </template>
+      </div>
 
-            <button class="w-btn ghost" @click="wantRecovery = !wantRecovery">
-              <Icon name="key" />{{ wantRecovery ? "不设密保了" : "顺便设个密保问题（可选）" }}
-            </button>
-            <template v-if="wantRecovery">
+      <!-- 3 访问密码 -->
+      <div v-else-if="step === 3" class="onb-body">
+        <div v-if="app.hasKey" class="keydone">
+          <Icon name="shield" />
+          <div>
+            <b>这个库已经有访问密码</b>
+            <span>输一次确认即可进入，之后可以在设置里改或清除。</span>
+          </div>
+        </div>
+
+        <div class="lfield">
+          <input
+            v-model="pwd"
+            :type="show ? 'text' : 'password'"
+            :placeholder="app.hasKey ? '已有访问密码，输一次确认' : '访问密码（至少 8 位，留空就跳过）'"
+            @keyup.enter="next"
+          />
+          <button class="eye" @click="show = !show"><Icon :name="show ? 'eyeOff' : 'eye'" size="sm" /></button>
+        </div>
+
+        <template v-if="!app.hasKey">
+          <div class="lfield">
+            <input v-model="pwd2" :type="show2 ? 'text' : 'password'" placeholder="再输入一次确认" @keyup.enter="next" />
+            <button class="eye" @click="show2 = !show2"><Icon :name="show2 ? 'eyeOff' : 'eye'" size="sm" /></button>
+          </div>
+          <div class="strength" v-if="pwd"><i v-for="n in 4" :key="n" :class="{ on: n <= strength }"></i></div>
+          <div class="strength-lbl" v-if="pwd">强度：{{ strengthLabel }}</div>
+
+          <button type="button" class="linkbtn" @click="wantRecovery = !wantRecovery">
+            <Icon name="key" size="sm" />
+            {{ wantRecovery ? "不设密保了" : "设一个密保问题（可选，忘了密码能找回）" }}
+          </button>
+          <template v-if="wantRecovery">
+            <div class="recbox">
+              <div class="recbox-h"><Icon name="shield" size="sm" />密保问题 · 忘了访问密码时靠它找回</div>
               <div class="lfield">
                 <input v-model="q" type="text" placeholder="问题，例如：我的第一台电脑叫什么" />
               </div>
               <div class="lfield">
                 <input v-model="a" type="text" placeholder="答案（至少 2 个字）" />
               </div>
-            </template>
+            </div>
           </template>
-
-          <div class="onb-tip">
-            <Icon name="key" size="sm" />
-            {{
-              app.hasKey
-                ? "访问密码和密保都存在这个文档库里，跟着库一起走，删掉别的文件也不影响。"
-                : app.secure
-                  ? "访问密码可找回、可清除；真正锁住数据的是数据库密码。"
-                  : "这个版本不带数据库加密，访问密码只是应用层门锁，之后可以补上。"
-            }}
-          </div>
         </template>
+
+        <div class="onb-tip">
+          <Icon name="info" size="sm" />
+          {{
+            app.hasKey
+              ? "访问密码和密保都存在这个文档库里，跟着库一起走，删掉别的文件也不影响。"
+              : app.secure
+                ? "访问密码可找回、可清除；真正锁住数据的是上一步的数据库密码。"
+                : "这个版本不带数据库加密，访问密码只是应用层门锁，之后可以补上。"
+          }}
+        </div>
       </div>
 
       <!-- 4 外观 -->
@@ -528,7 +632,7 @@ async function finish() {
 
         <div class="summary">
           <div class="line"><span>数据文件夹</span><b>{{ vaultName }}</b></div>
-          <div class="line"><span>同步</span><b>{{ app.settings.gitEnabled ? (app.settings.gitRemote || "Git 仓库") : "纯本地" }}</b></div>
+          <div class="line"><span>备份</span><b>{{ app.settings.gitEnabled ? (app.settings.gitRemote || "Git 仓库") : "纯本地" }}</b></div>
           <div class="line"><span>访问密码</span><b>{{ app.hasKey ? "已设置" : "未设置" }}</b></div>
           <div class="line"><span>数据库</span><b>{{ app.hasDbKey ? "已加密" : "明文" }}</b></div>
         </div>
@@ -537,21 +641,16 @@ async function finish() {
       <div class="lerr"><span v-if="err">{{ err }}</span></div>
 
       <div class="onb-nav">
-        <button v-if="step > 1" class="btn" :disabled="busy" @click="step--">
+        <button v-if="step > 1" class="btn" :disabled="busy" @click="back">
           <Icon name="chev" size="sm" class="back" />上一步
         </button>
         <span class="sp"></span>
-        <button v-if="step === 3 && !app.hasKey && !app.secure" class="btn ghost" :disabled="busy" @click="skipKey">
+        <button v-if="step === 3 && !app.hasKey" class="btn ghost" :disabled="busy" @click="skipKey">
           暂不设置
         </button>
 
-        <!-- 第 1 步 -->
-        <button v-if="step === 1" class="w-btn primary" :disabled="busy || !vault" @click="toGitStep">
-          {{ busy ? "准备中…" : "下一步" }}<Icon name="arrowRight" size="sm" />
-        </button>
-
-        <!-- 第 2 步 -->
-        <template v-else-if="step === 2">
+        <!-- 第 1 步：Git -->
+        <template v-if="step === 1">
           <button v-if="!gitInfo.installed" class="w-btn primary" :disabled="busy" @click="finishLocal">
             <Icon name="check" />就放本地，不用 Git
           </button>
@@ -566,9 +665,22 @@ async function finish() {
           </button>
         </template>
 
-        <!-- 第 3 / 4 步 -->
-        <button v-else class="w-btn primary" :disabled="busy || (step === 3 && needDb)" @click="next">
-          {{ busy ? "处理中…" : step === 4 ? "完成，开始使用" : step === 3 && needDb ? "请先打开文档库" : "下一步" }}
+        <!-- 第 2 / 3 / 4 步 -->
+        <button
+          v-else
+          class="w-btn primary"
+          :disabled="busy || (step === 2 && dbMode === 'verify' && !dbOk) || (step === 2 && dbMode === 'loading')"
+          @click="next"
+        >
+          {{
+            busy
+              ? "处理中…"
+              : step === 4
+                ? "完成，开始使用"
+                : step === 2 && dbMode === "verify" && !dbOk
+                  ? "请先核对数据库密码"
+                  : "下一步"
+          }}
           <Icon v-if="step < 4" name="arrowRight" size="sm" />
           <Icon v-else name="check" size="sm" />
         </button>

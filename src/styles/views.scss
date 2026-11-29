@@ -364,6 +364,10 @@
       background: var(--brand-2);
     }
   }
+
+  &.full {
+    width: 100%;
+  }
 }
 
 .w-recent {
@@ -577,6 +581,73 @@
   .ic {
     flex: none;
     margin-top: 1px;
+  }
+}
+
+/* 引导里的次要动作：纯文字链式，不再做成描边胶囊（那样看着像输入框） */
+.linkbtn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 6px 0 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--brand);
+  cursor: pointer;
+  border-bottom: 1px solid transparent;
+  transition: 0.15s;
+
+  .ic {
+    color: var(--brand);
+    opacity: 0.8;
+    transition: 0.15s;
+  }
+
+  &:hover {
+    border-bottom-color: var(--brand);
+
+    .ic {
+      opacity: 1;
+    }
+  }
+}
+
+.recbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  animation: fade-up 0.18s ease both;
+
+  .recbox-h {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    color: var(--text-3);
+
+    .ic {
+      color: var(--text-3);
+      flex: none;
+    }
+  }
+
+  .lfield {
+    margin-bottom: 0;
+
+    input {
+      height: 38px;
+      font-size: 12.5px;
+      background: var(--win);
+    }
   }
 }
 
@@ -1204,17 +1275,136 @@
     color: var(--text-2);
     word-break: break-all;
   }
+
+  .row.refs {
+    cursor: pointer;
+    align-items: baseline;
+
+    .v {
+      flex: 1;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+  }
+
+  .row.refs:hover .caret {
+    color: var(--accent);
+  }
+
+  .caret {
+    flex: none;
+    font-size: 10.5px;
+    color: var(--text-3);
+    border-bottom: 1px dashed color-mix(in srgb, var(--text-3) 60%, transparent);
+  }
+}
+
+.ref-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px;
+  max-height: 190px;
+  overflow: auto;
+  background: var(--bg-soft, var(--panel));
+
+  .ref-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-2);
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      color: var(--text);
+    }
+
+    .rt {
+      flex: none;
+      max-width: 62%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 11.5px;
+    }
+
+    .rp {
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 10px;
+      color: var(--text-3);
+      text-align: left;
+    }
+  }
+
+  .ref-empty {
+    padding: 6px;
+    font-size: 11px;
+    color: var(--text-3);
+  }
 }
 
 .att-acts {
-  margin-top: 16px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: t.$gap-2;
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
 
-  .btn {
-    height: 30px;
-    justify-content: center;
+  button {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+
+    & + button {
+      border-top: 1px solid var(--line);
+    }
+
+    &:hover {
+      background: color-mix(in srgb, var(--accent) 9%, transparent);
+      color: var(--text);
+    }
+
+    b {
+      font-weight: 500;
+    }
+
+    span {
+      margin-left: auto;
+      font-size: 10px;
+      color: var(--text-3);
+    }
+
+    &.danger {
+      color: var(--danger);
+
+      &:hover {
+        background: color-mix(in srgb, var(--danger) 10%, transparent);
+        color: var(--danger);
+      }
+    }
   }
 }
 
@@ -1676,6 +1866,12 @@
 .chip.warn {
   color: var(--danger);
   border-color: rgba(207, 69, 73, 0.35);
+}
+
+/* 关于页：状态正常的小标记 */
+.chip.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
 }
 
 /* 设置 › 同步：仓库地址输入框 */

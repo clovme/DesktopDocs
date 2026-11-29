@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import type { TreeNode } from "../lib/types";
-import { app, lockNow, newDoc, openDoc, toggleTheme } from "../lib/store";
+import { app, exportDocAsHtml, exportDocAsPdf, lockNow, newDoc, openDoc, toggleTheme } from "../lib/store";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ (e: "close"): void }>();
@@ -35,6 +35,8 @@ const actions = computed<Item[]>(() => [
   { id: "a-att", label: "打开附件库", hint: "Ctrl Shift A", icon: "clip", run: () => (app.view = "attachments") },
   { id: "a-set", label: "打开设置", hint: "Ctrl ,", icon: "settings", run: () => (app.view = "settings") },
   { id: "a-theme", label: "切换明暗主题", hint: "", icon: "moon", run: () => toggleTheme() },
+  { id: "a-html", label: "当前文档导出 HTML", hint: "图片内联，单文件", icon: "export", run: () => exportDocAsHtml() },
+  { id: "a-pdf", label: "当前文档导出 PDF", hint: "A4 排版", icon: "export", run: () => exportDocAsPdf() },
   { id: "a-lock", label: "锁定文档库", hint: "", icon: "lock", run: () => lockNow() },
 ]);
 

@@ -46,10 +46,12 @@
     },
     "windows": {
       "nsis": {
-		  "installMode": "both",
-		  "languages": ["SimpChinese", "English"],
-		  "displayLanguageSelector": false
-		}
+        "installMode": "both",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
     }
   }
 }

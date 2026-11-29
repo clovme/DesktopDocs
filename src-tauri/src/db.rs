@@ -14,6 +14,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use zeroize::Zeroizing;
+
+/// 递归删空目录：先清子目录，删不掉（里面还有文件）就留着
+fn rm_empty_tree(p: &Path) {
+    if let Ok(rd) = fs::read_dir(p) {
+        let kids: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        for k in kids {
+            if k.is_dir() {
+                rm_empty_tree(&k);
+            }
+        }
+    }
+    let _ = fs::remove_dir(p);
+}
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::docfile;
@@ -305,7 +320,9 @@ impl Library {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p).map_err(|e| format!("创建元数据目录失败：{e}"))?;
         }
-        let pragma_key = format!("PRAGMA key = '{}';", pass.replace('\'', "''"));
+        // PRAGMA 语句里带着口令原文：用完（含提前返回）就擦掉
+        let quoted = Zeroizing::new(pass.replace('\'', "''"));
+        let pragma_key = Zeroizing::new(format!("PRAGMA key = '{}';", quoted.as_str()));
         let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
 
         // 1) 已经有文件、而且不是明文：按密文库校验口令
@@ -496,6 +513,8 @@ impl Library {
         }
         let lib = Self { conn, vault };
         lib.migrate_media()?;
+        // 顺手清掉历史遗留的空文件夹（改名 / 删除 / 移动之后旧目录会留下来）
+        lib.prune_all_empty_dirs();
         Ok(lib)
     }
 
@@ -1021,10 +1040,65 @@ impl Library {
                 self.move_doc_file(&d.folder, &nf, &id);
             }
         }
+
+        // 草稿也跟着改路径，否则改名后未落盘的编辑就对不上了
+        let _ = self.conn.execute(
+            "UPDATE drafts SET path = ?1 || substr(path, length(?2) + 1) WHERE path = ?2 OR path LIKE ?2 || '/%'",
+            params![new, old],
+        );
         Ok(())
     }
 
     /// 正文文件跟着文件夹搬（文件名是 id，不随标题变）
+    /// 文件夹对应的磁盘目录：<vault>/documents/<safe 路径>
+    fn folder_dir(&self, folder: &str) -> PathBuf {
+        let mut p = self.vault.join("documents");
+        let dir = docfile::safe_folder(folder);
+        if !dir.is_empty() {
+            for part in dir.split('/') {
+                p.push(part);
+            }
+        }
+        p
+    }
+
+    /// 从最深一层往上删空目录，到 documents 根就停（删不动说明非空，直接收手）
+    fn prune_empty_dirs(&self, folder: &str) {
+        let root = self.vault.join("documents");
+        let mut p = self.folder_dir(folder);
+        while p != root && p.starts_with(&root) {
+            if fs::remove_dir(&p).is_err() {
+                break;
+            }
+            if !p.pop() {
+                break;
+            }
+        }
+    }
+
+    /// 删整棵子树里的空目录（删文件夹时用）
+    fn prune_empty_tree(&self, folder: &str) {
+        let root = self.vault.join("documents");
+        let base = self.folder_dir(folder);
+        if base != root && base.starts_with(&root) && base.is_dir() {
+            rm_empty_tree(&base);
+        }
+        self.prune_empty_dirs(folder);
+    }
+
+    /// 启动时扫一遍：documents 下只留真正装着密文文件的目录
+    pub fn prune_all_empty_dirs(&self) {
+        let root = self.vault.join("documents");
+        if let Ok(rd) = fs::read_dir(&root) {
+            let kids: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            for k in kids {
+                if k.is_dir() {
+                    rm_empty_tree(&k);
+                }
+            }
+        }
+    }
+
     fn move_doc_file(&self, from_folder: &str, to_folder: &str, id: &str) {
         let from = self.doc_file(from_folder, id);
         let to = self.doc_file(to_folder, id);
@@ -1034,7 +1108,10 @@ impl Library {
         if let Some(p) = to.parent() {
             let _ = fs::create_dir_all(p);
         }
-        let _ = fs::rename(&from, &to);
+        if fs::rename(&from, &to).is_ok() {
+            // 旧目录空了就一起收掉，不然改名后磁盘上会剩一个空文件夹
+            self.prune_empty_dirs(from_folder);
+        }
     }
 
     pub fn rename_folder(&self, path: &str, new_name: &str) -> Result<String, String> {
@@ -1142,7 +1219,9 @@ impl Library {
 
     pub fn delete_doc(&self, path: &str) {
         // 正文文件跟着一起删，否则会留下解不开的孤儿密文
-        if let Some((folder, id, _, _, _)) = self.doc_meta(path) {
+        let mut folder = String::new();
+        if let Some((f, id, _, _, _)) = self.doc_meta(path) {
+            folder = f;
             if !id.is_empty() {
                 let _ = fs::remove_file(self.doc_file(&folder, &id));
             }
@@ -1151,6 +1230,10 @@ impl Library {
         let _ = self
             .conn
             .execute("DELETE FROM drafts WHERE path = ?1", params![path]);
+        // 这个文件夹空了就顺手删掉，别在磁盘上留空目录
+        if !folder.is_empty() {
+            self.prune_empty_dirs(&folder);
+        }
     }
 
     pub fn delete_folder(&self, path: &str) {
@@ -1167,6 +1250,7 @@ impl Library {
         for f in self.folders().into_iter().filter(|f| *f == path || f.starts_with(&prefix)) {
             let _ = self.conn.execute("DELETE FROM folders WHERE path = ?1", params![f]);
         }
+        self.prune_empty_tree(path);
     }
 
     /* ---- 附件 ---- */
@@ -1460,13 +1544,40 @@ impl Library {
 
     /// 正文是否引用了这个附件：新写法 docimg://@id、WebView 地址、老写法 attachments/<文件名> 都算
     pub fn refers_to(content: &str, a: &AttachRow) -> bool {
-        if content.contains(&format!("docimg://@{}", a.id))
-            || content.contains(&format!("docimg://{}", a.id))
-            || content.contains(&format!("docimg.localhost/att/{}", a.id))
+        Self::refers_to_id(content, &a.id, &a.name)
+    }
+
+    /// 同上，但只用 id + 文件名判断（写引用清单时不必造一整行附件记录）
+    pub fn refers_to_id(content: &str, id: &str, name: &str) -> bool {
+        if !id.is_empty()
+            && (content.contains(&format!("docimg://@{}", id))
+                || content.contains(&format!("docimg://{}", id))
+                || content.contains(&format!("docimg.localhost/att/{}", id)))
         {
             return true;
         }
-        !a.name.is_empty() && content.contains(&format!("attachments/{}", a.name))
+        !name.is_empty() && content.contains(&format!("attachments/{}", name))
+    }
+
+    /// 哪些文档引用了这个附件：返回 (path, title)，按路径排序
+    pub fn ref_docs(&self, id: &str, name: &str) -> Vec<(String, String)> {
+        let mut st = match self.conn.prepare("SELECT path, title FROM docs ORDER BY path") {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let rows: Vec<(String, String)> = match st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            Ok(it) => it.flatten().collect(),
+            Err(_) => return vec![],
+        };
+        rows.into_iter()
+            .filter(|(p, _)| {
+                self.doc_content(p)
+                    .map(|c| Self::refers_to_id(&c, id, name))
+                    .unwrap_or(false)
+            })
+            .collect()
     }
 
     /// 每个附件被多少篇文档引用（按文档篇数计，同一篇里用两次只算一篇）
@@ -1834,8 +1945,11 @@ pub fn convert_file(path: &Path, from: Option<&str>, to: Option<&str>) -> Result
         if p.is_empty() {
             return Err("旧密码不能为空".into());
         }
-        conn.execute_batch(&format!("PRAGMA key = '{}';", sql_quote(p)))
-            .map_err(|e| format!("设置旧密钥失败：{e}"))?;
+        conn.execute_batch(&Zeroizing::new(format!(
+            "PRAGMA key = '{}';",
+            Zeroizing::new(sql_quote(p)).as_str()
+        )))
+        .map_err(|e| format!("设置旧密钥失败：{e}"))?;
     }
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
         r.get::<_, i64>(0)
@@ -1850,15 +1964,16 @@ pub fn convert_file(path: &Path, from: Option<&str>, to: Option<&str>) -> Result
     let tmp = path.with_extension("rekey-tmp");
     let _ = fs::remove_file(&tmp);
     let tmp_s = tmp.to_string_lossy().replace('\'', "''");
-    let key_clause = match to {
-        Some(p) if !p.is_empty() => format!("KEY '{}'", sql_quote(p)),
+    let key_clause = Zeroizing::new(match to {
+        Some(p) if !p.is_empty() => format!("KEY '{}'", Zeroizing::new(sql_quote(p)).as_str()),
         _ => "KEY ''".to_string(),
-    };
-    let sql = format!(
+    });
+    let sql = Zeroizing::new(format!(
         "ATTACH DATABASE '{tmp_s}' AS target {key_clause};\n\
          SELECT sqlcipher_export('target');\n\
-         DETACH DATABASE target;"
-    );
+         DETACH DATABASE target;",
+        key_clause = key_clause.as_str()
+    ));
     conn.execute_batch(&sql)
         .map_err(|e| format!("转换数据库失败：{e}"))?;
     drop(conn);
@@ -1963,3 +2078,105 @@ mod attach_dd_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// 加密（rekey）之后正文、目录、门锁记录都还在？
+#[cfg(all(test, feature = "sqlcipher"))]
+mod rekey_keeps_tests {
+    use super::*;
+
+    const KEY: &str = "8f1c2a9b4ed3075a6c1f0b9d2e846a35c7d91b04f6a2e85c3d7019b4a6e2c80f";
+
+    #[test]
+    fn rows_and_security_survive_encryption() {
+        let dir = std::env::temp_dir().join(format!("dd-rekey-{}", now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("library.db");
+
+        // 1) 明文库里先放一篇文档 + 一条访问密码记录
+        {
+            let lib = Library::open(&p).unwrap();
+            lib.put_doc("笔记/离九歌.md", "# 正文").unwrap();
+            lib.security_set(&Security {
+                created: 1,
+                access_salt: Some("salt-x".into()),
+                access_hash: Some("hash-y".into()),
+                access_iter: Some(600000),
+                rec_question: None,
+                rec_salt: None,
+                rec_hash: None,
+                rec_iter: None,
+            })
+            .unwrap();
+        }
+
+        // 2) 整库加密
+        convert_file(&p, None, Some(KEY)).unwrap();
+
+        // 3) 用新口令打开：文档、正文、门锁记录 / 密保都必须原样还在
+        let lib = Library::open_with_pass(&p, KEY).unwrap();
+        assert_eq!(lib.doc_count(), 1, "加密后文档没了");
+        assert_eq!(lib.doc_content("笔记/离九歌.md").as_deref(), Some("# 正文"));
+        let s = lib.security_get().expect("加密后门锁记录没了");
+        assert_eq!(s.access_hash.as_deref(), Some("hash-y"));
+        assert_eq!(s.access_salt.as_deref(), Some("salt-x"));
+        assert_eq!(s.access_iter, Some(600000));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod folder_disk_tests {
+    use super::*;
+
+    #[test]
+    fn rename_and_delete_folder_leave_no_empty_dirs() {
+        let dir = std::env::temp_dir().join(format!("dd-fold-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = dir.join("vault");
+        let lib = Library::open(&vault.join(".desktopdocs").join("library.db")).unwrap();
+
+        // 建一个文件夹 + 两篇文档，磁盘上应当出现 documents/新建文件夹/<id>.dd
+        lib.add_folder("新建文件夹");
+        lib.put_doc("新建文件夹/a.md", "# a").unwrap();
+        lib.put_doc("新建文件夹/b.md", "# b").unwrap();
+        let old = vault.join("documents").join("新建文件夹");
+        assert!(old.is_dir(), "建文档后文件夹目录应当在：{}", old.display());
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 2);
+
+        // 改名：正文文件跟着走，旧目录必须消失
+        let np = lib.rename_folder("新建文件夹", "笔记").unwrap();
+        assert_eq!(np, "笔记");
+        assert!(!old.exists(), "改名后旧目录不该留在磁盘上");
+        let new = vault.join("documents").join("笔记");
+        assert!(new.is_dir());
+        assert_eq!(fs::read_dir(&new).unwrap().count(), 2, "两篇正文都要搬过来");
+        assert!(lib.doc_exists("笔记/a.md"));
+
+        // 删文件夹：整棵目录都该清掉
+        lib.delete_folder("笔记");
+        assert!(!new.exists(), "删文件夹后目录不该留下");
+        assert!(!lib.doc_exists("笔记/a.md"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_cleans_empty_leftovers() {
+        let dir = std::env::temp_dir().join(format!("dd-fold2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = dir.join("vault");
+        let db = vault.join(".desktopdocs").join("library.db");
+        let _ = Library::open(&db).unwrap();
+
+        // 模拟历史遗留：两个空目录套在一起
+        fs::create_dir_all(vault.join("documents").join("旧文件夹").join("子目录")).unwrap();
+        let _ = Library::open(&db).unwrap();
+
+        assert!(!vault.join("documents").join("旧文件夹").exists(), "启动时应当清掉空目录");
+        assert!(vault.join("documents").is_dir(), "documents 根不能删");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+

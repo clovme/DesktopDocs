@@ -59,9 +59,8 @@
   width: $size;
   height: $size;
   flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  // 这套图标以实心为主，个别自绘的线稿自己带 stroke
+  fill: currentColor;
+  stroke: none;
+  shape-rendering: geometricPrecision;
 }

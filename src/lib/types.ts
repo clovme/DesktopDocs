@@ -50,6 +50,12 @@ export interface Attachment {
   refs?: number;
 }
 
+/** 引用了某个附件的文档 */
+export interface DocRef {
+  path: string;
+  title: string;
+}
+
 export interface Settings {
   vaultPath: string;
   theme: "light" | "dark";
@@ -120,8 +126,8 @@ export interface Settings {
   gitAutoCommit: boolean;
   /** 提交后自动推送 */
   gitAutoPush: boolean;
-  /** 启动时先拉一次 */
-  gitPullOnStart: boolean;
+  /** 保留最近多少个快照，0 = 不清理 */
+  gitKeepSnapshots: number;
   /** 自动同步间隔（分钟），0 = 只在手动点 */
   gitSyncMinutes: number;
 }
@@ -137,12 +143,21 @@ export interface FontFaceInfo {
   weight: number;
 }
 
+export interface FontFaceInfo {
+  file: string;
+  weight: number;
+  /** src 里的 format()，默认 woff2；原生 ttf 写 truetype */
+  format?: string;
+}
+
 export interface FontEntry {
   id: string;
   name: string;
   kind: FontKind;
   desc?: string;
   files: FontFaceInfo[];
+  /** 系统已装的字体族名：本地引用，不随安装包分发 */
+  local?: string;
 }
 
 /** 门锁：访问密码与密保的派生值，存在库内的 security 表里（不在任何元文件里） */
@@ -178,13 +193,9 @@ export interface DocMeta {
 
 /* ------------------------------- Git ------------------------------- */
 
-/** 数据文件夹的两个可选位置 */
+/** 数据文件夹固定一个位置：用户文档下的 DesktopDocs */
 export interface DataDirs {
   documents: string;
-  program: string;
-  /** 程序目录能不能写（装在 Program Files 时通常不能） */
-  programOk: boolean;
-  programNote: string;
 }
 
 /** 本机 git 是否可用 */
@@ -199,23 +210,32 @@ export interface GitRepoState {
   isRepo: boolean;
   branch: string;
   remote: string;
-  /** 未提交改动（含新增文件）的条目数 */
+  /** 还没进快照的改动条目数 */
   dirty: number;
-  ahead: number;
-  behind: number;
+  /** 快照标签数量 */
+  snapshots: number;
+  /** 最新的快照标签 */
+  latestTag: string;
+  /** 已经推到远端的那个标签；跟 latestTag 不一样就说明还有没推的快照 */
+  pushedTag: string;
   commitSubject: string;
   /** 最近一次提交时间（unix 毫秒） */
   commitTime: number;
 }
 
-/** 一次同步 / 拉取的结果 */
-export interface SyncOutcome {
+/** 一次备份（快照）的结果 */
+export interface SnapshotOutcome {
   ok: boolean;
-  /** 本地没改动，这次跳过 */
+  /** 内容跟上一个快照一样，这次没有生成新的 */
   skipped: boolean;
-  /** 云端有别人的提交，已停手 */
-  blocked: boolean;
-  committed: number;
+  /** 新快照的标签名，形如 snap-20261129-0812 */
+  tag: string;
+  /** 快照里的文件数 */
+  files: number;
+  /** 快照总字节 */
+  bytes: number;
+  /** 按保留策略顺手清掉的旧快照数量 */
+  pruned: number;
   pushed: boolean;
   message: string;
 }

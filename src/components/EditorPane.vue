@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import MilkdownEditor from "./MilkdownEditor.vue";
+import FindBar from "./FindBar.vue";
+import { findUi } from "../lib/find";
 import {
   app,
   activeTab,
@@ -9,6 +11,9 @@ import {
   closeOtherTabs,
   closeTab,
   copyDocText,
+  exportDoc,
+  exportDocAsHtml,
+  exportDocAsPdf,
   importDocs,
   markDirty,
   refreshAttachments,
@@ -31,8 +36,42 @@ import {
 } from "@milkdown/kit/preset/commonmark";
 import { toggleStrikethroughCommand, insertTableCommand } from "@milkdown/kit/preset/gfm";
 import * as api from "../lib/api";
+import { copyText } from "../lib/clipboard";
 
 const mode = computed(() => app.mode);
+
+/* 工具栏状态：跟光标所在的那个块走（标题级别 / 列表 / 引用 / 加粗斜体等） */
+const bs = ref<el.BlockState>({ heading: 0, list: null, quote: false, marks: {} });
+const HEAD_NAMES = ["正文内容", "一级标题", "二级标题", "三级标题", "四级标题", "五级标题", "六级标题"];
+const headLabel = computed(() => HEAD_NAMES[bs.value.heading] ?? "正文内容");
+let barRaf = 0;
+
+function syncBar() {
+  if (mode.value !== "edit") return;
+  bs.value = el.blockState();
+}
+
+function queueBar() {
+  if (barRaf) cancelAnimationFrame(barRaf);
+  barRaf = requestAnimationFrame(syncBar);
+}
+
+function onSelectionChange() {
+  if (mode.value !== "edit") return;
+  queueBar();
+}
+
+onMounted(() => document.addEventListener("selectionchange", onSelectionChange));
+onBeforeUnmount(() => {
+  document.removeEventListener("selectionchange", onSelectionChange);
+  if (barRaf) cancelAnimationFrame(barRaf);
+});
+
+watch(
+  () => el.editorVersion.value,
+  () => queueBar()
+);
+
 
 const crumbs = computed(() => {
   const t = activeTab.value;
@@ -43,6 +82,62 @@ const crumbs = computed(() => {
 function cmd(key: any, payload?: any) {
   const ok = el.run(key, payload);
   if (!ok) toast("命令未生效：编辑器未就绪");
+  queueBar();
+}
+
+/* ---------- 查看 / 编辑 Markdown 源码 ---------- */
+
+const srcOpen = ref(false);
+const srcDraft = ref("");
+const srcLines = computed(() => (srcDraft.value ? srcDraft.value.split("\n").length : 0));
+const srcChars = computed(() => srcDraft.value.replace(/\s/g, "").length);
+
+function toggleSrc() {
+  if (!activeTab.value) {
+    toast("先打开一篇文档");
+    return;
+  }
+  srcOpen.value = !srcOpen.value;
+  if (srcOpen.value) {
+    srcDraft.value = activeTab.value.content;
+    imgPop.open = false;
+    tablePop.open = false;
+    linkPop.open = false;
+    menuPop.open = "";
+  } else if (srcDraft.value !== activeTab.value.content) {
+    // 关掉之前把最后一遍改动落进当前标签（markDirty 会顺手排一次自动保存）
+    markDirty(activeTab.value.path, srcDraft.value);
+  }
+}
+
+/** 切标签时把源码换成新文档的 */
+watch(
+  () => activeTab.value?.path,
+  () => {
+    if (srcOpen.value) srcDraft.value = activeTab.value?.content ?? "";
+  }
+);
+
+/** 源码直接改：每次输入就写回标签，自动保存跟编辑模式一套逻辑 */
+function onSrcInput() {
+  if (activeTab.value) markDirty(activeTab.value.path, srcDraft.value);
+}
+
+/** 源码里按 Tab 插两个空格，别让焦点跳走 */
+function srcTab(e: KeyboardEvent) {
+  const ta = e.target as HTMLTextAreaElement;
+  const s = ta.selectionStart ?? 0;
+  const t = ta.selectionEnd ?? 0;
+  srcDraft.value = srcDraft.value.slice(0, s) + "  " + srcDraft.value.slice(t);
+  onSrcInput();
+  nextTick(() => {
+    ta.selectionStart = ta.selectionEnd = s + 2;
+  });
+}
+
+async function copySrc() {
+  const ok = await copyText(srcDraft.value);
+  toast(ok ? "源码已复制" : "复制失败");
 }
 
 /* ---------- 工具栏动作 ---------- */
@@ -71,11 +166,84 @@ async function insertImageFromDisk() {
   }
 }
 
+/* 插入图片：先问一句「从哪来」——本机文件，还是附件库里已经有的那张 */
+const imgPop = reactive({ open: false, from: "" as "" | "disk" | "lib", q: "" });
+const imgThumbs = ref<Record<string, string>>({});
+const imgPos = reactive({ x: 0, y: 0 });
+
+function openImgPop(ev: MouseEvent) {
+  if (!ensureEdit()) return;
+  tablePop.open = false;
+  linkPop.open = false;
+  imgPop.open = true;
+  imgPop.from = "";
+  imgPop.q = "";
+  // 贴着按钮左下角弹出；右边留 300px 余量，别顶出窗口
+  const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+  imgPos.x = Math.min(r.left, window.innerWidth - 320);
+  imgPos.y = r.bottom + 4;
+  void loadImgThumbs();
+}
+
+function closeImgPop() {
+  imgPop.open = false;
+}
+
+async function loadImgThumbs() {
+  for (const a of app.attachments) {
+    if (a.kind !== "image" || imgThumbs.value[a.rel]) continue;
+    const url = await api.resolveAsset(a.rel).catch(() => null);
+    if (url) imgThumbs.value[a.rel] = url;
+  }
+}
+
+const libImages = computed(() => {
+  const k = imgPop.q.trim().toLowerCase();
+  return app.attachments
+    .filter((a) => a.kind === "image")
+    .filter((a) => !k || a.name.toLowerCase().includes(k));
+});
+
+function pickFromDisk() {
+  imgPop.open = false;
+  void insertImageFromDisk();
+}
+
+async function pickFromLib(a: { id?: string; rel: string; name: string }) {
+  try {
+    const id = a.id || a.rel;
+    if (el.insertImage(api.attachmentUrl(id), a.name)) {
+      imgPop.open = false;
+      toast(`已插入图片：${a.name}`);
+    } else {
+      toast("插入失败：编辑器未就绪");
+    }
+  } catch (e: any) {
+    toast(`插入图片失败：${e?.message ?? e}`);
+  }
+}
+
+function onImgOutside(e: MouseEvent) {
+  const t = e.target as HTMLElement | null;
+  if (t?.closest(".img-pop") || t?.closest("[data-img-btn]")) return;
+  imgPop.open = false;
+}
+
+watch(
+  () => imgPop.open,
+  (v) => {
+    if (v) document.addEventListener("pointerdown", onImgOutside, true);
+    else document.removeEventListener("pointerdown", onImgOutside, true);
+  }
+);
+
 /* 插入表格：先弹 10×10 网格，滑过选中 N×M 再插入 */
 const tablePop = reactive({ open: false, rows: 3, cols: 3 });
+const tblPos = reactive({ x: 0, y: 0 });
 
-function toggleTablePop() {
+function toggleTablePop(ev: MouseEvent) {
   if (!ensureEdit()) return;
+  imgPop.open = false;
   if (tablePop.open) {
     tablePop.open = false;
     return;
@@ -84,6 +252,10 @@ function toggleTablePop() {
   tablePop.rows = 3;
   tablePop.cols = 3;
   linkPop.open = false;
+  // 贴着表格按钮左下角弹出，别再飘到工具条最右边
+  const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+  tblPos.x = Math.min(r.left, window.innerWidth - 258);
+  tblPos.y = r.bottom + 4;
 }
 
 function closeTablePop() {
@@ -112,17 +284,23 @@ watch(
 function taskList() {
   if (!ensureEdit()) return;
   if (!el.setTaskList(false)) toast("把光标放到正文段落里再点任务清单");
+  queueBar();
 }
 
 const linkPop = reactive({ open: false, href: "", label: "" });
 const linkInput = ref<HTMLInputElement | null>(null);
+const linkPos = reactive({ x: 0, y: 0 });
 
-function openLinkPop() {
+function openLinkPop(ev: MouseEvent) {
   if (!ensureEdit()) return;
   tablePop.open = false;
+  imgPop.open = false;
   linkPop.open = true;
   linkPop.href = "https://";
   linkPop.label = el.selectionInfo().text;
+  const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+  linkPos.x = Math.min(r.left, window.innerWidth - 330);
+  linkPos.y = r.bottom + 4;
   nextTick(() => linkInput.value?.focus());
 }
 
@@ -140,38 +318,21 @@ function applyLink() {
   else toast("插入链接失败");
 }
 
-/* 工具栏分组折叠：标题 / 列表 / 插入 各收成一个按钮，点开才展开 */
-type MenuKey = "head" | "list" | "insert";
+/* 工具栏折叠菜单：标题收成一个按钮，点开才展开；其余项直接平铺在工具栏上 */
+type MenuKey = "head";
 const menuPop = reactive<{ open: "" | MenuKey }>({ open: "" });
 
 const menus: Record<
   MenuKey,
-  { title: string; items: { label: string; hint?: string; act: () => void }[] }
+  { title: string; items: { label: string; hint?: string; cur?: () => boolean; act: () => void }[] }
 > = {
   head: {
-    title: "标题",
+    title: "正文样式",
     items: [
-      { label: "一级标题", hint: "H1", act: () => cmd(wrapInHeadingCommand, 1) },
-      { label: "二级标题", hint: "H2", act: () => cmd(wrapInHeadingCommand, 2) },
-      { label: "三级标题", hint: "H3", act: () => cmd(wrapInHeadingCommand, 3) },
-      { label: "正文（去掉标题）", hint: "¶", act: () => cmd(wrapInHeadingCommand, 0) },
-    ],
-  },
-  list: {
-    title: "列表",
-    items: [
-      { label: "无序列表", hint: "•", act: () => cmd(wrapInBulletListCommand) },
-      { label: "有序列表", hint: "1.", act: () => cmd(wrapInOrderedListCommand) },
-      { label: "任务清单（勾选框）", hint: "☑", act: () => taskList() },
-    ],
-  },
-  insert: {
-    title: "插入",
-    items: [
-      { label: "图片（存进附件库）", hint: "图", act: () => insertImageFromDisk() },
-      { label: "表格（网格选行列）", hint: "表", act: () => toggleTablePop() },
-      { label: "链接", hint: "链", act: () => openLinkPop() },
-      { label: "分隔线", hint: "—", act: () => cmd(insertHrCommand) },
+      { label: "正文内容", hint: "¶", cur: () => bs.value.heading === 0, act: () => cmd(wrapInHeadingCommand, 0) },
+      { label: "一级标题", hint: "H1", cur: () => bs.value.heading === 1, act: () => cmd(wrapInHeadingCommand, 1) },
+      { label: "二级标题", hint: "H2", cur: () => bs.value.heading === 2, act: () => cmd(wrapInHeadingCommand, 2) },
+      { label: "三级标题", hint: "H3", cur: () => bs.value.heading === 3, act: () => cmd(wrapInHeadingCommand, 3) },
     ],
   },
 };
@@ -180,6 +341,7 @@ function toggleMenu(k: MenuKey, ev: MouseEvent) {
   if (!ensureEdit()) return;
   tablePop.open = false;
   linkPop.open = false;
+  imgPop.open = false;
   if (menuPop.open === k) {
     menuPop.open = "";
     return;
@@ -208,7 +370,9 @@ function onMenuOutside(e: MouseEvent) {
 /** 全局 Esc：任一面板开着就关掉（面板本身可能没有焦点） */
 function onEscKey(e: KeyboardEvent) {
   if (e.key !== "Escape") return;
-  if (tablePop.open) {
+  if (imgPop.open) {
+    imgPop.open = false;
+  } else if (tablePop.open) {
     tablePop.open = false;
   } else if (linkPop.open) {
     linkPop.open = false;
@@ -269,6 +433,16 @@ async function doCloseOthers() {
 async function doCloseAll() {
   closeTabMenu();
   await closeAllTabs();
+}
+
+/** 标签右键里的三种导出：Markdown / 单文件 HTML / PDF */
+async function doExport(kind: "md" | "html" | "pdf") {
+  const p = tabCtx.path;
+  closeTabMenu();
+  if (!p) return;
+  if (kind === "md") await exportDoc(p);
+  else if (kind === "html") await exportDocAsHtml(p);
+  else await exportDocAsPdf(p);
 }
 
 /** 滚轮在标签栏上横着滚，标签一多也能翻到 */
@@ -336,6 +510,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="center">
+    <FindBar v-if="findUi.open" :scroller="scrollEl" />
+
     <div ref="stripEl" class="tabs" @wheel="onWheel" @contextmenu.prevent="openTabMenu($event)">
       <button
         v-for="t in app.tabs"
@@ -365,6 +541,16 @@ onBeforeUnmount(() => {
       </button>
       <button class="it" :disabled="!tabCtx.path || app.tabs.length < 2" @click="doCloseOthers">
         <Icon name="list" size="sm" />关闭其他
+      </button>
+      <div class="hr"></div>
+      <button class="it" :disabled="!tabCtx.path" @click="doExport('md')">
+        <Icon name="export" size="sm" />导出 Markdown
+      </button>
+      <button class="it" :disabled="!tabCtx.path" @click="doExport('html')">
+        <Icon name="export" size="sm" />导出 HTML（图片内联）
+      </button>
+      <button class="it" :disabled="!tabCtx.path" @click="doExport('pdf')">
+        <Icon name="export" size="sm" />导出 PDF
       </button>
       <div class="hr"></div>
       <button class="it danger" :disabled="!app.tabs.length" @click="doCloseAll">
@@ -410,61 +596,103 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <div v-if="activeTab && mode === 'edit'" class="fmt-wrap">
+    <div v-if="activeTab && mode === 'edit' && !srcOpen" class="fmt-wrap">
       <div class="fmt-bar">
-      <!-- ① 文字：常显 -->
+      <!-- ① 文字与行内格式 -->
       <div class="fmt-group">
-        <button class="icon-btn" title="加粗 (Ctrl+B)" @click="cmd(toggleStrongCommand)">
-          <b style="font-size: 12px">B</b>
+        <button class="icon-btn" :class="{ on: bs.marks.strong }" title="加粗 (Ctrl+B)" @click="cmd(toggleStrongCommand)">
+          <Icon name="bold" />
         </button>
-        <button class="icon-btn" title="斜体 (Ctrl+I)" @click="cmd(toggleEmphasisCommand)">
-          <span style="font-style: italic; font-size: 12px">I</span>
+        <button class="icon-btn" :class="{ on: bs.marks.emphasis }" title="斜体 (Ctrl+I)" @click="cmd(toggleEmphasisCommand)">
+          <Icon name="italic" />
         </button>
-        <button class="icon-btn" title="删除线" @click="cmd(toggleStrikethroughCommand)">
-          <span style="text-decoration: line-through; font-size: 12px">S</span>
+        <button class="icon-btn" :class="{ on: bs.marks.strike_through }" title="删除线" @click="cmd(toggleStrikethroughCommand)">
+          <Icon name="strike" />
+        </button>
+        <button class="icon-btn" :class="{ on: bs.marks.code_inline }" title="行内代码" @click="cmd(toggleInlineCodeCommand)">
+          <Icon name="code" />
         </button>
       </div>
       <span class="bar-sep"></span>
-      <!-- ② 标题：折叠成一个 H 按钮 -->
+      <!-- ② 正文样式：H + 当前级别，点开选标题级别 -->
       <div class="fmt-group" :class="{ open: menuPop.open === 'head' }">
-        <button class="icon-btn fmt-fold" title="标题（点开选级别）" @click="toggleMenu('head', $event)">
-          <span class="fold-txt-strong">H</span>
+        <button
+          class="icon-btn fmt-fold"
+          :class="{ on: bs.heading > 0 }"
+          title="正文样式（点开选标题级别）"
+          @click="toggleMenu('head', $event)"
+        >
+          <Icon name="heading" />
+          <span class="fold-txt">{{ headLabel }}</span>
           <Icon name="chev" size="sm" class="caret" />
         </button>
       </div>
       <span class="bar-sep"></span>
-      <!-- ③ 代码与引用：常显 -->
+      <!-- ③ 列表 / 引用 / 代码块：平铺 -->
       <div class="fmt-group">
-        <button class="icon-btn" title="行内代码" @click="cmd(toggleInlineCodeCommand)">
-          <span style="font-family: var(--mono); font-size: 11px">&lt;/&gt;</span>
+        <button class="icon-btn" :class="{ on: bs.list === 'bullet' }" title="无序列表" @click="cmd(wrapInBulletListCommand)">
+          <Icon name="list" />
         </button>
-        <button class="icon-btn" title="代码块" @click="cmd(createCodeBlockCommand)">
-          <span style="font-family: var(--mono); font-size: 11px">{ }</span>
+        <button class="icon-btn" :class="{ on: bs.list === 'ordered' }" title="有序列表" @click="cmd(wrapInOrderedListCommand)">
+          <Icon name="number" />
         </button>
-        <button class="icon-btn" title="引用块" @click="cmd(wrapInBlockquoteCommand)">
+        <button class="icon-btn" :class="{ on: bs.list === 'task' }" title="任务清单（勾选框）" @click="taskList()">
+          <Icon name="todo" />
+        </button>
+        <button class="icon-btn" :class="{ on: bs.quote }" title="引用块" @click="cmd(wrapInBlockquoteCommand)">
           <Icon name="quote" size="sm" />
         </button>
-      </div>
-      <span class="bar-sep"></span>
-      <!-- ④ 列表：折叠 -->
-      <div class="fmt-group" :class="{ open: menuPop.open === 'list' }">
-        <button class="icon-btn fmt-fold" title="列表（点开选类型）" @click="toggleMenu('list', $event)">
-          <Icon name="list" size="sm" />
-          <Icon name="chev" size="sm" class="caret" />
+        <button class="icon-btn" title="代码块" @click="cmd(createCodeBlockCommand)">
+          <Icon name="codeBlock" />
         </button>
       </div>
       <span class="bar-sep"></span>
-      <!-- ⑤ 插入：折叠 -->
-      <div class="fmt-group" :class="{ open: menuPop.open === 'insert' }">
+      <!-- ④ 插入：链接、图片、分隔线 -->
+      <div class="fmt-group">
+        <button
+          class="icon-btn"
+          :class="{ on: linkPop.open }"
+          title="插入链接"
+          @click="openLinkPop($event)"
+        >
+          <Icon name="link" size="sm" />
+        </button>
+        <button
+          class="icon-btn"
+          data-img-btn
+          :class="{ on: imgPop.open }"
+          title="插入图片（本机文件或附件库）"
+          @click="openImgPop($event)"
+        >
+          <Icon name="img" size="sm" />
+        </button>
+        <button class="icon-btn" title="插入分隔线" @click="cmd(insertHrCommand)">
+          <Icon name="hr" size="sm" />
+        </button>
+      </div>
+      <span class="bar-sep"></span>
+      <!-- ⑤ 表格 -->
+      <div class="fmt-group">
+        <button
+          class="icon-btn"
+          data-table-btn
+          :class="{ on: tablePop.open }"
+          title="插入表格（滑格子选行列）"
+          @click="toggleTablePop($event)"
+        >
+          <Icon name="grid" size="sm" />
+        </button>
+      </div>
+      <span class="bar-sep"></span>
+      <!-- ⑥ 源码：切到可直接编辑的 Markdown 原文 -->
+      <div class="fmt-group">
         <button
           class="icon-btn fmt-fold wide"
-          data-table-btn
-          title="插入（图片 / 表格 / 链接 / 分隔线）"
-          @click="toggleMenu('insert', $event)"
+          :class="{ on: srcOpen }"
+          title="查看并直接编辑 Markdown 源码"
+          @click="toggleSrc()"
         >
-          <Icon name="plus" size="sm" />
-          <span class="fold-txt">插入</span>
-          <Icon name="chev" size="sm" class="caret" />
+          <span class="fold-txt">源码</span>
         </button>
       </div>
       </div>
@@ -481,6 +709,7 @@ onBeforeUnmount(() => {
           v-for="it in activeMenu.items"
           :key="it.label"
           class="tb-item"
+          :class="{ cur: it.cur ? it.cur() : false }"
           @click="runMenu(it.act)"
         >
           <span class="tb-item-name">{{ it.label }}</span>
@@ -488,7 +717,57 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div v-if="linkPop.open" class="link-pop">
+      <!-- 插入图片：先选来源 -->
+      <div
+        v-if="imgPop.open"
+        class="img-pop"
+        :style="{ left: imgPos.x + 'px', top: imgPos.y + 'px' }"
+        @keydown.esc.prevent="closeImgPop()"
+      >
+        <div class="imgpop-head">
+          <span class="hint">插入图片</span>
+          <button class="x" title="关闭" @click="closeImgPop()"><Icon name="close" size="sm" /></button>
+        </div>
+
+        <template v-if="imgPop.from === ''">
+          <button class="img-src" @click="pickFromDisk()">
+            <span class="ic"><Icon name="folder" size="sm" /></span>
+            <span class="tx"><b>从这台电脑选</b><i>打开文件对话框，挑一张图存进库里再插入</i></span>
+          </button>
+          <button class="img-src" @click="imgPop.from = 'lib'">
+            <span class="ic"><Icon name="inbox" size="sm" /></span>
+            <span class="tx"><b>从附件库选</b><i>库里已有 {{ libImages.length }} 张图，引用现成的，不再存一份</i></span>
+          </button>
+        </template>
+
+        <template v-else>
+          <div class="img-lib-bar">
+            <button class="back" title="返回" @click="imgPop.from = ''"><Icon name="chev" size="sm" /></button>
+            <input v-model="imgPop.q" class="ipt" placeholder="搜图片文件名" spellcheck="false" />
+          </div>
+          <div v-if="libImages.length" class="img-grid">
+            <button
+              v-for="a in libImages"
+              :key="a.rel"
+              class="img-cell"
+              :title="a.name"
+              @click="pickFromLib(a)"
+            >
+              <img v-if="imgThumbs[a.rel]" :src="imgThumbs[a.rel]" :alt="a.name" />
+              <span v-else class="ph"><Icon name="img" size="sm" /></span>
+            </button>
+          </div>
+          <div v-else class="img-empty">
+            {{ imgPop.q.trim() ? "没有匹配的图片，换个关键词试试。" : "附件库里还没有图片，先用「从这台电脑选」挑一张。" }}
+          </div>
+        </template>
+      </div>
+
+      <div
+        v-if="linkPop.open"
+        class="link-pop"
+        :style="{ left: linkPos.x + 'px', top: linkPos.y + 'px' }"
+      >
         <div class="hint">插入链接</div>
         <input
           ref="linkInput"
@@ -513,7 +792,12 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="tablePop.open" class="tbl-pop" @keydown.esc.prevent="closeTablePop()">
+      <div
+        v-if="tablePop.open"
+        class="tbl-pop"
+        :style="{ left: tblPos.x + 'px', top: tblPos.y + 'px' }"
+        @keydown.esc.prevent="closeTablePop()"
+      >
         <div class="tbl-head">
           <span class="hint">插入表格</span>
           <span class="tbl-size">{{ tablePop.cols }} × {{ tablePop.rows }}</span>
@@ -535,7 +819,28 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="scrollEl" class="editor-scroll">
-      <div v-if="activeTab" class="paper">
+      <div v-if="activeTab && srcOpen" class="src-pane">
+        <div class="src-head">
+          <b>Markdown 源码</b>
+          <span class="src-meta">{{ srcLines }} 行 · {{ srcChars }} 字 · 直接编辑</span>
+          <div class="spacer"></div>
+          <button class="btn sm" @click="copySrc()">复制</button>
+          <button class="btn sm" @click="toggleSrc()">回到排版</button>
+        </div>
+        <textarea
+          v-model="srcDraft"
+          class="src-body"
+          spellcheck="false"
+          placeholder="从这里直接写 Markdown…"
+          @input="onSrcInput()"
+          @keydown.tab.prevent="srcTab($event)"
+        ></textarea>
+        <div class="src-tip">
+          改的是存进库里的原文（<code>docimg://</code> 是图片引用，别删成空）。停手两秒自动保存，点「回到排版」立刻看效果。
+        </div>
+      </div>
+
+      <div v-else-if="activeTab" class="paper">
         <MilkdownEditor
           :markdown="toEditorMd(activeTab.content)"
           :doc-path="activeTab.path"

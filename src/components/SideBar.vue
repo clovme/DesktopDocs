@@ -10,6 +10,8 @@ import {
   commitRename,
   currentFolder,
   exportDoc,
+  exportDocAsHtml,
+  exportDocAsPdf,
   importDocs,
   move,
   newDoc,
@@ -19,6 +21,7 @@ import {
   rememberTree,
   remove,
   removeMany,
+  refreshTree,
   rename,
   toast,
   toggleDocApi,
@@ -312,7 +315,10 @@ const sortLabel = computed(() => SORTS.find((s) => s.id === sortMode.value)?.lab
 function setSort(id: TreeSort) {
   sortMenu.value = false;
   if (id === sortMode.value) return;
+  // 「使用频率 / 修改时间」要看后端记的计数：先重新拉一次目录再排，
+  // 否则用的是启动时那份旧数，排出来跟没排一样
   rememberTree({ treeSort: id });
+  if (id !== "name") refreshTree().catch(() => {});
 }
 
 /** 文件夹自己没有时间戳，取子树里最新的一篇 */
@@ -857,6 +863,12 @@ function fmtSeen(t: number) {
       </button>
       <button v-if="!ctx.node.isDir" class="it" @click="exportDoc(ctx.node!.path); closeCtx()">
         <Icon name="export" size="sm" />导出 Markdown
+      </button>
+      <button v-if="!ctx.node.isDir" class="it" @click="exportDocAsHtml(ctx.node!.path); closeCtx()">
+        <Icon name="export" size="sm" />导出 HTML（图片内联）
+      </button>
+      <button v-if="!ctx.node.isDir" class="it" @click="exportDocAsPdf(ctx.node!.path); closeCtx()">
+        <Icon name="export" size="sm" />导出 PDF
       </button>
       <button v-if="!ctx.node.isDir && apiOn" class="it" @click="toggleDocApi(ctx.node!.path); closeCtx()">
         <Icon name="api" size="sm" />{{ ctx.node.api ? "关闭接口调用" : "开放接口调用" }}

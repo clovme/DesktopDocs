@@ -4,12 +4,13 @@ import type {
   ApiClient,
   Attachment,
   DataDirs,
+  DocRef,
   GitInfo,
   GitRepoState,
   GitSyncInfo,
   Security,
   Settings,
-  SyncOutcome,
+  SnapshotOutcome,
   TreeNode,
   VaultProbe,
 } from "./types";
@@ -402,6 +403,33 @@ export async function pickSaveMarkdown(defaultName: string): Promise<string | nu
   return typeof picked === "string" ? picked : null;
 }
 
+/** 选择导出位置（HTML 网页 / PDF 文档） */
+export async function pickSaveRich(defaultName: string, kind: "html" | "pdf"): Promise<string | null> {
+  if (!isTauri) return null;
+  const picked = await save({
+    title: kind === "html" ? "导出 HTML" : "导出 PDF",
+    defaultPath: `${defaultName}.${kind}`,
+    filters: [
+      kind === "html"
+        ? { name: "HTML 网页", extensions: ["html", "htm"] }
+        : { name: "PDF 文档", extensions: ["pdf"] },
+    ],
+  });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** 单篇导出成自带样式的 HTML（图片解密后内联） */
+export async function exportDocHtml(path: string, title: string, dest: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("export_doc_html", { path, title, dest });
+}
+
+/** 单篇导出成 PDF（本机 Edge 无头打印） */
+export async function exportDocPdf(path: string, title: string, dest: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("export_doc_pdf", { path, title, dest });
+}
+
 /** 把文本写到任意路径（导出用，不经过文档库） */
 export async function writeTextFile(path: string, content: string): Promise<void> {
   if (!isTauri) return;
@@ -570,6 +598,12 @@ export async function deletePath(path: string): Promise<string[]> {
 export async function listAttachments(): Promise<Attachment[]> {
   if (!isTauri) return [...mem.attach];
   return invoke<Attachment[]>("list_attachments");
+}
+
+/** 这个附件都被哪些文档引用了（按路径排序） */
+export async function attachmentDocs(id: string, name: string): Promise<DocRef[]> {
+  if (!isTauri) return [];
+  return invoke<DocRef[]>("attachment_docs", { id, name });
 }
 
 /** 清理所有零引用的附件，返回被删掉的名称 */
@@ -788,9 +822,9 @@ export async function decryptDb(password: string): Promise<void> {
   await invoke("decrypt_db", { password });
 }
 
-export async function lockDb(): Promise<void> {
+export async function lockDb(keepKey = false): Promise<void> {
   if (!isTauri) return;
-  await invoke("lock_db");
+  await invoke("lock_db", { keepKey });
 }
 
 /* --------------------------- Windows 凭据（记住数据库密码） --------------------------- */
@@ -843,6 +877,21 @@ export async function openExternal(path: string): Promise<void> {
   await invoke("open_path", { path });
 }
 
+/** 打开外部链接：走系统的默认浏览器，不经过「文档库路径」那套解析 */
+export async function openUrl(url: string): Promise<void> {
+  if (!url) return;
+  if (!isTauri) {
+    window.open(url, "_blank", "noopener");
+    return;
+  }
+  try {
+    const opener = await import("@tauri-apps/plugin-opener");
+    await opener.openUrl(url);
+  } catch {
+    await invoke("open_path", { path: url }).catch(() => {});
+  }
+}
+
 export async function vaultStats(): Promise<{
   docs: number;
   size: number;
@@ -868,22 +917,16 @@ export async function defaultVault(): Promise<string> {
 
 /* --------------------------- 数据位置 / Git --------------------------- */
 
-/** 数据文件夹的两个可选位置：用户文档下、程序目录下 */
+/** 数据文件夹固定放在用户文档下的 DesktopDocs */
 export async function dataDirs(): Promise<DataDirs> {
-  if (!isTauri)
-    return {
-      documents: "D:\\Docs\\DesktopDocs",
-      program: "D:\\Apps\\DesktopDocs\\data",
-      programOk: true,
-      programNote: "浏览器演示",
-    };
+  if (!isTauri) return { documents: "D:\\Docs\\DesktopDocs" };
   return invoke<DataDirs>("data_dirs");
 }
 
-/** 按选定的位置把根目录建好（只建根目录，里面若克隆必须是空的） */
-export async function prepareDataDir(location: "documents" | "program"): Promise<string> {
-  if (!isTauri) return location === "program" ? "D:\\Apps\\DesktopDocs\\data" : "D:\\Docs\\DesktopDocs";
-  return invoke<string>("prepare_data_dir", { location });
+/** 把根目录建好（只建根目录，里面若克隆必须是空的） */
+export async function prepareDataDir(): Promise<string> {
+  if (!isTauri) return "D:\\Docs\\DesktopDocs";
+  return invoke<string>("prepare_data_dir", { location: "documents" });
 }
 
 /** 本机有没有装 git */
@@ -900,9 +943,10 @@ export async function gitRepoState(path?: string): Promise<GitRepoState> {
       branch: "main",
       remote: "https://github.com/clovme/DesktopDocsData.git",
       dirty: 0,
-      ahead: 0,
-      behind: 0,
-      commitSubject: "同步 · DESKTOP · 2026-11-29 20:10",
+      snapshots: 3,
+      latestTag: "snap-20261129-2010",
+      pushedTag: "snap-20261129-2010",
+      commitSubject: "备份 · DESKTOP · 2026-11-29 20:10",
       commitTime: Date.now(),
     };
   return invoke<GitRepoState>("git_repo_state", { path: path ?? null });
@@ -914,16 +958,11 @@ export async function gitClone(url: string, path: string): Promise<void> {
   await invoke("git_clone", { url, path });
 }
 
-/** 立即同步：有改动就提交，配了推送就推；没改动跳过 */
-export async function gitSyncNow(): Promise<SyncOutcome> {
-  if (!isTauri) return { ok: true, skipped: true, blocked: false, committed: 0, pushed: false, message: "演示模式：本地没有改动" };
-  return invoke<SyncOutcome>("git_sync_now");
-}
-
-/** 立即拉取（本机有改动先提交） */
-export async function gitPullNow(): Promise<SyncOutcome> {
-  if (!isTauri) return { ok: true, skipped: true, blocked: false, committed: 0, pushed: false, message: "演示模式：已经是最新" };
-  return invoke<SyncOutcome>("git_pull_now");
+/** 立即备份：打一个快照（孤儿提交 + 标签），配了推送就推上去 */
+export async function gitSnapshotNow(): Promise<SnapshotOutcome> {
+  if (!isTauri)
+    return { ok: true, skipped: false, tag: "snap-20261129-2010", files: 42, bytes: 1_234_567, pruned: 0, pushed: true, message: "演示模式：已生成快照" };
+  return invoke<SnapshotOutcome>("git_snapshot_now");
 }
 
 /** 只改仓库地址 */
@@ -932,7 +971,7 @@ export async function gitRemoteSet(url: string): Promise<void> {
   await invoke("git_remote_set", { url });
 }
 
-/** 最近一次自动同步的记录 */
+/** 最近一次自动备份的记录 */
 export async function gitLastSync(): Promise<GitSyncInfo | null> {
   if (!isTauri) return null;
   return invoke<GitSyncInfo | null>("git_last_sync");

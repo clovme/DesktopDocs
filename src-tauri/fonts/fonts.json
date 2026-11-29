@@ -5,8 +5,14 @@
     "kind": "sans",
     "desc": "Noto Sans SC · 界面与正文通用黑体",
     "files": [
-      { "file": "notosanssc-400.woff2", "weight": 400 },
-      { "file": "notosanssc-700.woff2", "weight": 700 }
+      {
+        "file": "notosanssc-400.woff2",
+        "weight": 400
+      },
+      {
+        "file": "notosanssc-700.woff2",
+        "weight": 700
+      }
     ]
   },
   {
@@ -15,8 +21,14 @@
     "kind": "serif",
     "desc": "Noto Serif SC · 长篇阅读的宋体",
     "files": [
-      { "file": "notoserifsc-400.woff2", "weight": 400 },
-      { "file": "notoserifsc-700.woff2", "weight": 700 }
+      {
+        "file": "notoserifsc-400.woff2",
+        "weight": 400
+      },
+      {
+        "file": "notoserifsc-700.woff2",
+        "weight": 700
+      }
     ]
   },
   {
@@ -24,7 +36,12 @@
     "name": "霞鹜文楷",
     "kind": "kai",
     "desc": "LXGW WenKai · 楷体，写作手感更轻",
-    "files": [{ "file": "lxgwwenkai-regular.woff2", "weight": 400 }]
+    "files": [
+      {
+        "file": "lxgwwenkai-regular.woff2",
+        "weight": 400
+      }
+    ]
   },
   {
     "id": "jetbrains-mono",
@@ -32,8 +49,98 @@
     "kind": "mono",
     "desc": "等宽字体 · 代码块与行内代码",
     "files": [
-      { "file": "jetbrainsmono-400.woff2", "weight": 400 },
-      { "file": "jetbrainsmono-700.woff2", "weight": 700 }
+      {
+        "file": "jetbrainsmono-400.woff2",
+        "weight": 400
+      },
+      {
+        "file": "jetbrainsmono-700.woff2",
+        "weight": 700
+      }
     ]
+  },
+  {
+    "id": "harmonyos-sans-sc",
+    "name": "鸿蒙黑体",
+    "kind": "sans",
+    "desc": "HarmonyOS Sans SC · 华为鸿蒙系统字体，界面与正文都看得住",
+    "files": [
+      {
+        "file": "harmonyos-sans-sc-regular.woff2",
+        "weight": 400
+      },
+      {
+        "file": "harmonyos-sans-sc-bold.woff2",
+        "weight": 700
+      }
+    ]
+  },
+  {
+    "id": "ms-yahei",
+    "name": "微软雅黑",
+    "kind": "sans",
+    "desc": "Windows 自带 · 不随安装包分发，没装雅黑的机器自动回落",
+    "files": [],
+    "local": "Microsoft YaHei"
+  },
+  {
+    "id": "ubuntu",
+    "name": "Ubuntu",
+    "kind": "sans",
+    "desc": "Ubuntu 系统字体 · 西文与数字更圆润",
+    "files": [
+      {
+        "file": "ubuntu-regular.ttf",
+        "weight": 400,
+        "format": "truetype"
+      },
+      {
+        "file": "ubuntu-bold.ttf",
+        "weight": 700,
+        "format": "truetype"
+      }
+    ]
+  },
+  {
+    "id": "ubuntu-mono",
+    "name": "Ubuntu Mono",
+    "kind": "mono",
+    "desc": "等宽 · 代码块与行内代码",
+    "files": [
+      {
+        "file": "ubuntu-mono-regular.ttf",
+        "weight": 400,
+        "format": "truetype"
+      },
+      {
+        "file": "ubuntu-mono-bold.ttf",
+        "weight": 700,
+        "format": "truetype"
+      }
+    ]
+  },
+  {
+    "id": "simsun",
+    "name": "宋体",
+    "kind": "serif",
+    "desc": "Windows 自带 · 不随包分发，老版公文与打印常用",
+    "files": [],
+    "local": "SimSun"
+  },
+  {
+    "id": "kaiti",
+    "name": "楷体",
+    "kind": "kai",
+    "desc": "Windows 自带 · 不随包分发，批注与引文常用",
+    "files": [],
+    "local": "KaiTi"
+  },
+  {
+    "id": "consolas",
+    "name": "Consolas",
+    "kind": "mono",
+    "desc": "Windows 自带 · 不随包分发，代码与等宽排版",
+    "files": [],
+    "local": "Consolas"
   }
 ]

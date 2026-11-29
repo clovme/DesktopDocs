@@ -1,4 +1,4 @@
-import { computed, reactive } from "vue";
+import { computed, reactive, ref } from "vue";
 import * as api from "./api";
 import * as el from "./editor";
 import { copyText } from "./clipboard";
@@ -29,8 +29,8 @@ export const app = reactive({
     onboarded: false,
     uiFont: "noto-sans-sc",
     uiSize: 13,
-    accent: "violet",
-    editorFont: "noto-serif-sc",
+    accent: "blue",
+    editorFont: "noto-sans-sc",
     editorSize: 16,
     editorLineHeight: 1.85,
     editorWidth: 760,
@@ -58,7 +58,7 @@ export const app = reactive({
     gitRemote: "",
     gitAutoCommit: true,
     gitAutoPush: true,
-    gitPullOnStart: true,
+    gitKeepSnapshots: 30,
     gitSyncMinutes: 10,
   } as Settings,
   tree: null as TreeNode | null,
@@ -82,8 +82,9 @@ export const app = reactive({
     branch: "",
     remote: "",
     dirty: 0,
-    ahead: 0,
-    behind: 0,
+    snapshots: 0,
+    latestTag: "",
+    pushedTag: "",
     commitSubject: "",
     commitTime: 0,
     lastAt: 0,
@@ -231,17 +232,6 @@ export async function boot() {
     return;
   }
 
-  // 启动拉一次：库还没打开，这时候拉最安全（不会把正在写的 db 拽走）
-  if (app.settings.gitEnabled && app.settings.gitPullOnStart) {
-    try {
-      const o = await api.gitPullNow();
-      if (o.committed || !o.skipped) toast(o.message);
-      if (o.blocked) app.git.lastOk = false;
-    } catch (e) {
-      toast("启动拉取没成功：" + String(e instanceof Error ? e.message : e));
-    }
-  }
-
   await enterVault();
 }
 
@@ -318,6 +308,22 @@ async function loadVault() {
   app.dbReady = true;
 }
 
+/**
+ * 重新把目录 / 附件 / 统计装进界面。
+ * 解锁、加密、解密、换密码之后都要走一遍：这些动作要么清空过界面状态，
+ * 要么换掉了库文件，界面里那份旧列表不能接着用。
+ */
+export async function reloadVault() {
+  // 密文库还没用数据库密码打开时，后端每条命令都会拒绝，别刷错误
+  if (app.dbState === "encrypted" && !app.dbReady) return;
+  try {
+    await loadVault();
+  } catch (e) {
+    console.warn("reload vault failed", e);
+    toast("打开文档库失败：" + String(e instanceof Error ? e.message : e));
+  }
+}
+
 /** 数据库打开之后：装界面、读门锁，再决定停在锁屏还是进工作区 */
 async function afterDbOpen() {
   try {
@@ -360,7 +366,7 @@ export function applyAppearance() {
   const root = document.documentElement;
   const style = root.style;
 
-  root.dataset.accent = s.accent || "violet";
+  root.dataset.accent = s.accent || "blue";
 
   style.setProperty("--sans", fontStack(s.uiFont, "sans"));
   style.setProperty("--mono", fontStack(s.editorMono, "mono"));
@@ -483,6 +489,10 @@ export async function openDoc(path: string, focus = true, mode: "read" | "edit" 
     }
     app.tabs.push({ path, title: titleOf(path), dirty: restored, content });
     if (restored) toast("已恢复未保存的草稿");
+    // 「按使用频率排序」看的就是这个数：后端已经 +1，界面这份也跟着 +1，
+    // 不然要到下次重载目录才反映出来
+    const node = findNode(path);
+    if (node && !node.isDir) node.opens = (node.opens ?? 0) + 1;
   }
   app.active = path;
   app.selected = path;
@@ -699,8 +709,7 @@ function safeFileName(name: string) {
 }
 
 /** 把指定文档导出为 .md 文件到用户选的位置，图片落到同级 assets/（库里原件不动） */
-export async function exportDoc(path?: string) {
-  const t = path && path !== activeTab.value?.path ? null : activeTab.value;
+export async function exportDoc(path?: string) {  const t = path && path !== activeTab.value?.path ? null : activeTab.value;
   const target = path ?? t?.path;
   if (!target) {
     toast("先打开一篇文档");
@@ -738,6 +747,71 @@ export async function exportDoc(path?: string) {
   toast(map.size ? `已导出 Markdown 与 ${map.size} 张图片` : "已导出 Markdown");
 }
 
+/** 当前（或指定）文档先落盘，再返回它可用的 path / title / 文件名 */
+async function prepareExport(path?: string) {
+  const target = path ?? activeTab.value?.path;
+  if (!target) {
+    toast("先打开一篇文档");
+    return null;
+  }
+  const tab = app.tabs.find((x) => x.path === target);
+  if (tab?.dirty) {
+    // 导的是别的标签时也要先落盘，不然导出的还是上一次保存的内容
+    if (app.active === target) await saveActive(true);
+    else {
+      await api.writeDoc(target, tab.content);
+      tab.dirty = false;
+    }
+  }
+  const title = tab?.title || titleOf(target);
+  return { path: target, title, base: safeFileName(title.replace(/\.md$/i, "")) };
+}
+
+/** 正在进行的导出（后台线程跑，界面照常能用；进度条靠后端 export-progress 事件推） */
+export const exportJob = ref<null | { kind: "html" | "pdf"; stage: string; pct: number }>(null);
+
+/** 导出为 HTML（单文件，图片内联，可直接发给人看） */
+export async function exportDocAsHtml(path?: string) {
+  if (exportJob.value) {
+    toast("上一份还在导出，等它完成再导");
+    return;
+  }
+  const doc = await prepareExport(path);
+  if (!doc) return;
+  const dest = await api.pickSaveRich(doc.base, "html");
+  if (!dest) return;
+  exportJob.value = { kind: "html", stage: "准备导出", pct: 2 };
+  try {
+    await api.exportDocHtml(doc.path, doc.title, dest);
+    toast("已导出 HTML，图片已内联");
+  } catch (e) {
+    toast(`导出 HTML 失败：${e}`);
+  } finally {
+    exportJob.value = null;
+  }
+}
+
+/** 导出为 PDF（本机 Edge 无头打印，A4、无页眉页脚） */
+export async function exportDocAsPdf(path?: string) {
+  if (exportJob.value) {
+    toast("上一份还在导出，等它完成再导");
+    return;
+  }
+  const doc = await prepareExport(path);
+  if (!doc) return;
+  const dest = await api.pickSaveRich(doc.base, "pdf");
+  if (!dest) return;
+  exportJob.value = { kind: "pdf", stage: "准备导出", pct: 2 };
+  try {
+    await api.exportDocPdf(doc.path, doc.title, dest);
+    toast("已导出 PDF");
+  } catch (e) {
+    toast(`导出 PDF 失败：${e}`);
+  } finally {
+    exportJob.value = null;
+  }
+}
+
 /** 把当前文档复制成同目录的副本并打开 */
 export async function duplicateActive() {
   const t = activeTab.value;
@@ -772,6 +846,9 @@ export async function newFolder(folder = currentFolder()) {
   while (findNode(folder ? `${folder}/${name}` : name)) name = `${base} ${++i}`;
   const path = await api.createDir(folder, name);
   await refreshTree();
+  // 新建的文件夹直接成为当前目录：接着「新建文档」「导入」都落在它里面，
+  // 不用再点一下把它选中（侧栏那边也会把它展开并高亮）
+  app.selected = path;
   // 同样不发弹框，直接进入改名状态
   app.renaming = path;
 }
@@ -1053,6 +1130,7 @@ export function dbUnlocked() {
 /** 读库里的门锁（访问密码 / 密保）并同步到界面状态；库必须已经打开 */
 export async function refreshSecurity(): Promise<Security | null> {
   const s = await api.securityGet().catch(() => null);
+  if (s) cachedSecurity = s;
   app.hasKey = !!s?.accessHash;
   app.hasRecovery = !!s?.recHash;
   app.recoveryQuestion = s?.recQuestion ?? "";
@@ -1082,9 +1160,24 @@ export async function refreshKeyState(): Promise<VaultProbe | null> {
   return probe;
 }
 
-/** 校验访问密码（库得是打开状态） */
+/** 最近一次读到的门锁记录（库关着时校验密码就靠它，不然会被误判成密码错） */
+let cachedSecurity: Security | null = null;
+
+/** 校验访问密码；库没打开时先自己把连接找回来，再拿门锁记录比 */
 export async function verifyAccess(pwd: string) {
-  const s = await api.securityGet().catch(() => null);
+  let s = await api.securityGet().catch(() => null);
+  if (!s && app.dbState === "encrypted") {
+    // 锁屏时后端连接是关着的：先用这台机器记住的数据库密码把库重开一次
+    if (await unlockFromCredential().catch(() => false)) {
+      s = await api.securityGet().catch(() => null);
+    }
+    if (!s && cachedSecurity) {
+      // 连不上库但门锁记录在手上：就地比哈希，别把「读不到」当成「密码错」
+      s = cachedSecurity;
+      const ok = b64(await pbkdf2(pwd, s.accessSalt ?? "", s.accessIter ?? ITER)) === s.accessHash;
+      return ok;
+    }
+  }
   if (!s?.accessSalt || !s.accessHash) return false;
   return b64(await pbkdf2(pwd, s.accessSalt, s.accessIter ?? ITER)) === s.accessHash;
 }
@@ -1180,25 +1273,41 @@ export async function resetAccessByRecovery(answer: string, newPwd: string) {
 
 /* --------------------------- 数据库密码（凭据 + rekey） --------------------------- */
 
+/** 把数据库密码记进这台电脑的凭据管理器；存不下就明说，别让用户下次干瞪眼 */
+async function rememberDbPassword(pwd: string): Promise<boolean> {
+  try {
+    await api.credSet(pwd);
+    app.credSaved = true;
+    return true;
+  } catch (e) {
+    app.credSaved = false;
+    toast("这台电脑没记下数据库密码：" + String(e instanceof Error ? e.message : e) + " · 下次启动要手输");
+    return false;
+  }
+}
+
 /**
  * 给明文库设数据库密码：整库加密，口令同时记进这台电脑的凭据管理器。
  * 加密后「删掉任何文件都不会露出明文」——密码只在你脑子里和系统凭据里。
  */
 export async function setDbPassword(pwd: string, remember = true) {
   if (pwd.length < 8) throw new Error("数据库密码至少 8 位");
-  if (app.dbState === "encrypted") throw new Error("库已经是加密的，换密码请用「更换」");
+  // 只看当前这个文件夹的库文件头：全局 dbState 可能被上一次自动开库的探测覆盖过，不能拿来当依据
+  const probe = await api.vaultProbe(app.settings.vaultPath || undefined).catch(() => null);
+  const already = probe ? probe.dbState === "encrypted" : app.dbState === "encrypted";
+  if (already) throw new Error("库已经是加密的，换密码请用「更换」");
   await api.encryptDb(pwd);
   dbPassword = pwd;
   app.hasDbKey = true;
   app.dbState = "encrypted";
   app.dbReady = true;
   if (remember) {
-    await api.credSet(pwd).catch(() => {});
-    app.credSaved = true;
+    await rememberDbPassword(pwd);
   } else {
     await api.credClear().catch(() => {});
     app.credSaved = false;
   }
+  await reloadVault();
   toast(remember ? "文档库已加密 · 密码也记在这台电脑上" : "文档库已加密 · 这台电脑没有记密码");
 }
 
@@ -1210,12 +1319,12 @@ export async function changeDbPassword(oldPwd: string, newPwd: string, remember 
   app.dbState = "encrypted";
   app.hasDbKey = true;
   if (remember) {
-    await api.credSet(newPwd).catch(() => {});
-    app.credSaved = true;
+    await rememberDbPassword(newPwd);
   } else {
     await api.credClear().catch(() => {});
     app.credSaved = false;
   }
+  await reloadVault();
   toast("数据库密码已更换 · 整库已重新加密");
 }
 
@@ -1227,6 +1336,7 @@ export async function clearDbPassword(oldPwd: string) {
   app.credSaved = false;
   app.hasDbKey = false;
   app.dbState = "plain";
+  await reloadVault();
   toast("数据库密码已清除 · 库已转回明文，任何人拿到文件都能直接打开");
 }
 
@@ -1238,8 +1348,7 @@ export async function unlockWithDbPassword(pwd: string) {
   app.dbState = "encrypted";
   app.hasDbKey = true;
   if (!app.credSaved) {
-    await api.credSet(pwd).catch(() => {});
-    app.credSaved = true;
+    await rememberDbPassword(pwd);
   }
   await refreshSecurity();
 }
@@ -1292,6 +1401,8 @@ export async function chooseOnboardVault(dir: string) {
   app.settings.recentVaults = [dir, ...app.settings.recentVaults.filter((v) => v !== dir)].slice(0, 5);
   await api.saveSettings(app.settings);
   dbPassword = null;
+  // 换了文件夹：上一把库的「已打开」不能算数，等这里重新拿到钥匙再说
+  app.dbReady = false;
   await refreshKeyState();
 }
 
@@ -1308,22 +1419,25 @@ export async function restartOnboarding() {
 }
 
 /** 首次配置收尾：落主题、标记已完成，再按库状态进工作区 / 锁屏 */
-export async function completeOnboarding(theme: "light" | "dark") {
+export async function completeOnboarding(theme: "light" | "dark", accessVerified = false) {
   app.settings.theme = theme;
   app.settings.onboarded = true;
   applyTheme(theme);
   await api.saveSettings(app.settings);
 
-  if (!app.dbReady && app.settings.vaultPath) {
+  // 配置走完把首页数据重新装一遍：不重装的话左侧是空的，还得手动点「重载数据」
+  if (app.settings.vaultPath && (app.dbState !== "encrypted" || app.dbReady)) {
     try {
       await loadVault();
       await refreshSecurity();
+      await refreshGit();
     } catch (e) {
       console.warn("onboarding load vault failed", e);
     }
   }
 
-  if (app.hasKey) {
+  // 刚才在引导里亲手输过访问密码（或刚设完），就不用再锁一次让人重输
+  if (app.hasKey && !accessVerified) {
     app.locked = true;
     app.view = "lock";
     return;
@@ -1342,6 +1456,9 @@ export async function unlockAccess(pwd: string): Promise<boolean> {
   if (!ok) return false;
   app.locked = false;
   app.view = "workspace";
+  // 锁定时目录 / 附件 / 统计都被清空了，进门之后必须重新装一遍，
+  // 否则左侧是空的（库本身没问题，只是界面没再问后端要一次）
+  await reloadVault();
   if (app.settings.lastDoc && fileExists(app.settings.lastDoc)) {
     await openDoc(app.settings.lastDoc, false);
   }
@@ -1358,10 +1475,10 @@ export async function lockNow() {
   if (!app.hasKey && !app.hasDbKey) return;
   if (app.dbState === "encrypted") {
     await saveAll();
-    await api.lockDb().catch(() => {});
+    // 有访问密码：后端只关连接、口令留在内存，解锁时读门锁才打得开库
+    // 没有访问密码：口令一起丢掉，否则「锁定」点一下就能被静默重连，等于没锁
+    await api.lockDb(!!app.hasKey).catch(() => {});
     app.dbReady = false;
-    // 没有访问密码时，锁屏只能用数据库密码兜底：内存里的口令也一起丢掉，
-    // 否则「锁定」点一下就能被静默重连，等于没锁
     if (!app.hasKey) dbPassword = null;
   }
   app.tabs = [];
@@ -1393,8 +1510,9 @@ export async function refreshGit() {
   if (!app.settings.gitEnabled) {
     app.git.isRepo = false;
     app.git.dirty = 0;
-    app.git.ahead = 0;
-    app.git.behind = 0;
+    app.git.snapshots = 0;
+    app.git.latestTag = "";
+    app.git.pushedTag = "";
     app.git.remote = "";
     return;
   }
@@ -1406,8 +1524,9 @@ export async function refreshGit() {
     app.git.branch = st.branch;
     app.git.remote = st.remote;
     app.git.dirty = st.dirty;
-    app.git.ahead = st.ahead;
-    app.git.behind = st.behind;
+    app.git.snapshots = st.snapshots;
+    app.git.latestTag = st.latestTag;
+    app.git.pushedTag = st.pushedTag;
     app.git.commitSubject = st.commitSubject;
     app.git.commitTime = st.commitTime;
     const last = await api.gitLastSync().catch(() => null);
@@ -1421,48 +1540,23 @@ export async function refreshGit() {
   }
 }
 
-/** 立即同步：没改动就跳过，有改动就提交（开了推送再推） */
-export async function syncNow(): Promise<void> {
+/** 立即备份：打一个快照（孤儿提交 + 标签），开了推送就推上去 */
+export async function snapshotNow(): Promise<void> {
   if (app.git.busy) return;
   app.git.busy = true;
   try {
-    const o = await api.gitSyncNow();
+    const o = await api.gitSnapshotNow();
     app.git.lastOk = o.ok;
     app.git.lastMsg = o.message;
     app.git.lastAt = Date.now();
-    toast(o.skipped ? "本地没有改动，已跳过" : o.message);
+    toast(o.skipped ? "内容没变，这次没有新快照" : o.message);
     await refreshGit();
   } catch (e) {
     const msg = String(e instanceof Error ? e.message : e);
     app.git.lastOk = false;
     app.git.lastMsg = msg;
     app.git.lastAt = Date.now();
-    toast("同步失败：" + msg);
-  } finally {
-    app.git.busy = false;
-  }
-}
-
-/** 立即拉取（本机有改动会先自动提交） */
-export async function pullNow(): Promise<void> {
-  if (app.git.busy) return;
-  app.git.busy = true;
-  try {
-    const o = await api.gitPullNow();
-    app.git.lastOk = o.ok;
-    app.git.lastMsg = o.message;
-    app.git.lastAt = Date.now();
-    toast(o.message);
-    // 工作区里的 library.db 被换过了：目录与附件列表按新库重读
-    await refreshTree();
-    await refreshAttachments();
-    await refreshGit();
-  } catch (e) {
-    const msg = String(e instanceof Error ? e.message : e);
-    app.git.lastOk = false;
-    app.git.lastMsg = msg;
-    app.git.lastAt = Date.now();
-    toast("拉取失败：" + msg);
+    toast("备份失败：" + msg);
   } finally {
     app.git.busy = false;
   }

@@ -1,12 +1,17 @@
-// DesktopDocs · Git 同步
+// DesktopDocs · Git 备份（快照）
 //
 // 只用系统里装好的 git（Git for Windows），不内置 libgit2：
 // 私有库的认证交给 git 自己的凭据管理器（GCM 弹窗），应用里不碰账号密码。
 //
-// 提交范围是整个数据文件夹：library.db、documents/、attachments/ 以及缓存，
-// 不写 .gitignore。唯一排除的是 SQLite 的 -wal / -shm / -journal 伴随文件——
-// 它们随进程生灭，被别的机器取走只会把库弄坏，所以写在 .git/info/exclude 里
-// （仓库私有，不进工作区、不跟着库走）。
+// 模式：不做分支、不做合并。每次备份 = 一个孤儿提交（无父提交）+ 一个标签
+//   git add -A → write-tree → commit-tree（无 -p）→ tag snap-时间 → push refs/tags/<tag>
+// 不推进任何分支，所以远端永远不会出现「被抢先」「合并冲突」这种事；
+// 超过保留数量的旧标签会本地与远端一起删掉，再 gc 释放对象。
+//
+// 范围是整个数据文件夹：library.db、documents/、attachments/，
+// 排除 SQLite 的 -wal / -shm / -journal（随进程生灭，跨机器会弄坏库）
+// 和 .desktopdocs/cache/（打开附件时解出来的明文副本，绝不能上传）。
+// 排除规则写进 .git/info/exclude（仓库私有，不进工作区、不跟着库走）。
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -37,23 +42,31 @@ pub struct GitRepoState {
     pub branch: String,
     pub remote: String,
     pub dirty: u32,
-    pub ahead: u32,
-    pub behind: u32,
+    /// 快照标签数量
+    pub snapshots: u32,
+    /// 最新的快照标签
+    pub latest_tag: String,
+    /// 已经推到远端的那个标签（用来判断「还有没推的快照」）
+    pub pushed_tag: String,
     pub commit_subject: String,
     pub commit_time: i64,
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct SyncOutcome {
-    /// 整体成功（含「没改动跳过」）
+pub struct SnapshotOutcome {
+    /// 整体成功（含「内容没变，跳过」）
     pub ok: bool,
-    /// 本地没有改动、也没东西可推，这次直接跳过
+    /// 内容与上一个快照完全一致，这次没有生成新快照
     pub skipped: bool,
-    /// 被人抢先了：云端有本机没有的提交，已停手
-    pub blocked: bool,
-    /// 这次提交了多少处改动
-    pub committed: u32,
+    /// 新快照的标签名，形如 snap-20261129-0812
+    pub tag: String,
+    /// 快照里的文件数
+    pub files: u32,
+    /// 快照总字节（密文原样，不压缩）
+    pub bytes: u64,
+    /// 按保留策略顺手删掉的旧快照数量
+    pub pruned: u32,
     pub pushed: bool,
     pub message: String,
 }
@@ -289,9 +302,9 @@ fn write_exclude(dir: &Path) {
         return;
     }
     let file = info_dir.join("exclude");
-    let want = "# 文档笔记：SQLite 的临时伴随文件，跨机器同步会弄坏库\n*-wal\n*-shm\n*-journal\n*.db.lock\n";
+    let want = "# 文档笔记：SQLite 的临时伴随文件，跨机器同步会弄坏库\n*-wal\n*-shm\n*-journal\n*.db.lock\n\n# 打开附件时解密出来的明文副本，绝不能进仓库\n.desktopdocs/cache/\ncache/\n";
     let cur = std::fs::read_to_string(&file).unwrap_or_default();
-    if cur.contains("*-wal") {
+    if cur.contains("*-wal") && cur.contains(".desktopdocs/cache") {
         return;
     }
     let mut body = cur;
@@ -328,31 +341,41 @@ fn dirty_count(dir: &Path) -> Result<u32, String> {
     Ok(count_lines(&out))
 }
 
-fn upstream(dir: &Path) -> Option<String> {
-    run(Some(dir), &["rev-parse", "--abbrev-ref", "@{u}"], Duration::from_secs(20))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+/// 工作区相对 HEAD 的改动数（没提交过的改动才算）
+pub fn dirty_now(dir: &Path) -> u32 {
+    dirty_count(dir).unwrap_or(0)
 }
 
-fn ahead_behind(dir: &Path) -> (u32, u32) {
-    if upstream(dir).is_none() {
-        return (0, 0);
-    }
-    match run(Some(dir), &["rev-list", "--left-right", "--count", "HEAD...@{u}"], Duration::from_secs(30)) {
-        Ok(s) => {
-            let parts: Vec<&str> = s.split_whitespace().collect();
-            if parts.len() == 2 {
-                (
-                    parts[0].parse().unwrap_or(0),
-                    parts[1].parse().unwrap_or(0),
-                )
-            } else {
-                (0, 0)
-            }
-        }
-        Err(_) => (0, 0),
-    }
+/// HEAD 当前指向的树。仓库还没提交过（HEAD 未出生）时返回 None
+fn head_tree(dir: &Path) -> Option<String> {
+    run(
+        Some(dir),
+        &["rev-parse", "--verify", "-q", "HEAD^{tree}"],
+        Duration::from_secs(20),
+    )
+    .ok()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty())
+}
+
+/// 让 HEAD 挪到这个提交上。不做这一步，工作区永远相对「空 HEAD」比对，
+/// 所有文件都算未提交 —— 界面上的「未备份」提示图标就一直亮着。
+fn set_head(dir: &Path, rev: &str) {
+    let _ = run(Some(dir), &["update-ref", "HEAD", rev], Duration::from_secs(40));
+}
+
+/// 仓库配了远端没有
+pub fn has_remote(dir: &Path) -> bool {
+    run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20))
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// 本机最新快照的标签已经推过没有（推过就返回 None，等于跳过）
+fn pushed_tag(dir: &Path) -> String {
+    run(Some(dir), &["config", "--get", "ddc.pushed"], Duration::from_secs(20))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 pub fn state(dir: &Path) -> GitRepoState {
@@ -369,10 +392,22 @@ pub fn state(dir: &Path) -> GitRepoState {
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     st.dirty = dirty_count(dir).unwrap_or(0);
-    let (a, b) = ahead_behind(dir);
-    st.ahead = a;
-    st.behind = b;
-    if let Ok(s) = run(Some(dir), &["log", "-1", "--pretty=format:%s%n%ct"], Duration::from_secs(20)) {
+
+    // 快照模式：状态全看标签，不看分支的领先 / 落后
+    let tags = snapshots(dir);
+    st.snapshots = tags.len() as u32;
+    st.latest_tag = tags.first().cloned().unwrap_or_default();
+    st.pushed_tag = pushed_tag(dir);
+    let rev = if st.latest_tag.is_empty() {
+        "HEAD".to_string()
+    } else {
+        st.latest_tag.clone()
+    };
+    if let Ok(s) = run(
+        Some(dir),
+        &["log", "-1", "--pretty=format:%s%n%ct", &rev],
+        Duration::from_secs(20),
+    ) {
         let mut it = s.lines();
         st.commit_subject = it.next().unwrap_or("").trim().to_string();
         st.commit_time = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
@@ -382,7 +417,6 @@ pub fn state(dir: &Path) -> GitRepoState {
 
 /* ------------------------------- 克隆 ------------------------------- */
 
-/// 把远端仓库克隆到 target（target 必须不存在或为空）
 pub fn clone(url: &str, target: &Path) -> Result<(), String> {
     if target.exists() {
         let empty = std::fs::read_dir(target)
@@ -405,8 +439,18 @@ pub fn clone(url: &str, target: &Path) -> Result<(), String> {
         Duration::from_secs(900),
     )?;
 
-    // 空仓库克隆下来没有分支：先定到 main，否则第一次提交会漂
-    if let Ok(s) = run(Some(target), &["symbolic-ref", "--short", "HEAD"], Duration::from_secs(20)) {
+    // 快照仓库里没有可检出的分支：直接把最新的快照标签检出到工作区，
+    // 否则克隆下来是个空文件夹，换机器就白克隆了。
+    if let Some(tag) = latest_snapshot(target) {
+        if let Err(e) = run(
+            Some(target),
+            &["checkout", "-f", &format!("tags/{tag}")],
+            Duration::from_secs(600),
+        ) {
+            return Err(format!("克隆成功，但检出最新快照 {tag} 失败：{e}"));
+        }
+    } else if let Ok(s) = run(Some(target), &["symbolic-ref", "--short", "HEAD"], Duration::from_secs(20)) {
+        // 空仓库克隆下来没有分支：先定到 main，否则第一次提交会漂
         if s.trim().is_empty() {
             let _ = run(Some(target), &["symbolic-ref", "HEAD", "refs/heads/main"], Duration::from_secs(20));
         }
@@ -416,187 +460,272 @@ pub fn clone(url: &str, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/* ------------------------------- 提交 / 推送 ------------------------------- */
+/* --------------------------- 快照：孤儿提交 + 标签 --------------------------- */
 
-fn commit_all(dir: &Path, message: &str) -> Result<(u32, bool), String> {
-    let n = dirty_count(dir)?;
-    if n == 0 {
-        return Ok((0, false));
+const TAG_PREFIX: &str = "snap-";
+
+/// 本机时间戳（UTC+8），给标签名用：20261129-0812
+fn local_stamp() -> String {
+    let text = local_time_text(); // "2026-11-29 08:12"
+    let mut digits = String::new();
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else if c == ' ' && !digits.is_empty() {
+            out.push_str(&digits);
+            out.push('-');
+            digits.clear();
+        }
     }
-    run(Some(dir), &["add", "-A"], Duration::from_secs(120))?;
-    ensure_identity(dir);
-    match run(Some(dir), &["commit", "-m", message], Duration::from_secs(180)) {
-        Ok(_) => Ok((n, true)),
-        Err(e) => {
-            if e.to_lowercase().contains("nothing to commit") {
-                Ok((0, false))
-            } else {
-                Err(e)
+    out.push_str(&digits);
+    out
+}
+
+/// 所有快照标签，新的在前
+fn snapshots(dir: &Path) -> Vec<String> {
+    run(
+        Some(dir),
+        &[
+            "for-each-ref",
+            "--sort=-creatordate",
+            "--format=%(refname:short)",
+            "refs/tags/snap-*",
+        ],
+        Duration::from_secs(30),
+    )
+    .map(|s| {
+        s.lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+pub fn latest_snapshot(dir: &Path) -> Option<String> {
+    snapshots(dir).into_iter().next()
+}
+
+fn tag_exists(dir: &Path, tag: &str) -> bool {
+    run(
+        Some(dir),
+        &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{tag}")],
+        Duration::from_secs(20),
+    )
+    .is_ok()
+}
+
+fn unique_tag(dir: &Path) -> String {
+    let base = format!("{TAG_PREFIX}{}", local_stamp());
+    if !tag_exists(dir, &base) {
+        return base;
+    }
+    for n in 2..1000 {
+        let t = format!("{base}-{n}");
+        if !tag_exists(dir, &t) {
+            return t;
+        }
+    }
+    format!("{base}-{}", std::process::id())
+}
+
+/// 快照里有多少文件、多大（密文原样，不做任何压缩）
+fn tree_stats(dir: &Path, tree: &str) -> (u32, u64) {
+    let out = run(
+        Some(dir),
+        &["ls-tree", "-r", "-l", tree],
+        Duration::from_secs(180),
+    )
+    .unwrap_or_default();
+    let mut files = 0u32;
+    let mut bytes = 0u64;
+    for line in out.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        files += 1;
+        let head = line.split('\t').next().unwrap_or("");
+        let parts: Vec<&str> = head.split_whitespace().collect();
+        if parts.len() >= 4 {
+            if let Ok(n) = parts[3].parse::<u64>() {
+                bytes += n;
             }
         }
     }
+    (files, bytes)
 }
 
-/// 推之前先 fetch：云端有本机没有的提交就停手，绝不覆盖别人的
-fn push(dir: &Path) -> Result<bool, String> {
-    let has_remote = run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20))
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    if !has_remote {
-        return Err("这个仓库还没配远端地址，先在设置里填仓库地址。".to_string());
+fn human_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / 1048576.0)
+    } else {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
     }
-    if upstream(dir).is_none() {
-        run(
-            Some(dir),
-            &["push", "-u", "origin", "HEAD"],
-            Duration::from_secs(600),
-        )?;
-        return Ok(true);
-    }
-    run(Some(dir), &["fetch", "--quiet", "origin"], Duration::from_secs(600))?;
-    let behind = {
-        let (_, b) = ahead_behind(dir);
-        b
-    };
-    if behind > 0 {
-        return Err(format!(
-            "BEHIND:{behind}",
-        ));
-    }
-    run(Some(dir), &["push"], Duration::from_secs(600))?;
-    Ok(true)
 }
 
-fn split_behind(msg: &str) -> Option<u32> {
-    msg.strip_prefix("BEHIND:").and_then(|n| n.trim().parse::<u32>().ok())
-}
-
-/// 一条龙：有改动就提交，配了推送就推；没改动直接跳过
-pub fn sync(dir: &Path, push_enabled: bool, message: &str) -> Result<SyncOutcome, String> {
-    if !is_repo(dir) {
-        return Err("这个数据文件夹还不是 git 仓库。在「设置 › 同步」里重新配置一次。".to_string());
+/// 保留最近 keep 个快照，多出来的本地删标签、远端删引用，再 gc 掉对象
+fn prune(dir: &Path, keep: u32, push_enabled: bool) -> u32 {
+    if keep == 0 {
+        return 0;
     }
-    ensure_repo(dir, "")?;
-
-    let (n, committed) = commit_all(dir, message)?;
-    let mut out = SyncOutcome {
-        ok: true,
-        committed: n,
-        ..Default::default()
-    };
-    if !committed {
-        let (ahead, _) = ahead_behind(dir);
-        if !push_enabled || ahead == 0 {
-            out.skipped = true;
-            out.message = "本地没有改动，跳过这次同步".to_string();
-            return Ok(out);
-        }
+    let all = snapshots(dir);
+    if all.len() <= keep as usize {
+        return 0;
+    }
+    let old: Vec<String> = all.into_iter().skip(keep as usize).collect();
+    for t in &old {
+        let _ = run(Some(dir), &["tag", "-d", t], Duration::from_secs(30));
     }
     if push_enabled {
-        match push(dir) {
-            Ok(true) => {
-                out.pushed = true;
-                out.message = if committed {
-                    format!("已提交 {n} 处改动并推送到云端")
-                } else {
-                    "已把本机领先的提交推上去".to_string()
-                };
-            }
-            Ok(false) => {
-                out.ok = false;
-                out.message = "没能推送（远端没有接受这次推送）".to_string();
-            }
-            Err(e) => {
-                if let Some(behind) = split_behind(&e) {
-                    out.ok = false;
-                    out.blocked = true;
-                    out.message = format!(
-                        "云端多出 {behind} 个本机没有的提交，多半是另一台机器刚写过。已经停手，没有覆盖。先点「立即拉取」，拉下来再决定。"
-                    );
-                    return Ok(out);
-                }
-                return Err(e);
-            }
+        let mut args: Vec<&str> = vec!["push", "origin", "--delete"];
+        for t in &old {
+            args.push(t.as_str());
         }
-    } else {
-        out.message = format!("已提交 {n} 处改动（没开自动推送）");
+        let _ = run(Some(dir), &args, Duration::from_secs(600));
     }
-    Ok(out)
+    let _ = run(
+        Some(dir),
+        &["gc", "--prune=now", "--quiet"],
+        Duration::from_secs(900),
+    );
+    old.len() as u32
 }
 
-/* ------------------------------- 拉取 ------------------------------- */
-
-pub fn pull(dir: &Path) -> Result<SyncOutcome, String> {
+/// 一次备份 = 一个孤儿提交 + 一个标签。不推进任何分支，所以永远不会有冲突，
+/// 也没有「版本 1 / 版本 2」这种概念：每次推上去都是一个独立的、不可变的新东西。
+pub fn snapshot(
+    dir: &Path,
+    push_enabled: bool,
+    keep: u32,
+    message: &str,
+) -> Result<SnapshotOutcome, String> {
     if !is_repo(dir) {
-        return Err("这个数据文件夹还不是 git 仓库。先在「设置 › 同步」里配置仓库地址。".to_string());
+        return Err("这个数据文件夹还不是 git 仓库。在「设置 › 备份」里配置仓库地址。".to_string());
     }
     ensure_repo(dir, "")?;
-    let has_remote = run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20))
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    if !has_remote {
-        return Err("这个仓库还没配远端地址。".to_string());
-    }
-    if upstream(dir).is_none() {
-        // 还没有跟踪分支：拉一次远端默认分支
-        run(Some(dir), &["fetch", "--quiet", "origin"], Duration::from_secs(600))?;
-        let head = run(Some(dir), &["symbolic-ref", "--short", "HEAD"], Duration::from_secs(20))
+
+    let dirty = dirty_count(dir)?;
+    // 老仓库可能把「打开附件时解出来的明文缓存」提交过：先摘出索引，文件仍留在磁盘上
+    let _ = run(
+        Some(dir),
+        &["rm", "-r", "--cached", "--ignore-unmatch", ".desktopdocs/cache"],
+        Duration::from_secs(120),
+    );
+    run(Some(dir), &["add", "-A"], Duration::from_secs(300))?;
+    let tree = run(Some(dir), &["write-tree"], Duration::from_secs(180))?
+        .trim()
+        .to_string();
+
+    let mut out = SnapshotOutcome {
+        ok: true,
+        ..Default::default()
+    };
+    // 变化检测直接看 HEAD：本地提交过之后，工作区干净 = 没有新东西
+    let prev = head_tree(dir).or_else(|| {
+        latest_snapshot(dir)
+            .and_then(|t| {
+                run(
+                    Some(dir),
+                    &["rev-parse", &format!("{t}^{{tree}}")],
+                    Duration::from_secs(30),
+                )
+                .ok()
+            })
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "main".to_string());
-        let _ = run(
-            Some(dir),
-            &["branch", "--set-upstream-to", &format!("origin/{head}")],
-            Duration::from_secs(30),
-        );
-        if upstream(dir).is_none() {
-            let mut out = SyncOutcome::default();
-            out.ok = true;
-            out.message = "云端还没有提交，本地是第一个版本".to_string();
-            return Ok(out);
+    });
+
+    if prev.as_deref() == Some(tree.as_str()) {
+        out.skipped = true;
+        out.tag = latest_snapshot(dir).unwrap_or_default();
+        // 老仓库的 HEAD 可能还停在「未出生」状态：对齐到最新快照，提示图标才会灭
+        if !out.tag.is_empty() {
+            set_head(dir, &out.tag);
         }
+        out.message = "内容跟上一个快照一模一样，这次没有生成新的".to_string();
+        return Ok(out);
     }
-
-    // 本机有改动就先提交，别让 pull 因为脏工作区直接失败
-    let (n, committed) = commit_all(dir, "同步前自动提交本机改动")?;
-    run(Some(dir), &["fetch", "--quiet", "origin"], Duration::from_secs(600))?;
-    let (_, behind) = ahead_behind(dir);
-
-    if behind == 0 {
-        let mut out = SyncOutcome {
-            ok: true,
-            committed: n,
-            ..Default::default()
-        };
-        out.skipped = !committed;
-        out.message = if committed {
-            "本机改动已提交；云端没有新内容".to_string()
-        } else {
-            "已经是最新，没有需要拉的".to_string()
-        };
+    if prev.is_none() && dirty == 0 {
+        out.skipped = true;
+        out.message = "还没有可以备份的改动".to_string();
         return Ok(out);
     }
 
-    // 先试快进；不行再普通合并；冲突就回滚，绝不留下半截
-    let up = upstream(dir).unwrap_or_else(|| "@{u}".to_string());
-    if run(Some(dir), &["merge", "--ff-only", &up], Duration::from_secs(180)).is_err() {
-        if run(Some(dir), &["merge", "--no-edit", &up], Duration::from_secs(180)).is_err() {
-            let _ = run(Some(dir), &["merge", "--abort"], Duration::from_secs(120));
-            return Err(
-                "云端和本机都改过同一份文件（多半是 library.db 这种二进制），git 合不了。这次拉取已经回滚，库还是原来的样子。需要人工决定保留哪边。"
-                    .to_string(),
-            );
-        }
+    let commit = run(
+        Some(dir),
+        &["commit-tree", &tree, "-m", message],
+        Duration::from_secs(180),
+    )?
+    .trim()
+    .to_string();
+    if commit.is_empty() {
+        return Err("生成快照提交失败".to_string());
     }
-    let mut out = SyncOutcome {
-        ok: true,
-        committed: n,
-        ..Default::default()
-    };
-    out.message = format!("已拉取 {behind} 个提交");
+
+    let tag = unique_tag(dir);
+    run(Some(dir), &["tag", &tag, &commit], Duration::from_secs(40))?;
+    // 提交完把 HEAD 挪过来：工作区立刻变干净，界面不再显示「未备份」
+    set_head(dir, &commit);
+
+    let (files, bytes) = tree_stats(dir, &tree);
+    out.tag = tag.clone();
+    out.files = files;
+    out.bytes = bytes;
+
+    if push_enabled {
+        let has_remote = run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20))
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has_remote {
+            return Err("这个仓库还没配远端地址，先在设置里填仓库地址。".to_string());
+        }
+        run(
+            Some(dir),
+            &["push", "origin", &format!("refs/tags/{tag}")],
+            Duration::from_secs(900),
+        )?;
+        out.pushed = true;
+        let _ = run(Some(dir), &["config", "ddc.pushed", &tag], Duration::from_secs(30));
+    }
+
+    out.pruned = prune(dir, keep, push_enabled);
+    out.message = format!("已生成快照 {tag}：{files} 个文件，{}", human_size(bytes));
+    if out.pushed {
+        out.message.push_str("；已推到远端");
+    }
+    if out.pruned > 0 {
+        out.message.push_str(&format!("；按保留策略清掉 {} 个旧快照", out.pruned));
+    }
     Ok(out)
 }
 
 /* ------------------------------- 其它 ------------------------------- */
+
+/// 把本机最新快照推到远端。上一个已经推过就返回 None —— 没变化就跳过，
+/// 不为了「证明自己活着」往远端推空东西。
+pub fn push_latest(dir: &Path, keep: u32) -> Result<Option<String>, String> {
+    if !is_repo(dir) {
+        return Err("这个数据文件夹还不是 git 仓库。在「设置 › 备份」里配置仓库地址。".to_string());
+    }
+    let Some(tag) = latest_snapshot(dir) else {
+        return Ok(None);
+    };
+    if pushed_tag(dir) == tag {
+        return Ok(None);
+    }
+    if !has_remote(dir) {
+        return Err("这个仓库还没配远端地址，先在设置里填仓库地址。".to_string());
+    }
+    run(
+        Some(dir),
+        &["push", "origin", &format!("refs/tags/{tag}")],
+        Duration::from_secs(900),
+    )?;
+    let _ = run(Some(dir), &["config", "ddc.pushed", &tag], Duration::from_secs(30));
+    let _ = prune(dir, keep, true);
+    Ok(Some(tag))
+}
 
 pub fn remote_set(dir: &Path, url: &str) -> Result<(), String> {
     ensure_repo(dir, url)
@@ -604,7 +733,7 @@ pub fn remote_set(dir: &Path, url: &str) -> Result<(), String> {
 
 pub fn commit_message(machine: &str) -> String {
     format!(
-        "同步 · {} · {}",
+        "备份 · {} · {}",
         if machine.is_empty() { "本机" } else { machine },
         local_time_text()
     )
@@ -663,52 +792,78 @@ mod git_local_tests {
     }
 
     #[test]
-    fn clone_commit_push_pull() {
-        let root = scratch("flow");
+    fn snapshot_is_orphan_tag_and_skips_identical() {
+        let root = scratch("snap");
         let remote = root.join("remote.git");
-        let work1 = root.join("vault1");
-        let work2 = root.join("vault2");
-
-        // 空裸库当远端
+        let work = root.join("vault");
         run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        clone(remote.to_str().unwrap(), &work).unwrap();
 
-        // 克隆空库 → 写文件 → 提交推送
-        clone(remote.to_str().unwrap(), &work1).unwrap();
-        fs::create_dir_all(work1.join(".desktopdocs")).unwrap();
-        fs::write(work1.join(".desktopdocs").join("library.db"), b"fake-db").unwrap();
-        fs::write(work1.join("library.db-wal"), b"wal-temp").unwrap();
+        fs::create_dir_all(work.join(".desktopdocs")).unwrap();
+        fs::write(work.join(".desktopdocs").join("library.db"), b"fake-db").unwrap();
+        fs::write(work.join("library.db-wal"), b"wal-temp").unwrap();
+        fs::create_dir_all(work.join(".desktopdocs").join("cache")).unwrap();
+        fs::write(work.join(".desktopdocs").join("cache").join("img.png"), b"plain-image").unwrap();
 
-        let out = sync(&work1, true, "第一次").unwrap();
-        assert!(out.committed >= 1, "应当提交了改动：{out:?}");
-        assert!(out.pushed, "应当推送成功：{out:?}");
+        let first = snapshot(&work, true, 5, "第一次").unwrap();
+        assert!(first.ok && first.pushed, "第一次快照应当推送成功：{first:?}");
+        assert!(first.tag.starts_with("snap-"), "标签名不对：{first:?}");
+        assert!(first.files >= 1, "快照里应当有文件：{first:?}");
+        // 提交之后工作区应当干净：界面上的「未备份」提示靠这个计数
+        assert_eq!(dirty_now(&work), 0, "提交完 HEAD 要对上工作区");
+        // 已经推过的快照不用再推
+        assert_eq!(push_latest(&work, 5).unwrap(), None, "没有新快照时应当跳过推送");
 
-        // 临时伴随文件被 exclude，不会被提交
-        let tracked = run(Some(&work1), &["ls-files"], Duration::from_secs(30)).unwrap();
-        assert!(tracked.contains("library.db"), "库文件要进仓库");
-        assert!(!tracked.contains("-wal"), "SQLite 的 -wal 不该进仓库");
+        // 孤儿提交：rev-list --parents 只有自己一个哈希
+        let parents = run(
+            Some(&work),
+            &["rev-list", "--parents", "-n", "1", &first.tag],
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(
+            parents.split_whitespace().count(),
+            1,
+            "快照提交不该有父提交：{parents}"
+        );
 
-        // 没改动再同步：直接跳过
-        let again = sync(&work1, true, "没改动").unwrap();
-        assert!(again.skipped, "没改动应当跳过：{again:?}");
+        // SQLite 伴随文件被 exclude，不进快照
+        let tracked = run(Some(&work), &["ls-tree", "-r", "--name-only", &first.tag], Duration::from_secs(30)).unwrap();
+        assert!(tracked.contains("library.db"), "库文件要进快照");
+        assert!(!tracked.contains("-wal"), "SQLite 的 -wal 不该进快照");
+        assert!(
+            !tracked.contains("cache/"),
+            "附件明文缓存不该进快照：{tracked}"
+        );
 
-        // 第二台机器克隆下来能看到同一份
-        clone(remote.to_str().unwrap(), &work2).unwrap();
-        let db = fs::read(work2.join(".desktopdocs").join("library.db")).unwrap();
-        assert_eq!(db, b"fake-db");
+        // 内容没变：不生成新快照
+        let again = snapshot(&work, true, 5, "again").unwrap();
+        assert!(again.skipped, "内容一样应当跳过：{again:?}");
 
-        // 机器 2 改一笔并推送；机器 1 再改一笔，推送时应当被拦下
-        fs::write(work2.join("note.md"), b"from-2").unwrap();
-        let o2 = sync(&work2, true, "机器2").unwrap();
-        assert!(o2.pushed);
+        // 改了内容：新快照，且保留策略把旧标签清掉（本地 + 远端）
+        for i in 0..3 {
+            fs::write(work.join(format!("n{i}.md")), b"x").unwrap();
+            snapshot(&work, true, 2, "改").unwrap();
+        }
+        let tags = snapshots(&work);
+        assert_eq!(tags.len(), 2, "只该留 2 个：{tags:?}");
+        let remote_tags = run(
+            Some(&work),
+            &["ls-remote", "--tags", "origin"],
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let remote_count = remote_tags.lines().filter(|l| l.contains("refs/tags/snap-")).count();
+        assert_eq!(remote_count, 2, "远端也只该留 2 个：{remote_tags}");
 
-        fs::write(work1.join("note.md"), b"from-1").unwrap();
-        let blocked = sync(&work1, true, "机器1").unwrap();
-        assert!(blocked.blocked, "云端有新提交时应当停手：{blocked:?}");
-        assert!(!blocked.pushed);
-
-        // 拉取后合并，仍能被拦下（同一个文件两边都改 → 冲突回滚）
-        let pulled = pull(&work1);
-        assert!(pulled.is_err(), "同一个文件两边都改，应当回滚而不是硬合");
+        // 换机器：克隆下来应当直接把最新快照检出到工作区
+        let restored = root.join("restored");
+        clone(remote.to_str().unwrap(), &restored).unwrap();
+        assert!(
+            restored.join("n2.md").exists(),
+            "克隆后应当检出最新快照里的文件"
+        );
+        assert!(restored.join(".desktopdocs").join("library.db").exists());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -725,10 +880,24 @@ mod git_local_tests {
         assert!(st.is_repo);
         assert_eq!(st.remote, remote.to_str().unwrap());
         assert_eq!(st.dirty, 0);
+        assert_eq!(st.snapshots, 0);
 
         fs::write(work.join("a.md"), b"hi").unwrap();
         let st2 = state(&work);
-        assert!(st2.dirty >= 1, "新文件应当算未提交：{st2:?}");
+        assert!(st2.dirty >= 1, "新文件应当算未备份：{st2:?}");
+
+        // 只提交不推送：工作区变干净，标签留在本机
+        let c = snapshot(&work, false, 5, "本地提交").unwrap();
+        assert!(c.ok && !c.pushed, "这次不该推送：{c:?}");
+        assert_eq!(dirty_now(&work), 0, "本地提交后应当干净");
+        let st3 = state(&work);
+        assert_eq!(st3.dirty, 0);
+        assert_ne!(st3.latest_tag, st3.pushed_tag, "还没推的快照要能看出来");
+
+        // 再推一次就推上去，之后同样的标签不再重复推
+        assert_eq!(push_latest(&work, 5).unwrap(), Some(c.tag.clone()));
+        assert_eq!(state(&work).pushed_tag, c.tag);
+        assert_eq!(push_latest(&work, 5).unwrap(), None, "推过的标签不该再推");
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -37,7 +37,7 @@ function injectFontCss(list: FontEntry[]) {
       f.files.map(
         (face) =>
           `@font-face{font-family:"${cssFamily(f.id)}";font-style:normal;font-weight:${face.weight};` +
-          `font-display:swap;src:url("${fontFileUrl(face.file)}") format("woff2");}`
+          `font-display:swap;src:url("${fontFileUrl(face.file)}") format("${face.format || "woff2"}");}`
       )
     )
     .join("\n");
@@ -56,6 +56,9 @@ export function fontStack(id: string | undefined | null, kind: FontKind): string
   if (!id || id === "system") return FALLBACK[kind];
   const hit = fontLibrary.value.find((f) => f.id === id);
   if (!hit) return FALLBACK[kind];
+  // 没有字体文件、只声明了系统字体族：直接用本机已装的那一款
+  if (!hit.files.length && hit.local) return `"${hit.local}", ${FALLBACK[hit.kind]}`;
+  if (!hit.files.length) return FALLBACK[kind];
   return `"${cssFamily(hit.id)}", ${FALLBACK[hit.kind]}`;
 }
 

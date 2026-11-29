@@ -140,8 +140,8 @@ pnpm tauri:dev:secure   # 加密版开发运行（编译 SQLCipher + OpenSSL，�
 
 - 字体放在 `src-tauri/fonts/`（安装后位于可执行程序同级的 `fonts/`），`fonts.json` 列清单，Rust 的 `fonts_dir()` 先找 exe 同级、再回落 `src-tauri/fonts`、最后找资源目录
 - 前端通过 `appfont://` 协议（WebView 里是 `http://appfont.localhost/<file>`）按需取 woff2，注册成 `dd-<id>` 家族，界面与正文各自按设置里的 id 取用
-- 内置四族：思源黑体（界面）、思源宋体（正文默认）、霞鹜文楷（可选正文）、JetBrains Mono（代码），全部 SIL OFL 1.1，许可文本 `fonts/OFL.txt`
-- 字形按 GBK 全字 + 拉丁 + 常用符号子集化，四族合计约 19 MB，随安装包一起分发（`tauri.conf.json` 的 `bundle.resources` 映射 `fonts/`）
+- 内置 11 族（含鸿蒙黑体、Ubuntu、雅黑/宋体/楷体本地引用等），随包字体共 **26 MB**；鸿蒙两个字重按「CJK 全块 + 拉丁 + 常用符号」子集化成 woff2（7.9 MB → 3.0 MB），缺字逐字回退系统字体
+- 打包字体均为 SIL OFL 1.1 授权（许可文本 `fonts/OFL.txt`）；雅黑/宋体/楷体不打包，只引用系统里已有的
 - 换字体不用改代码：丢文件进 `fonts/`，在 `fonts.json` 里加一条即可；重新子集化用 `scripts/subset-fonts.py`
 
 ## 快捷键
@@ -161,6 +161,35 @@ pnpm tauri:dev:secure   # 加密版开发运行（编译 SQLCipher + OpenSSL，�
 | 右键文件夹 | 新建文档 / 新建文件夹 / 导入 Markdown 直接落在该文件夹里 |
 | 左键空白处 | 清掉侧栏选中，之后表头的「新建」就落到顶层（按钮提示会写 `（顶层）` 还是 `（笔记）` 这样的落点） |
 | `Esc` | 从设置/附件库回到文档；或取消正在进行的改名 / 关闭确认框 |
+
+## 安全边界
+
+- 只承诺一件事：文件离开库就是密文，拷走打不开。库要不要加密、访问口令牌怎么设，由使用者自己决定
+- 进程内的秘密用完即擦（`zeroize`）：当前库口令换成 `Zeroizing`，换库/退出时清零；`PRAGMA key` 语句、`convert_file` 的 rekey SQL、每次加解密派生的文件密钥、DPAPI 解出的凭据明文，都在离开作用域时抹掉
+- 不在防护范围：别人坐在你电脑前、已解锁的 Windows 账户、同盘的临时明文（导出 HTML 的 `%TEMP%`、附件缓存）——这是明确的取舍，不是遗漏
+- 安装包签名：`scripts/build-secure.ps1` 检测到 `DDC_SIGN_PFX` + `DDC_SIGN_PASSWORD` 时，用 `signtool` 给 exe 和安装包做 SHA256 + 时间戳签名；没配就跳过（证书尚未购买）
+
+## 备份（Git 快照）
+
+不做分支、不做合并，也不做版本管理：每次备份就是一个**孤儿提交 + 一个标签**。
+
+```
+git add -A
+git write-tree                 # → 树对象
+git commit-tree <树> -m "备份 · 机器名 · 时间"   # 没有父提交
+git tag snap-20261129-0812 <提交>
+git push origin refs/tags/snap-20261129-0812
+```
+
+- 不推进任何分支，所以永远没有「云端有别人的提交」这种冲突，也不需要 fetch / merge
+- 日常是「先提交、后推送」：有改动就每 30 秒最多做一次**本机提交**（`update-ref HEAD` 指到新提交），不碰网络；
+  界面上的「未提交」计数靠它清零，这次提交本身也就是变化检测
+- 到推送间隔才看远端：只有当最新标签还没推过时才 `git push` 一次，内容没变就跳过，不推空快照
+- 内容跟上一个快照完全一致时直接跳过，不推空快照
+- 保留策略：超过 N 个（默认 30）就把最旧的标签本地 `git tag -d`、远端 `git push origin --delete`，再 `git gc --prune=now` 真删掉对象
+- SQLite 的 `-wal / -shm / -journal` 写在 `.git/info/exclude` 里，不进快照（推进去会弄坏库）
+- 恢复：`git clone <仓库> 临时目录 && cd 临时目录 && git checkout tags/snap-20261129-0812`；引导页选「用 Git 备份」克隆时，会自动检出最新快照到工作区
+- `.desktopdocs/cache/`（打开附件时解密出来的明文副本）也在排除列表里，老仓库里若被提交过，下一次备份会从索引里摘掉
 
 ## 尚未完成（下一轮）
 

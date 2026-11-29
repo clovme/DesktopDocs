@@ -6,6 +6,7 @@ import { markRaw, shallowRef, toRaw } from "vue";
 import { editorViewCtx } from "@milkdown/kit/core";
 import { callCommand } from "@milkdown/kit/utils";
 import { TextSelection } from "@milkdown/kit/prose/state";
+import { DOMParser } from "@milkdown/kit/prose/model";
 import { wrapInBulletListCommand, toggleLinkCommand } from "@milkdown/kit/preset/commonmark";
 
 export const editorRef = shallowRef<any>(null);
@@ -36,6 +37,11 @@ function view(): any | null {
 
 export function hasEditor() {
   return !!view();
+}
+
+/** 给文内查找用：拿当前的 ProseMirror 视图 */
+export function getView() {
+  return view();
 }
 
 let lastError = "";
@@ -101,6 +107,38 @@ export function selectionInfo(): { text: string; empty: boolean } {
   const { from, to } = v.state.selection;
   if (from === to) return { text: "", empty: true };
   return { text: v.state.doc.textBetween(from, to, "\n", "\n"), empty: false };
+}
+
+/** 光标所在的块级状态：标题级别（0=正文）、所在列表、引用块、行内 mark（工具栏高亮用） */
+export type BlockState = {
+  heading: number;
+  list: "bullet" | "ordered" | "task" | null;
+  quote: boolean;
+  marks: Record<string, boolean>;
+};
+
+export function blockState(): BlockState {
+  const v = view();
+  const empty: BlockState = { heading: 0, list: null, quote: false, marks: {} };
+  if (!v) return empty;
+  const { state } = v;
+  const $from = state.selection.$from;
+  let heading = 0;
+  let list: BlockState["list"] = null;
+  let quote = false;
+  for (let d = $from.depth; d > 0; d--) {
+    const node = $from.node(d);
+    const name = node.type.name;
+    if (name === "heading" && !heading) heading = Number(node.attrs.level) || 1;
+    else if (name === "bullet_list") list = "bullet";
+    else if (name === "ordered_list") list = "ordered";
+    else if (name === "blockquote") quote = true;
+    else if ((name === "task_list" || name === "task_list_item") && !list) list = "task";
+  }
+  const marks: Record<string, boolean> = {};
+  const set = state.storedMarks ?? $from.marks();
+  for (const m of set) marks[m.type.name] = true;
+  return { heading, list, quote, marks };
 }
 
 export function selectAll() {
@@ -180,20 +218,57 @@ export function insertLink(href: string, label = ""): boolean {
   const v = view();
   if (!v || !href) return false;
   if (!v.editable) return false;
-  const mark = v.state.schema.marks.link;
-  if (!mark) return false;
+  const linkType = v.state.schema.marks.link;
+  if (!linkType) return false;
+
+  // 有选区：直接给选区套链接标记
+  if (v.state.selection.from !== v.state.selection.to) {
+    return run(toggleLinkCommand, { href });
+  }
+
+  const text = (label || href).trim() || href;
+  const { from } = v.state.selection;
+
+  // ① 先插纯文本，再对这段范围 addMark：比「带 marks 的 text 节点」稳，
+  //    也避开 replaceSelectionWith 会丢标记的边角情况
   try {
-    if (v.state.selection.from !== v.state.selection.to) {
-      return run(toggleLinkCommand, { href });
-    }
-    const text = v.state.schema.text(label || href, [mark.create({ href, title: "" })]);
-    v.dispatch(v.state.tr.replaceSelectionWith(text));
+    let tr = v.state.tr.insertText(text, from, from);
+    tr = tr.addMark(from, from + text.length, linkType.create({ href, title: "" }));
+    v.dispatch(tr);
     v.focus();
-    return true;
+    if (markHasLink(v.state.doc, from, from + text.length)) return true;
   } catch (e) {
-    console.warn("[editor] insert link failed", e);
+    console.warn("[editor] insert link (mark) failed", e);
+  }
+
+  // ② 兜底：把 <a> 丢给 ProseMirror 的 DOM 解析器，走 schema 的 parseDOM 规则
+  try {
+    const dom = document.createElement("a");
+    dom.setAttribute("href", href);
+    dom.textContent = text;
+    const parser = DOMParser.fromSchema(v.state.schema);
+    const parsed = parser.parse(dom);
+    const slice = parsed.slice(0, parsed.content.size);
+    const pos = v.state.selection.from;
+    const tr = v.state.tr.replaceSelection(slice);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos + text.length, tr.doc.content.size))));
+    v.dispatch(tr);
+    v.focus();
+    return markHasLink(v.state.doc, pos, pos + text.length);
+  } catch (e) {
+    console.warn("[editor] insert link (dom) failed", e);
     return false;
   }
+}
+
+/** 检查 [from, to) 这段文字上真挂上了 link 标记 */
+function markHasLink(doc: any, from: number, to: number): boolean {
+  let ok = false;
+  doc.nodesBetween(Math.max(0, from), Math.min(doc.content.size, to), (node: any) => {
+    if (node.isText && node.marks.some((m: any) => m.type.name === "link")) ok = true;
+    return true;
+  });
+  return ok;
 }
 
 /**
