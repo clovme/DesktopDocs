@@ -7,6 +7,7 @@
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
+import { mountSourceEditor, type SourceEditorHandle } from "./sourceEditor";
 
 type MermaidApi = typeof import("mermaid")["default"];
 
@@ -105,9 +106,10 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
   dom.appendChild(canvas);
 
   let value = String(_node.attrs.value ?? "");
-  let editor: HTMLTextAreaElement | null = null;
+  let editor: SourceEditorHandle | null = null;
   let destroyed = false;
   let token = 0;
+  let previewToken = 0;
 
   const showPlaceholder = (text: string, cls = "") => {
     canvas.innerHTML = "";
@@ -146,22 +148,13 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
 
   const startEdit = () => {
     if (!editorView.editable || editor) return;
-    const area = document.createElement("textarea");
-    area.className = "md-math-edit md-diagram-edit";
-    area.value = value;
-    area.rows = 9;
-    area.spellcheck = false;
     canvas.innerHTML = "";
-    canvas.appendChild(area);
-    editor = area;
-    area.focus();
-    area.select();
 
-    const finish = (commit: boolean) => {
+    const finish = (commit: boolean, next: string) => {
       if (!editor) return;
-      const next = editor.value;
-      editor.remove();
+      const ed = editor;
       editor = null;
+      ed.destroy();
       const pos = typeof getPos === "function" ? getPos() : undefined;
       if (commit && next !== value && typeof pos === "number") {
         editorView.dispatch(editorView.state.tr.setNodeMarkup(pos, undefined, { value: next }));
@@ -170,19 +163,37 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       render();
     };
 
-    area.addEventListener("blur", () => finish(true));
-    area.addEventListener("keydown", (ev) => {
-      ev.stopPropagation();
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        finish(false);
-      } else if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
-        ev.preventDefault();
-        finish(true);
+    const previewDiagram = async (v: string, host: HTMLElement) => {
+      const my = ++previewToken;
+      if (!v.trim()) {
+        host.textContent = "（还没有内容）";
+        return;
       }
+      host.textContent = "正在渲染…";
+      try {
+        const api = await ensureMermaid();
+        if (!api) throw new Error("mermaid 加载失败");
+        const { svg } = await api.render(`dd-mermaid-preview-${++seq}`, v);
+        if (destroyed || !host.isConnected || my !== previewToken) return;
+        host.innerHTML = svg;
+      } catch (e) {
+        if (destroyed || !host.isConnected || my !== previewToken) return;
+        host.textContent = `Mermaid 没有画出这张图：${(e as Error)?.message ?? e}`;
+      }
+    };
+
+    const card = mountSourceEditor({
+      tag: "```mermaid",
+      value,
+      minRows: 8,
+      onPreview: (v, host) => void previewDiagram(v, host),
+      onCommit: (v) => finish(true, v),
+      onCancel: () => finish(false, value),
     });
-    area.addEventListener("paste", (ev) => ev.stopPropagation());
-    area.addEventListener("input", (ev) => ev.stopPropagation());
+    canvas.appendChild(card.root);
+    editor = card;
+    card.area.focus();
+    card.area.select();
   };
 
   dom.addEventListener("dblclick", (ev) => {
@@ -216,6 +227,8 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     destroy: () => {
       destroyed = true;
       themeOb.disconnect();
+      editor?.destroy();
+      editor = null;
       dom.remove();
     },
   };

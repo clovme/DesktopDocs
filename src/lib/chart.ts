@@ -12,6 +12,7 @@
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
+import { mountSourceEditor, type SourceEditorHandle } from "./sourceEditor";
 
 type ChartCtor = typeof import("chart.js/auto")["default"];
 let Chart: ChartCtor | null = null;
@@ -138,9 +139,11 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
 
   let value = String(_node.attrs.value ?? "");
   let chart: any = null;
-  let editor: HTMLTextAreaElement | null = null;
+  let previewChart: any = null;
+  let editor: SourceEditorHandle | null = null;
   let destroyed = false;
   let token = 0;
+  let previewToken = 0;
 
   const hint = (text: string, cls = "") => {
     canvas.innerHTML = "";
@@ -149,6 +152,63 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     tip.textContent = text;
     canvas.appendChild(tip);
   };
+
+  /** 真正把配置画到某个 canvas 上，主视图和编辑卡里的实时预览共用 */
+  function paint(cv: HTMLCanvasElement, spec: Spec) {
+    const colors = palette();
+    const brand = cssVar("--brand", "#5f53d6");
+    const text = cssVar("--text", "#1c1a16");
+    const grid = cssVar("--line", "#e5e1d8");
+    const isPie = spec.kind === "pie" || spec.kind === "doughnut";
+    const data = {
+      labels: spec.labels,
+      datasets: [
+        isPie
+          ? {
+              data: spec.data,
+              backgroundColor: spec.labels.map((_, i) => colors[i % colors.length]),
+              borderColor: cssVar("--win", "#ffffff"),
+              borderWidth: 2,
+            }
+          : {
+              label: spec.title || "数值",
+              data: spec.data,
+              backgroundColor: spec.kind === "bar" ? `${brand}cc` : `${brand}22`,
+              borderColor: brand,
+              borderWidth: spec.kind === "line" ? 2 : 0,
+              borderRadius: spec.kind === "bar" ? 6 : 0,
+              tension: 0.32,
+              fill: spec.kind === "line",
+              pointRadius: 3,
+              pointBackgroundColor: brand,
+            },
+      ],
+    };
+
+    const opts: any = {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: { display: isPie, labels: { color: text, boxWidth: 12 } },
+        title: {
+          display: !!spec.title,
+          text: spec.title,
+          color: text,
+          font: { size: 13, weight: "600" },
+          padding: { bottom: 8 },
+        },
+      },
+    };
+    if (!isPie) {
+      opts.scales = {
+        x: { ticks: { color: text }, grid: { color: `${grid}` }, border: { color: grid } },
+        y: { beginAtZero: true, ticks: { color: text }, grid: { color: grid }, border: { color: grid } },
+      };
+    }
+
+    return new Chart!(cv, { type: spec.kind, data, options: opts });
+  }
 
   async function render() {
     if (destroyed || editor) return;
@@ -170,11 +230,6 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       if (destroyed || editor || my !== token) return;
       if (!Chart) throw new Error("Chart.js 加载失败");
 
-      const colors = palette();
-      const brand = cssVar("--brand", "#5f53d6");
-      const text = cssVar("--text", "#1c1a16");
-      const grid = cssVar("--line", "#e5e1d8");
-
       canvas.innerHTML = "";
       const box = document.createElement("div");
       box.className = "md-chart-box";
@@ -182,55 +237,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       box.appendChild(cv);
       canvas.appendChild(box);
 
-      const isPie = spec.kind === "pie" || spec.kind === "doughnut";
-      const data = {
-        labels: spec.labels,
-        datasets: [
-          isPie
-            ? {
-                data: spec.data,
-                backgroundColor: spec.labels.map((_, i) => colors[i % colors.length]),
-                borderColor: cssVar("--win", "#ffffff"),
-                borderWidth: 2,
-              }
-            : {
-                label: spec.title || "数值",
-                data: spec.data,
-                backgroundColor: spec.kind === "bar" ? `${brand}cc` : `${brand}22`,
-                borderColor: brand,
-                borderWidth: spec.kind === "line" ? 2 : 0,
-                borderRadius: spec.kind === "bar" ? 6 : 0,
-                tension: 0.32,
-                fill: spec.kind === "line",
-                pointRadius: 3,
-                pointBackgroundColor: brand,
-              },
-        ],
-      };
-
-      const opts: any = {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: false,
-        plugins: {
-          legend: { display: isPie, labels: { color: text, boxWidth: 12 } },
-          title: {
-            display: !!spec.title,
-            text: spec.title,
-            color: text,
-            font: { size: 13, weight: "600" },
-            padding: { bottom: 8 },
-          },
-        },
-      };
-      if (!isPie) {
-        opts.scales = {
-          x: { ticks: { color: text }, grid: { color: `${grid}` }, border: { color: grid } },
-          y: { beginAtZero: true, ticks: { color: text }, grid: { color: grid }, border: { color: grid } },
-        };
-      }
-
-      chart = new Chart(cv, { type: spec.kind, data, options: opts });
+      chart = paint(cv, spec);
     } catch (e) {
       if (destroyed || editor || my !== token) return;
       hint(`统计图没有画出来：${(e as Error)?.message ?? e}`, "error");
@@ -239,24 +246,17 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
 
   const startEdit = () => {
     if (!editorView.editable || editor) return;
-    const area = document.createElement("textarea");
-    area.className = "md-math-edit md-diagram-edit";
-    area.value = value;
-    area.rows = 8;
-    area.spellcheck = false;
     chart?.destroy?.();
     chart = null;
     canvas.innerHTML = "";
-    canvas.appendChild(area);
-    editor = area;
-    area.focus();
-    area.select();
 
-    const finish = (commit: boolean) => {
+    const finish = (commit: boolean, next: string) => {
       if (!editor) return;
-      const next = editor.value;
-      editor.remove();
+      const ed = editor;
       editor = null;
+      ed.destroy();
+      previewChart?.destroy?.();
+      previewChart = null;
       const pos = typeof getPos === "function" ? getPos() : undefined;
       if (commit && next !== value && typeof pos === "number") {
         editorView.dispatch(editorView.state.tr.setNodeMarkup(pos, undefined, { value: next }));
@@ -265,19 +265,50 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       render();
     };
 
-    area.addEventListener("blur", () => finish(true));
-    area.addEventListener("keydown", (ev) => {
-      ev.stopPropagation();
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        finish(false);
-      } else if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
-        ev.preventDefault();
-        finish(true);
+    const previewChartFn = async (v: string, host: HTMLElement) => {
+      const my = ++previewToken;
+      previewChart?.destroy?.();
+      previewChart = null;
+      host.innerHTML = "";
+      if (!v.trim()) {
+        host.textContent = "（还没有内容）";
+        return;
       }
+      const spec = parseSpec(v);
+      if ("error" in spec) {
+        host.textContent = `图表配置有问题：${spec.error}`;
+        return;
+      }
+      host.textContent = "正在画图…";
+      try {
+        await loadChart();
+        if (destroyed || !host.isConnected || my !== previewToken || !Chart) return;
+        host.innerHTML = "";
+        const box = document.createElement("div");
+        box.className = "md-chart-box";
+        box.style.height = "220px";
+        const cv = document.createElement("canvas");
+        box.appendChild(cv);
+        host.appendChild(box);
+        previewChart = paint(cv, spec);
+      } catch (e) {
+        if (destroyed || !host.isConnected || my !== previewToken) return;
+        host.textContent = `统计图没有画出来：${(e as Error)?.message ?? e}`;
+      }
+    };
+
+    const card = mountSourceEditor({
+      tag: "```chart",
+      value,
+      minRows: 6,
+      onPreview: (v, host) => void previewChartFn(v, host),
+      onCommit: (v) => finish(true, v),
+      onCancel: () => finish(false, value),
     });
-    area.addEventListener("paste", (ev) => ev.stopPropagation());
-    area.addEventListener("input", (ev) => ev.stopPropagation());
+    canvas.appendChild(card.root);
+    editor = card;
+    card.area.focus();
+    card.area.select();
   };
 
   dom.addEventListener("dblclick", (ev) => {
@@ -309,6 +340,10 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       themeOb.disconnect();
       chart?.destroy?.();
       chart = null;
+      previewChart?.destroy?.();
+      previewChart = null;
+      editor?.destroy();
+      editor = null;
       dom.remove();
     },
   };

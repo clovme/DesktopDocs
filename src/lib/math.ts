@@ -12,6 +12,7 @@ import { $nodeSchema, $remark, $view, $inputRule } from "@milkdown/kit/utils";
 import { InputRule } from "@milkdown/kit/prose/inputrules";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import remarkMath from "remark-math";
+import { mountSourceEditor, type SourceEditorHandle } from "./sourceEditor";
 
 /* ------------------------------ KaTeX 懒加载 ------------------------------ */
 
@@ -114,7 +115,7 @@ function mathView(block: boolean): NodeViewConstructor {
 
     let cur = node;
     let value = String(node.attrs.value ?? "");
-    let editor: HTMLTextAreaElement | null = null;
+    let editor: SourceEditorHandle | HTMLTextAreaElement | null = null;
     let destroyed = false;
 
     const render = () => {
@@ -144,25 +145,17 @@ function mathView(block: boolean): NodeViewConstructor {
       }
     };
 
-    /** 双击就地改 LaTeX：Enter / 失焦保存，Esc 放弃 */
+    /** 双击就地改 LaTeX：块级公式是源码 + 实时预览卡片，行内公式保持轻量输入框 */
     const startEdit = () => {
       if (!view.editable || editor) return;
-      const area = document.createElement("textarea");
-      area.className = "md-math-edit";
-      area.value = value;
-      area.rows = block ? 4 : 1;
-      area.spellcheck = false;
       dom.textContent = "";
-      dom.appendChild(area);
-      editor = area;
-      area.focus();
-      area.select();
 
-      const finish = (commit: boolean) => {
+      const finish = (commit: boolean, next: string) => {
         if (!editor) return;
-        const next = editor.value;
-        editor.remove();
+        const ed = editor;
         editor = null;
+        if (ed instanceof HTMLElement) ed.remove();
+        else ed.destroy();
         const pos = typeof getPos === "function" ? getPos() : undefined;
         if (commit && next !== value && typeof pos === "number") {
           view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { value: next }));
@@ -171,15 +164,62 @@ function mathView(block: boolean): NodeViewConstructor {
         render();
       };
 
-      area.addEventListener("blur", () => finish(true));
+      const previewMath = async (v: string, host: HTMLElement) => {
+        if (!v.trim()) {
+          host.textContent = "（还没有内容）";
+          return;
+        }
+        host.textContent = v;
+        if (!katex) await loadKatex();
+        if (destroyed || !host.isConnected || !katex) return;
+        host.textContent = "";
+        try {
+          katex.render(v, host, {
+            displayMode: true,
+            throwOnError: false,
+            strict: "ignore",
+            trust: false,
+          });
+        } catch {
+          host.textContent = v;
+        }
+      };
+
+      if (block) {
+        const card = mountSourceEditor({
+          tag: "$$",
+          value,
+          minRows: 4,
+          onPreview: (v, host) => void previewMath(v, host),
+          onCommit: (v) => finish(true, v),
+          onCancel: () => finish(false, value),
+        });
+        dom.appendChild(card.root);
+        editor = card;
+        card.area.focus();
+        card.area.select();
+        return;
+      }
+
+      const area = document.createElement("textarea");
+      area.className = "md-math-edit";
+      area.value = value;
+      area.rows = 1;
+      area.spellcheck = false;
+      dom.appendChild(area);
+      editor = area;
+      area.focus();
+      area.select();
+
+      area.addEventListener("blur", () => finish(true, area.value));
       area.addEventListener("keydown", (ev) => {
         ev.stopPropagation();
         if (ev.key === "Escape") {
           ev.preventDefault();
-          finish(false);
+          finish(false, value);
         } else if (ev.key === "Enter" && !ev.shiftKey) {
           ev.preventDefault();
-          finish(true);
+          finish(true, area.value);
         }
       });
       // 编辑框里的粘贴、输入不要冒泡给编辑器
@@ -210,6 +250,11 @@ function mathView(block: boolean): NodeViewConstructor {
       ignoreMutation: () => true,
       destroy: () => {
         destroyed = true;
+        if (editor) {
+          if (editor instanceof HTMLElement) editor.remove();
+          else editor.destroy();
+          editor = null;
+        }
         dom.remove();
       },
     };
