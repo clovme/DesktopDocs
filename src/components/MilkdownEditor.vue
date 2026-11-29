@@ -12,8 +12,15 @@ const emit = defineEmits<{
 
 const inner = ref<InstanceType<typeof MilkdownInner> | null>(null);
 
-/** 公式扩展是可选插件：开关一变就得换一个编辑器实例（重新解析正文） */
-const instanceKey = () => `${docPath}${app.settings.mathEnabled ? "|math" : ""}`;
+/** 扩展是可选的：开关一变就得换一个编辑器实例（重新解析正文） */
+function instanceKey() {
+  const on = [
+    app.settings.mathEnabled ? "m" : "",
+    app.settings.mermaidEnabled ? "d" : "",
+    app.settings.chartEnabled ? "c" : "",
+  ].join("");
+  return `${docPath}|${on}`;
+}
 
 function ready() {
   emit("ready", (inner.value as any)?.getEditor?.());
@@ -28,6 +35,8 @@ function ready() {
       :markdown="markdown"
       :doc-path="docPath"
       :math="app.settings.mathEnabled"
+      :mermaid="app.settings.mermaidEnabled"
+      :chart="app.settings.chartEnabled"
       @change="(md) => emit('change', md)"
       @ready="ready"
     />

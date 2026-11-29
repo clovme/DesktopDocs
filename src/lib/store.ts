@@ -40,6 +40,8 @@ export const app = reactive({
     autosaveSeconds: 2,
     spellcheck: false,
     mathEnabled: false,
+    mermaidEnabled: false,
+    chartEnabled: false,
     sidebar: true,
     sideWidth: 292,
     inspector: true,

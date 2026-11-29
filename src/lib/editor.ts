@@ -213,14 +213,14 @@ export function insertImage(src: string, alt = ""): boolean {
   }
 }
 
-/** 在当前块后面插入一个块级公式（当前块是空段落时直接把它换掉） */
-export function insertMathBlock(latex = ""): boolean {
+/** 在当前块后面插入一个独立的块节点（当前块是空段落时直接把它换掉） */
+export function insertBlockNode(name: string, attrs: Record<string, unknown> = {}): boolean {
   const v = view();
   if (!v || !v.editable) return false;
-  const type = v.state.schema.nodes.math_block;
+  const type = v.state.schema.nodes[name];
   if (!type) return false;
   try {
-    const node = type.create({ value: latex });
+    const node = type.create(attrs);
     const { $from } = v.state.selection;
     let tr = v.state.tr;
     let pos = 0;
@@ -241,9 +241,21 @@ export function insertMathBlock(latex = ""): boolean {
     v.focus();
     return true;
   } catch (e) {
-    console.warn("[editor] insert math block failed", e);
+    console.warn(`[editor] insert ${name} failed`, e);
     return false;
   }
+}
+
+export function insertMathBlock(latex = ""): boolean {
+  return insertBlockNode("math_block", { value: latex });
+}
+
+export function insertMermaidBlock(code = ""): boolean {
+  return insertBlockNode("mermaid_block", { value: code });
+}
+
+export function insertChartBlock(spec = ""): boolean {
+  return insertBlockNode("chart_block", { value: spec });
 }
 
 /** 没有选区时插入一段带链接的文字；有选区时给选区套链接 */

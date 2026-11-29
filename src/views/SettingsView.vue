@@ -267,6 +267,8 @@ type LookKey =
   | "autosaveSeconds"
   | "spellcheck"
   | "mathEnabled"
+  | "mermaidEnabled"
+  | "chartEnabled"
   | "bgImage"
   | "bgOpacity"
   | "bgBlur"
@@ -293,6 +295,11 @@ const editorMono = look("editorMono");
 const autosaveSeconds = look("autosaveSeconds");
 const spellcheck = look("spellcheck");
 const mathEnabled = look("mathEnabled");
+const mermaidEnabled = look("mermaidEnabled");
+const chartEnabled = look("chartEnabled");
+const extCount = computed(
+  () => [mathEnabled.value, mermaidEnabled.value, chartEnabled.value].filter(Boolean).length
+);
 const bgImage = look("bgImage");
 const bgOpacity = look("bgOpacity");
 const bgBlur = look("bgBlur");
@@ -1214,7 +1221,7 @@ async function openSub(path: string) {
           <div class="set-card">
             <div class="t">
               <b>编辑器扩展</b>
-              <span class="tag">{{ mathEnabled ? "1 个已开启" : "全部关闭" }}</span>
+              <span class="tag">{{ extCount ? `${extCount} 个已开启` : "全部关闭" }}</span>
             </div>
             <div class="bd">
               <div class="set-row">
@@ -1226,9 +1233,27 @@ async function openSub(path: string) {
                   <button class="switch" :class="{ on: mathEnabled }" @click="mathEnabled = !mathEnabled"></button>
                 </div>
               </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>Mermaid 图表</b>
+                  <span>把 <code>```mermaid</code> 代码块画成流程图、时序图、思维导图、ER 图（关系图）、甘特图和状态图。关闭时它还是普通代码块，源码一字不动。</span>
+                </div>
+                <div class="ctl">
+                  <button class="switch" :class="{ on: mermaidEnabled }" @click="mermaidEnabled = !mermaidEnabled"></button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>统计图</b>
+                  <span>把 <code>```chart</code> 代码块画成柱状图、折线图、饼图和环形图；块里写 type / title / labels / data 四行就够了。</span>
+                </div>
+                <div class="ctl">
+                  <button class="switch" :class="{ on: chartEnabled }" @click="chartEnabled = !chartEnabled"></button>
+                </div>
+              </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                开启后编辑区工具栏会多出「插入公式」；公式上双击可以直接改 LaTeX，正文里敲 $x$ 也会即时变成公式。
+                图表都支持双击就地改源码（公式改 LaTeX），Ctrl+Enter 保存；开启对应扩展后，编辑区工具栏会多出插入按钮。
               </div>
             </div>
           </div>

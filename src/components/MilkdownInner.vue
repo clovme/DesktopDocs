@@ -13,11 +13,19 @@ import { app, refreshAttachments, toast } from "../lib/store";
 import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
+import { mermaidPlugins } from "../lib/mermaid";
+import { chartPlugins } from "../lib/chart";
 
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import "@milkdown/kit/prose/gapcursor/style/gapcursor.css";
 
-const props = defineProps<{ markdown: string; docPath: string; math?: boolean }>();
+const props = defineProps<{
+  markdown: string;
+  docPath: string;
+  math?: boolean;
+  mermaid?: boolean;
+  chart?: boolean;
+}>();
 const emit = defineEmits<{ (e: "change", md: string): void; (e: "ready"): void }>();
 
 let rootEl: HTMLDivElement | null = null;
@@ -25,23 +33,23 @@ let lastMd = props.markdown ?? "";
 
 const { loading, get } = useEditor((root) => {
   rootEl = root;
-  const editor = Editor.make()
-    .config((ctx) => {
-      ctx.set(rootCtx, root);
-      ctx.set(defaultValueCtx, props.markdown);
-      ctx.get(listenerCtx).markdownUpdated((_ctx, md) => {
-        if (md === lastMd) return;
-        lastMd = md;
-        emit("change", md);
-      });
-    })
-    .use(commonmark)
-    .use(gfm)
-    .use(history)
-    .use(clipboard)
-    .use(cursor)
-    .use(ddTaskList)
-    .use(listener);
+  const editor = Editor.make().config((ctx) => {
+    ctx.set(rootCtx, root);
+    ctx.set(defaultValueCtx, props.markdown);
+    ctx.get(listenerCtx).markdownUpdated((_ctx, md) => {
+      if (md === lastMd) return;
+      lastMd = md;
+      emit("change", md);
+    });
+  });
+
+  // 图表的节点要先注册：它的 parseMarkdown 得抢在 commonmark 的 code_block 前面，
+  // 否则 ```mermaid / ```chart 会先被当成普通代码块
+  if (props.mermaid) for (const p of mermaidPlugins) editor.use(p as any);
+  if (props.chart) for (const p of chartPlugins) editor.use(p as any);
+
+  editor.use(commonmark).use(gfm).use(history).use(clipboard).use(cursor).use(ddTaskList).use(listener);
+
   // 公式是扩展插件：设置里开启才挂进编辑器，关掉就完全不参与解析
   if (props.math) for (const p of mathPlugins) editor.use(p as any);
   return editor;

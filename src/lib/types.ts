@@ -90,6 +90,10 @@ export interface Settings {
   spellcheck: boolean;
   /** 扩展插件：正文公式（KaTeX）渲染，默认关闭 */
   mathEnabled: boolean;
+  /** 扩展插件：Mermaid 图表（流程图 / 时序图 / 思维导图 / ER 图），默认关闭 */
+  mermaidEnabled: boolean;
+  /** 扩展插件：Chart.js 统计图（柱状 / 折线 / 饼图 / 环形），默认关闭 */
+  chartEnabled: boolean;
   /** 左侧导航树是否展开 */
   sidebar: boolean;
   /** 左侧导航树宽度（px） */

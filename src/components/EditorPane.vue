@@ -94,6 +94,24 @@ function insertFormula() {
   queueBar();
 }
 
+/** 插入 Mermaid 图表：空壳，双击写流程 / 时序 / 思维导图源码 */
+function insertDiagram() {
+  if (!el.insertMermaidBlock("")) {
+    toast("命令未生效：编辑器未就绪");
+    return;
+  }
+  queueBar();
+}
+
+/** 插入统计图：空壳，双击写 type / title / labels / data */
+function insertChart() {
+  if (!el.insertChartBlock("")) {
+    toast("命令未生效：编辑器未就绪");
+    return;
+  }
+  queueBar();
+}
+
 /* ---------- 查看 / 编辑 Markdown 源码 ---------- */
 
 const srcOpen = ref(false);
@@ -701,8 +719,22 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </template>
+      <template v-if="app.settings.mermaidEnabled">
+        <span class="bar-sep"></span>
+        <div class="fmt-group">
+          <button class="icon-btn" title="插入 Mermaid 图表（流程图 / 时序图 / 思维导图 / ER 图）" @click="insertDiagram()">
+            <Icon name="flow" />
+          </button>
+        </div>
+      </template>
+      <template v-if="app.settings.chartEnabled">
+        <div class="fmt-group">
+          <button class="icon-btn" title="插入统计图（柱状 / 折线 / 饼图）" @click="insertChart()">
+            <Icon name="chart" />
+          </button>
+        </div>
+      </template>
       <span class="bar-sep"></span>
-      <!-- ⑦ 源码：切到可直接编辑的 Markdown 原文 -->
       <div class="fmt-group">
         <button
           class="icon-btn fmt-fold wide"

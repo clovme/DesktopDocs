@@ -1,0 +1,221 @@
+/**
+ * Mermaid 图表扩展（流程图 / 时序图 / 思维导图 / ER 图 / 甘特图 / 状态图…）
+ *
+ * 用法跟 Typora 一样：正文里写 ```mermaid 代码块。
+ * 开启扩展后，这种代码块会被解析成独立的 mermaid_block 节点，用 Mermaid 画成 SVG；
+ * 双击图形可以就地改源码，改完 Enter 保存。关掉扩展时它仍然是普通代码块，一字不差。
+ */
+import { $nodeSchema, $view } from "@milkdown/kit/utils";
+import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
+
+type MermaidApi = typeof import("mermaid")["default"];
+
+let mermaid: MermaidApi | null = null;
+let loading: Promise<void> | null = null;
+let initedTheme = "";
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "default";
+}
+
+/** 懒加载 mermaid（它自己就有几 MB，不开这个扩展不会加载） */
+function loadMermaid() {
+  if (!loading) {
+    loading = import("mermaid")
+      .then((m) => {
+        mermaid = (m as unknown as { default: MermaidApi }).default;
+      })
+      .catch(() => {
+        /* 加载失败就退化成源码显示 */
+      });
+  }
+  return loading;
+}
+
+/** 主题变了要重新 initialize，否则图里还是上一套配色 */
+async function ensureMermaid() {
+  await loadMermaid();
+  if (!mermaid) return null;
+  const theme = currentTheme();
+  if (initedTheme !== theme) {
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme,
+      fontFamily: '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif',
+      flowchart: { htmlLabels: false, curve: "basis", padding: 12 },
+      sequence: { useMaxWidth: true, mirrorActors: false },
+      mindmap: { padding: 8 },
+      er: { useMaxWidth: true },
+    });
+    initedTheme = theme;
+  }
+  return mermaid;
+}
+
+let seq = 0;
+
+/* ------------------------------ 节点 ------------------------------ */
+
+export const mermaidSchema = $nodeSchema("mermaid_block", () => ({
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  attrs: { value: { default: "" } },
+  parseDOM: [
+    {
+      tag: "div[data-mermaid]",
+      getAttrs: (dom: HTMLElement) => ({ value: dom.dataset.mermaid ?? "" }),
+    },
+  ],
+  toDOM: (node) => [
+    "div",
+    { class: "md-mermaid", "data-mermaid": node.attrs.value },
+    node.attrs.value,
+  ],
+  parseMarkdown: {
+    match: (node) =>
+      node.type === "code" && String(node.lang ?? "").trim().toLowerCase().split(/\s+/)[0] === "mermaid",
+    runner: (state, node, type) => {
+      state.addNode(type, { value: String(node.value ?? "") });
+    },
+  },
+  toMarkdown: {
+    match: (node) => node.type.name === "mermaid_block",
+    runner: (state, node) => {
+      state.addNode("code", undefined, String(node.attrs.value ?? ""), { lang: "mermaid" });
+    },
+  },
+}));
+
+/* ------------------------------ 视图 ------------------------------ */
+
+const view: NodeViewConstructor = (_node, editorView, getPos) => {
+  const dom = document.createElement("div");
+  dom.className = "md-diagram md-diagram-mermaid";
+  dom.contentEditable = "false";
+
+  const canvas = document.createElement("div");
+  canvas.className = "md-diagram-canvas";
+  dom.appendChild(canvas);
+
+  let value = String(_node.attrs.value ?? "");
+  let editor: HTMLTextAreaElement | null = null;
+  let destroyed = false;
+  let token = 0;
+
+  const showPlaceholder = (text: string, cls = "") => {
+    canvas.innerHTML = "";
+    const tip = document.createElement("div");
+    tip.className = `md-diagram-hint ${cls}`.trim();
+    tip.textContent = text;
+    canvas.appendChild(tip);
+  };
+
+  async function render() {
+    if (destroyed || editor) return;
+    const my = ++token;
+    if (!value.trim()) {
+      showPlaceholder("双击编辑 Mermaid 源码");
+      return;
+    }
+    showPlaceholder("正在渲染…", "loading");
+    try {
+      const api = await ensureMermaid();
+      if (!api) throw new Error("mermaid 加载失败");
+      const { svg } = await api.render(`dd-mermaid-${++seq}`, value);
+      if (destroyed || editor || my !== token) return;
+      canvas.innerHTML = svg;
+    } catch (e) {
+      if (destroyed || editor || my !== token) return;
+      canvas.innerHTML = "";
+      const err = document.createElement("div");
+      err.className = "md-diagram-hint error";
+      err.textContent = `Mermaid 没有画出这张图：${(e as Error)?.message ?? e}`;
+      canvas.appendChild(err);
+      const pre = document.createElement("pre");
+      pre.textContent = value;
+      canvas.appendChild(pre);
+    }
+  }
+
+  const startEdit = () => {
+    if (!editorView.editable || editor) return;
+    const area = document.createElement("textarea");
+    area.className = "md-math-edit md-diagram-edit";
+    area.value = value;
+    area.rows = 9;
+    area.spellcheck = false;
+    canvas.innerHTML = "";
+    canvas.appendChild(area);
+    editor = area;
+    area.focus();
+    area.select();
+
+    const finish = (commit: boolean) => {
+      if (!editor) return;
+      const next = editor.value;
+      editor.remove();
+      editor = null;
+      const pos = typeof getPos === "function" ? getPos() : undefined;
+      if (commit && next !== value && typeof pos === "number") {
+        editorView.dispatch(editorView.state.tr.setNodeMarkup(pos, undefined, { value: next }));
+        return;
+      }
+      render();
+    };
+
+    area.addEventListener("blur", () => finish(true));
+    area.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        finish(false);
+      } else if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+        ev.preventDefault();
+        finish(true);
+      }
+    });
+    area.addEventListener("paste", (ev) => ev.stopPropagation());
+    area.addEventListener("input", (ev) => ev.stopPropagation());
+  };
+
+  dom.addEventListener("dblclick", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    startEdit();
+  });
+
+  // 主题切换后重画：Mermaid 的颜色写死在 SVG 里
+  const themeOb = new MutationObserver(() => {
+    initedTheme = "";
+    render();
+  });
+  themeOb.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+  requestAnimationFrame(render);
+
+  return {
+    dom,
+    update: (next) => {
+      if (next.type !== _node.type) return false;
+      const v = String(next.attrs.value ?? "");
+      if (v !== value) {
+        value = v;
+        render();
+      }
+      return true;
+    },
+    ignoreMutation: () => true,
+    destroy: () => {
+      destroyed = true;
+      themeOb.disconnect();
+      dom.remove();
+    },
+  };
+};
+
+export const mermaidView = $view(mermaidSchema.node, () => view);
+
+export const mermaidPlugins = [mermaidSchema, mermaidView];
