@@ -403,11 +403,15 @@ fn settings_file(app: &AppHandle) -> PathBuf {
     config_dir(app).join(settings_store::file_name())
 }
 
-fn legacy_settings_file(app: &AppHandle) -> PathBuf {
-    config_dir(app).join("settings.json")
+fn old_settings_files(app: &AppHandle) -> Vec<PathBuf> {
+    let dir = config_dir(app);
+    settings_store::old_file_names()
+        .iter()
+        .map(|name| dir.join(name))
+        .collect()
 }
 
-/// 设置同时往数据文件夹里放一份：`.desktopdocs/desktopdocs.cfg.dll`（Linux 下 .so）
+/// 设置同时往数据文件夹里放一份：`.desktopdocs/desktopdocs.cfg`
 /// 换机器 / 整体拷走数据文件夹时，外观与扩展开关能跟着走。
 fn vault_settings_file(s: &Settings) -> Option<PathBuf> {
     let root = s.vault_path.trim();
@@ -421,12 +425,15 @@ fn vault_settings_file(s: &Settings) -> Option<PathBuf> {
     )
 }
 
-fn vault_legacy_settings_file(s: &Settings) -> Option<PathBuf> {
+fn old_vault_settings_files(s: &Settings) -> Vec<PathBuf> {
     let root = s.vault_path.trim();
     if root.is_empty() {
-        return None;
+        return Vec::new();
     }
-    Some(Path::new(root).join(".desktopdocs").join("settings.json"))
+    settings_store::old_file_names()
+        .iter()
+        .map(|name| Path::new(root).join(".desktopdocs").join(name))
+        .collect()
 }
 
 /// 新格式解不开时尝试旧 JSON；都不行就返回 None
@@ -446,11 +453,13 @@ fn read_settings(app: &AppHandle) -> Settings {
         }
     }
 
-    // 老版本留下的明文 settings.json：读出来后立刻转成加密文件并删掉旧文件
-    if let Ok(bytes) = fs::read(legacy_settings_file(app)) {
-        if let Some(s) = decode_settings(&bytes) {
-            let _ = write_settings(app, &s);
-            return s;
+    // 老版本留下的设置文件：读出来后立刻转成 desktopdocs.cfg 并删掉旧文件
+    for old in old_settings_files(app) {
+        if let Ok(bytes) = fs::read(&old) {
+            if let Some(s) = decode_settings(&bytes) {
+                let _ = write_settings(app, &s);
+                return s;
+            }
         }
     }
 
@@ -470,7 +479,9 @@ fn write_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
     let body = settings_store::seal(&plain)?;
 
     docfile::write_atomic(&settings_file(app), &body)?;
-    remove_legacy_settings(&legacy_settings_file(app));
+    for old in old_settings_files(app) {
+        remove_legacy_settings(&old);
+    }
 
     // 数据文件夹里也留一份；这里失败不阻断主设置保存
     if let Some(file) = vault_settings_file(s) {
@@ -478,8 +489,10 @@ fn write_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
             if fs::create_dir_all(parent).is_ok() {
                 if let Err(e) = docfile::write_atomic(&file, &body) {
                     eprintln!("写入数据文件夹设置失败：{e}");
-                } else if let Some(old) = vault_legacy_settings_file(s) {
-                    remove_legacy_settings(&old);
+                } else {
+                    for old in old_vault_settings_files(s) {
+                        remove_legacy_settings(&old);
+                    }
                 }
             }
         }

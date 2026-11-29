@@ -5,11 +5,11 @@
 //   文件内容 = DDCFGv1\0(8) ‖ nonce(12) ‖ AES-256-GCM(JSON, aad=SETTINGS_AAD)
 //   密钥     = SHA256(产品域 + 版本 + 编译期固定秘密)
 //
-// 文件名按平台伪装成动态库：Windows 是 desktopdocs.cfg.dll，Linux 是 libdesktopdocs.cfg.so，
-// macOS 是 libdesktopdocs.cfg.dylib。换机器时只要设置文件一起带走，仍能解开。
+// 文件名去掉了 .dll / .so 伪装，统一叫 desktopdocs.cfg；仍是加密二进制，
+// 不是文本配置，也不会被当成可执行文件。旧版本留下的伪装名会在启动时自动迁移。
 //
-// 注意：这是「不让配置一眼被看见 / 被随手改」的静态混淆加密，不是对抗逆向的密码箱。
-// 密钥必须编进程序才能在启动时自动读取设置，因此不能把它当作保护密码来用。
+// 注意：设置要在启动时自动读取，解密密钥只能编进程序，所以这层是静态混淆加密，
+// 不是对抗逆向的密码箱。
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -27,15 +27,18 @@ const KEY_PARTS: [&[u8]; 4] = [
     b"aes-256-gcm/v1",
 ];
 
-/// 按平台取一个像动态库的名字
 pub fn file_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "desktopdocs.cfg.dll"
-    } else if cfg!(target_os = "macos") {
-        "libdesktopdocs.cfg.dylib"
-    } else {
-        "libdesktopdocs.cfg.so"
-    }
+    "desktopdocs.cfg"
+}
+
+/// 旧版本用过的文件名：首次升级时读出来重新写到 desktopdocs.cfg，再删掉
+pub fn old_file_names() -> &'static [&'static str] {
+    &[
+        "desktopdocs.cfg.dll",
+        "libdesktopdocs.cfg.so",
+        "libdesktopdocs.cfg.dylib",
+        "settings.json",
+    ]
 }
 
 fn key() -> [u8; 32] {
@@ -125,14 +128,8 @@ mod tests {
     }
 
     #[test]
-    fn platform_file_name_is_disguised() {
-        let name = file_name();
-        if cfg!(target_os = "windows") {
-            assert!(name.ends_with(".dll"));
-        } else if cfg!(target_os = "macos") {
-            assert!(name.ends_with(".dylib"));
-        } else {
-            assert!(name.ends_with(".so"));
-        }
+    fn file_name_is_plain_cfg() {
+        assert_eq!(file_name(), "desktopdocs.cfg");
+        assert!(old_file_names().iter().any(|n| n.ends_with(".dll")));
     }
 }
