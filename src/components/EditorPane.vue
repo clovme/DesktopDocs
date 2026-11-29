@@ -525,6 +525,66 @@ function selectTab(path: string) {
 const tabCtx = reactive({ open: false, path: "", x: 0, y: 0 });
 const stripEl = ref<HTMLElement | null>(null);
 
+/* ---------- 标签总览：隐藏的标签也能从这里选中 ---------- */
+
+const tabDockEl = ref<HTMLElement | null>(null);
+const tabListEl = ref<HTMLElement | null>(null);
+const tabListOpen = ref(false);
+const tabListPos = reactive({ x: 0, y: 0 });
+const tabQuery = ref("");
+
+const tabListRows = computed(() => {
+  const q = tabQuery.value.trim().toLowerCase();
+  if (!q) return app.tabs;
+  return app.tabs.filter((t) => t.title.toLowerCase().includes(q) || t.path.toLowerCase().includes(q));
+});
+
+function toggleTabList() {
+  if (tabListOpen.value) {
+    closeTabList();
+    return;
+  }
+  const dock = tabDockEl.value;
+  if (!dock) return;
+  const r = dock.getBoundingClientRect();
+  tabListPos.x = Math.max(8, r.right - 286);
+  tabListPos.y = r.bottom + 4;
+  tabListOpen.value = true;
+  // 打开时先让当前标签出现在列表可视区里
+  nextTick(() => {
+    const list = tabListEl.value;
+    const on = list?.querySelector(".sw-item.on") as HTMLElement | null;
+    if (!list || !on) return;
+    const lr = list.getBoundingClientRect();
+    const ir = on.getBoundingClientRect();
+    if (ir.top < lr.top) list.scrollTop -= lr.top - ir.top + 4;
+    else if (ir.bottom > lr.bottom) list.scrollTop += ir.bottom - lr.bottom + 4;
+  });
+}
+
+function closeTabList() {
+  tabListOpen.value = false;
+  tabQuery.value = "";
+}
+
+function pickFromTabList(path: string) {
+  closeTabList();
+  selectTab(path);
+}
+
+function onTabListOutside(e: PointerEvent) {
+  const t = e.target as HTMLElement | null;
+  if (t?.closest(".tab-switch") || t?.closest(".tab-dock")) return;
+  closeTabList();
+}
+
+watch(tabListOpen, (v) => {
+  if (v) document.addEventListener("pointerdown", onTabListOutside, true);
+  else document.removeEventListener("pointerdown", onTabListOutside, true);
+});
+
+onBeforeUnmount(() => document.removeEventListener("pointerdown", onTabListOutside, true));
+
 function openTabMenu(ev: MouseEvent, path = "") {
   tabCtx.path = path;
   tabCtx.x = Math.min(ev.clientX, window.innerWidth - 180);
@@ -576,13 +636,17 @@ function revealActive() {
   const el = stripEl.value;
   if (!el) return;
   const on = el.querySelector(".tab.on") as HTMLElement | null;
-  on?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (!on) return;
+  const box = el.getBoundingClientRect();
+  const tr = on.getBoundingClientRect();
+  if (tr.left < box.left) {
+    el.scrollBy({ left: tr.left - box.left - 10, behavior: "smooth" });
+  } else if (tr.right > box.right) {
+    el.scrollBy({ left: tr.right - box.right + 10, behavior: "smooth" });
+  }
 }
 
-watch(
-  () => app.active,
-  () => revealActive()
-);
+watch([() => app.active, () => app.tabs.length], () => nextTick(revealActive), { flush: "post" });
 
 /* ---------- 切换文档时把正文滚回顶部 ---------- */
 
@@ -630,22 +694,74 @@ onBeforeUnmount(() => {
   <div class="center">
     <FindBar v-if="findUi.open" :scroller="scrollEl" />
 
-    <div ref="stripEl" class="tabs" @wheel="onWheel" @contextmenu.prevent="openTabMenu($event)">
-      <button
-        v-for="t in app.tabs"
-        :key="t.path"
-        class="tab"
-        :class="{ on: t.path === app.active }"
-        @click="selectTab(t.path)"
-        @contextmenu.prevent.stop="openTabMenu($event, t.path)"
-      >
-        <span v-if="t.dirty" class="dirty"></span>
-        <span class="nm">{{ t.title }}</span>
-        <span class="x" @click.stop="closeTab(t.path)">
-          <Icon name="close" size="sm" />
-        </span>
-      </button>
+    <div class="tab-bar">
+      <div ref="stripEl" class="tabs" @wheel="onWheel" @contextmenu.prevent="openTabMenu($event)">
+        <button
+          v-for="t in app.tabs"
+          :key="t.path"
+          class="tab"
+          :class="{ on: t.path === app.active }"
+          @click="selectTab(t.path)"
+          @contextmenu.prevent.stop="openTabMenu($event, t.path)"
+        >
+          <span v-if="t.dirty" class="dirty"></span>
+          <span class="nm">{{ t.title }}</span>
+          <span class="x" @click.stop="closeTab(t.path)">
+            <Icon name="close" size="sm" />
+          </span>
+        </button>
+      </div>
+      <div v-if="app.tabs.length" class="tab-tools">
+        <button
+          ref="tabDockEl"
+          class="tab-dock"
+          :class="{ on: tabListOpen }"
+          :title="`全部标签页（${app.tabs.length}）`"
+          @click="toggleTabList"
+        >
+          <Icon name="list" size="sm" />
+          <span class="cnt">{{ app.tabs.length }}</span>
+          <Icon name="chev" size="sm" />
+        </button>
+      </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="tabListOpen"
+        class="dropdown tab-switch"
+        :style="{ left: `${tabListPos.x}px`, top: `${tabListPos.y}px` }"
+        @pointerdown.stop
+        @contextmenu.prevent
+      >
+        <div class="sw-head">
+          <span>全部标签页</span>
+          <b>{{ app.tabs.length }}</b>
+        </div>
+        <div class="sw-search">
+          <Icon name="search" size="sm" />
+          <input v-model="tabQuery" placeholder="按标题或路径筛选…" spellcheck="false" />
+        </div>
+        <div ref="tabListEl" class="sw-list">
+          <button
+            v-for="t in tabListRows"
+            :key="t.path"
+            class="sw-item"
+            :class="{ on: t.path === app.active }"
+            @click="pickFromTabList(t.path)"
+          >
+            <span class="sw-dirty" :class="{ show: t.dirty }"></span>
+            <span class="sw-main">
+              <span class="sw-name">{{ t.title }}</span>
+              <span class="sw-path">{{ t.path }}</span>
+            </span>
+            <Icon v-if="t.path === app.active" name="check" size="sm" />
+          </button>
+          <div v-if="!tabListRows.length" class="sw-empty">没有匹配的标签</div>
+        </div>
+        <div class="sw-foot">标签栏放不下时，也可以在这里直接选中</div>
+      </div>
+    </Teleport>
 
     <div
       v-if="tabCtx.open"

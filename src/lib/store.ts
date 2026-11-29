@@ -435,8 +435,59 @@ export async function toggleTheme() {
 
 /* ------------------------------- 目录树 ------------------------------- */
 
+/** 判断一个标签是不是被删掉的路径本身，或它下面的文档 */
+function tabUnder(tabPath: string, path: string) {
+  return tabPath === path || tabPath.startsWith(`${path}/`);
+}
+
+/** 删掉某个文档 / 文件夹后，顺手把它们占着的标签也关掉，并选一个还活着的邻居 */
+function closeTabsForPaths(paths: string[]) {
+  if (!paths.length) return;
+  const doomed = (p: string) => paths.some((x) => tabUnder(p, x));
+  if (!app.tabs.some((t) => doomed(t.path))) return;
+  const oldActive = app.active;
+  const oldIdx = app.tabs.findIndex((t) => t.path === oldActive);
+  const kept = app.tabs.filter((t) => !doomed(t.path));
+  app.tabs = kept;
+  if (doomed(oldActive)) {
+    const next = kept[Math.min(Math.max(oldIdx, 0), kept.length - 1)];
+    app.active = next?.path ?? "";
+    updateOutline(next?.content ?? "");
+  }
+}
+
+/** 目录树刷新后，把磁盘上已经不存在的文档标签清掉（外部删除也管） */
+function pruneTabsToTree() {
+  const root = app.tree;
+  if (!root) return;
+  const alive = new Set<string>();
+  const walk = (n: TreeNode) => {
+    if (n.isDir) n.children.forEach(walk);
+    else alive.add(n.path);
+  };
+  walk(root);
+  const missing = app.tabs.filter((t) => !alive.has(t.path)).map((t) => t.path);
+  if (missing.length) closeTabsForPaths(missing);
+}
+
+/** 文件夹改名 / 移动时，把标签里记录的旧路径一起换掉，别让它们变成孤儿 */
+function remapTabPaths(oldPath: string, newPath: string) {
+  const remap = (p: string) =>
+    p === oldPath ? newPath : p.startsWith(`${oldPath}/`) ? `${newPath}${p.slice(oldPath.length)}` : p;
+  for (const t of app.tabs) {
+    const next = remap(t.path);
+    if (next !== t.path) {
+      t.path = next;
+      t.title = titleOf(next);
+    }
+  }
+  if (tabUnder(app.active, oldPath)) app.active = remap(app.active);
+  if (tabUnder(app.selected, oldPath)) app.selected = remap(app.selected);
+}
+
 export async function refreshTree() {
   app.tree = await api.scanTree();
+  pruneTabsToTree();
 }
 
 export async function chooseVault() {
@@ -948,13 +999,7 @@ export async function commitRename(path: string, raw: string) {
   if (name === node.name) return;
   try {
     const newPath = await api.renamePath(path, name);
-    const tab = app.tabs.find((t) => t.path === path);
-    if (tab) {
-      tab.path = newPath;
-      tab.title = titleOf(newPath);
-    }
-    if (app.active === path) app.active = newPath;
-    if (app.selected === path) app.selected = newPath;
+    remapTabPaths(path, newPath);
     await refreshTree();
   } catch (e) {
     toast(String(e).replace(/^Error: /, ""));
@@ -963,13 +1008,7 @@ export async function commitRename(path: string, raw: string) {
 
 export async function move(path: string, targetDir: string) {
   const newPath = await api.movePath(path, targetDir);
-  const tab = app.tabs.find((t) => t.path === path);
-  if (tab) {
-    tab.path = newPath;
-    tab.title = titleOf(newPath);
-  }
-  if (app.active === path) app.active = newPath;
-  if (app.selected === path) app.selected = newPath;
+  remapTabPaths(path, newPath);
   await refreshTree();
   toast("已移动");
 }
@@ -985,10 +1024,8 @@ export async function remove(path: string) {
   });
   if (!ok) return;
   const gone = await api.deletePath(path);
-  const idx = app.tabs.findIndex((t) => t.path === path || t.path.startsWith(`${path}/`));
-  if (idx >= 0) app.tabs.splice(idx, 1);
-  if (app.active === path || app.active.startsWith(`${path}/`)) app.active = app.tabs[0]?.path ?? "";
-  if (app.selected === path) app.selected = "";
+  closeTabsForPaths([path]);
+  app.selected = "";
   await refreshTree();
   if (gone.length) {
     await refreshAttachments();
@@ -1010,8 +1047,7 @@ export async function removeMany(paths: string[]) {
   if (!ok) return;
   let gone = 0;
   for (const p of paths) gone += (await api.deletePath(p)).length;
-  app.tabs = app.tabs.filter((t) => !paths.some((p) => t.path === p || t.path.startsWith(`${p}/`)));
-  app.active = app.tabs[0]?.path ?? "";
+  closeTabsForPaths(paths);
   app.selected = "";
   await refreshTree();
   if (gone) {
