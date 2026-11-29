@@ -47,6 +47,8 @@ async function ensureMermaid() {
       sequence: { useMaxWidth: true, mirrorActors: false },
       mindmap: { padding: 8 },
       er: { useMaxWidth: true },
+      // 甘特图默认把整条时间轴压成 100% 宽，字会小到看不清；给它一个固定宽，宽了就横向滚动
+      gantt: { useMaxWidth: false, useWidth: 1400 },
     });
     initedTheme = theme;
   }
@@ -94,6 +96,8 @@ export const mermaidSchema = $nodeSchema("mermaid_block", () => ({
 const view: NodeViewConstructor = (_node, editorView, getPos) => {
   const dom = document.createElement("div");
   dom.className = "md-diagram md-diagram-mermaid";
+  const firstWord = String(_node.attrs.value ?? "").trim().split(/\s+/)[0];
+  if (["gantt", "timeline", "gitGraph"].includes(firstWord)) dom.classList.add("md-diagram-wide");
   dom.contentEditable = "false";
 
   const canvas = document.createElement("div");

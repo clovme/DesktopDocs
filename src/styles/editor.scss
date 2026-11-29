@@ -368,8 +368,17 @@
     }
   }
 
-  .md-diagram-hint {
-    color: var(--text-3);
+  // 甘特图 / 时间线这类长图不压缩，保持原尺寸，超宽时在块内横向滚动
+  .md-diagram-wide .md-diagram-canvas {
+    justify-content: flex-start;
+
+    svg {
+      max-width: none;
+      flex: none;
+    }
+  }
+
+  .md-diagram-hint {    color: var(--text-3);
     font-size: 13px;
     letter-spacing: 0.02em;
     font-family: var(--editor-font);
