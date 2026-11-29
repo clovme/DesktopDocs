@@ -312,6 +312,8 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
   };
 
   dom.addEventListener("mousedown", (ev) => {
+    // 卡片已展开时，卡里的点击让 textarea 自己处理光标定位
+    if (editor) return;
     ev.preventDefault();
     ev.stopPropagation();
     startEdit();

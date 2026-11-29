@@ -59,6 +59,11 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
 
   root.append(bar, area, preview);
 
+  // 卡片内的鼠标事件不要冒泡给 ProseMirror，否则它会抢焦点，textarea 刚点下去就失焦保存
+  for (const type of ["mousedown", "click", "dblclick"]) {
+    root.addEventListener(type, (ev) => ev.stopPropagation());
+  }
+
   let closed = false;
   let timer = 0;
 

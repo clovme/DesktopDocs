@@ -228,6 +228,8 @@ function mathView(block: boolean): NodeViewConstructor {
     };
 
     dom.addEventListener(block ? "mousedown" : "dblclick", (ev) => {
+      // 编辑卡里的鼠标点击交给 textarea 自己定位光标，别在这里 preventDefault
+      if (editor) return;
       ev.preventDefault();
       ev.stopPropagation();
       startEdit();
