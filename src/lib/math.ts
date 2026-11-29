@@ -4,7 +4,7 @@
  * 只有设置里把「扩展 › 公式渲染」打开时，MilkdownInner 才会 use 这一组插件：
  *   remarkMath      —— 让 Markdown 里的 $…$ / $$…$$ 解析成 mdast 的 inlineMath / math
  *   mathInline/Block—— 把上面两种节点变成 ProseMirror 的原子节点，并且能原样写回 Markdown
- *   mathView        —— 用 KaTeX 画出来；双击还能就地改 LaTeX
+ *   mathView        —— 用 KaTeX 画出来；单击还能就地改 LaTeX
  *
  * 关掉时这些插件根本不进编辑器，正文里就还是普通的 $ 文本，跟以前一模一样。
  */
@@ -105,7 +105,7 @@ export const mathBlockSchema = $nodeSchema("math_block", () => ({
   },
 }));
 
-/* ------------------------------ 视图（画公式 / 双击改） ------------------------------ */
+/* ------------------------------ 视图（画公式 / 单击改） ------------------------------ */
 
 function mathView(block: boolean): NodeViewConstructor {
   return (node, view, getPos) => {
@@ -123,7 +123,7 @@ function mathView(block: boolean): NodeViewConstructor {
       dom.textContent = "";
       dom.classList.toggle("md-math-empty", !value.trim());
       if (!value.trim()) {
-        dom.textContent = "双击输入公式";
+        dom.textContent = "点击编辑公式";
         return;
       }
       if (katex) {
@@ -145,7 +145,7 @@ function mathView(block: boolean): NodeViewConstructor {
       }
     };
 
-    /** 双击就地改 LaTeX：块级公式是源码 + 实时预览卡片，行内公式保持轻量输入框 */
+    //** 单击就地改 LaTeX：块级公式是源码 + 实时预览卡片，行内公式保持轻量输入框 */
     const startEdit = () => {
       if (!view.editable || editor) return;
       dom.textContent = "";
@@ -197,7 +197,7 @@ function mathView(block: boolean): NodeViewConstructor {
         dom.appendChild(card.root);
         editor = card;
         card.area.focus();
-        card.area.select();
+        card.area.setSelectionRange(card.area.value.length, card.area.value.length);
         return;
       }
 
@@ -227,7 +227,7 @@ function mathView(block: boolean): NodeViewConstructor {
       area.addEventListener("input", (ev) => ev.stopPropagation());
     };
 
-    dom.addEventListener("dblclick", (ev) => {
+    dom.addEventListener(block ? "mousedown" : "dblclick", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       startEdit();

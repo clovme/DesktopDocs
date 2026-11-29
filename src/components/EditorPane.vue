@@ -85,7 +85,7 @@ function cmd(key: any, payload?: any) {
   queueBar();
 }
 
-/** 插入一个块级公式：先给个空壳，双击就能写 LaTeX */
+/** 插入一个块级公式：先给个空壳，点一下就能写 LaTeX */
 function insertFormula() {
   if (!el.insertMathBlock("")) {
     toast("命令未生效：编辑器未就绪");
@@ -94,7 +94,7 @@ function insertFormula() {
   queueBar();
 }
 
-/** 各图种的起步模板：插进去就能出图，双击再改 */
+/** 各图种的起步模板：插进去就能出图，点一下再改 */
 const DIAGRAM_TEMPLATES = {
   flow: `flowchart TD
   A[开始] --> B{条件判断}
@@ -806,7 +806,7 @@ onBeforeUnmount(() => {
       <template v-if="app.settings.mathEnabled">
         <span class="bar-sep"></span>
         <div class="fmt-group">
-          <button class="icon-btn" title="插入块级公式（双击公式可改 LaTeX）" @click="insertFormula()">
+          <button class="icon-btn" title="插入块级公式（点一下公式可改 LaTeX）" @click="insertFormula()">
             <Icon name="sigma" />
           </button>
         </div>

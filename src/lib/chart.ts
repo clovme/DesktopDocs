@@ -8,7 +8,7 @@
  *   labels: 1月, 2月, 3月, 4月
  *   data: 12, 35, 28, 41
  *
- * 开启扩展后画成图，双击图形可以就地改配置。关掉时它还是普通代码块。
+ * 开启扩展后画成图，单击图形可以就地改配置。关掉时它还是普通代码块。
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
@@ -216,7 +216,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     chart?.destroy?.();
     chart = null;
     if (!value.trim()) {
-      hint("双击编辑图表配置（type / title / labels / data）");
+      hint("点击编辑图表配置（type / title / labels / data）");
       return;
     }
     const spec = parseSpec(value);
@@ -308,10 +308,10 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     canvas.appendChild(card.root);
     editor = card;
     card.area.focus();
-    card.area.select();
+    card.area.setSelectionRange(card.area.value.length, card.area.value.length);
   };
 
-  dom.addEventListener("dblclick", (ev) => {
+  dom.addEventListener("mousedown", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
     startEdit();

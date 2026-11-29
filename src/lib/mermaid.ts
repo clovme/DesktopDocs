@@ -3,7 +3,7 @@
  *
  * 用法跟 Typora 一样：正文里写 ```mermaid 代码块。
  * 开启扩展后，这种代码块会被解析成独立的 mermaid_block 节点，用 Mermaid 画成 SVG；
- * 双击图形可以就地改源码，改完 Enter 保存。关掉扩展时它仍然是普通代码块，一字不差。
+ * 单击图形可以就地改源码，改完 Ctrl+Enter 保存。关掉扩展时它仍然是普通代码块，一字不差。
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
@@ -123,7 +123,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     if (destroyed || editor) return;
     const my = ++token;
     if (!value.trim()) {
-      showPlaceholder("双击编辑 Mermaid 源码");
+      showPlaceholder("点击编辑 Mermaid 源码");
       return;
     }
     showPlaceholder("正在渲染…", "loading");
@@ -193,10 +193,10 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     canvas.appendChild(card.root);
     editor = card;
     card.area.focus();
-    card.area.select();
+    card.area.setSelectionRange(card.area.value.length, card.area.value.length);
   };
 
-  dom.addEventListener("dblclick", (ev) => {
+  dom.addEventListener("mousedown", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
     startEdit();
