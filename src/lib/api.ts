@@ -413,7 +413,7 @@ export async function searchDocs(query: string, limit = 20): Promise<SearchRespo
   walk(buildTree());
   const q = query.trim().toLowerCase();
   if (!q || limit <= 0) {
-    return { hits: [], indexed: docs.length, tookMs: 0 };
+    return { hits: [], indexed: docs.length, total: docs.length, indexing: false, tookMs: 0 };
   }
   const terms = q.split(/\s+/).filter(Boolean);
   const first = terms[0] ?? q;
@@ -451,10 +451,10 @@ export async function searchDocs(query: string, limit = 20): Promise<SearchRespo
     .filter((x): x is NonNullable<typeof x> => x !== null)
     .sort((a, b) => a.score - b.score)
     .slice(0, limit);
-  return { hits, indexed: docs.length, tookMs: 0 };
+  return { hits, indexed: docs.length, total: docs.length, indexing: false, tookMs: 0 };
 }
 
-/** 手动全量重建倒排索引；返回重建了多少篇 */
+/** 清空倒排索引并转后台逐篇重建；返回文档总数（实际重建在后台进行） */
 export async function rebuildSearchIndex(): Promise<number> {
   if (isTauri) return invoke<number>("rebuild_search_index");
   return 0;

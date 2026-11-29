@@ -71,6 +71,10 @@ export interface SearchResponse {
   hits: SearchHit[];
   /** 当前倒排索引里的文档数 */
   indexed: number;
+  /** 文档总数；后台还在建索引时可显示 indexed/total */
+  total: number;
+  /** 后台索引线程是否仍在工作 */
+  indexing: boolean;
   tookMs: number;
 }
 

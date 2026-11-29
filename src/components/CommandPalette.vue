@@ -22,6 +22,8 @@ const idx = ref(0);
 const input = ref<HTMLInputElement | null>(null);
 const results = ref<SearchHit[]>([]);
 const indexed = ref(0);
+const totalDocs = ref(0);
+const indexing = ref(false);
 const tookMs = ref(0);
 const searching = ref(false);
 const searchError = ref("");
@@ -64,11 +66,13 @@ const actions = computed<Item[]>(() => [
 ]);
 
 async function reindex() {
-  toast("正在重建全文索引…");
+  toast("正在转入后台重建…");
   try {
-    const n = await rebuildSearchIndex();
-    indexed.value = n;
-    toast(`全文索引已重建 · ${n} 篇`);
+    const total = await rebuildSearchIndex();
+    indexed.value = 0;
+    totalDocs.value = total;
+    indexing.value = true;
+    toast(`索引已清空，后台开始重建 · ${total} 篇`);
   } catch (e) {
     toast("重建索引失败：" + String(e instanceof Error ? e.message : e));
   }
@@ -124,6 +128,8 @@ function scheduleSearch() {
       if (seq !== searchSeq) return;
       results.value = r.hits;
       indexed.value = r.indexed;
+      totalDocs.value = r.total;
+      indexing.value = r.indexing;
       tookMs.value = r.tookMs;
     } catch (e) {
       if (seq !== searchSeq) return;
@@ -154,6 +160,8 @@ watch(
       try {
         const r = await searchDocs("", 0);
         indexed.value = r.indexed;
+        totalDocs.value = r.total;
+        indexing.value = r.indexing;
       } catch {
         /* 索引统计失败不影响搜索 */
       }
@@ -234,6 +242,7 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer));
         </div>
         <div class="palette-foot">
           <span v-if="searchError" class="err">{{ searchError }}</span>
+          <span v-else-if="indexing">后台建索引 · {{ indexed }}/{{ totalDocs }} 篇</span>
           <span v-else>全文索引 · {{ indexed }} 篇<template v-if="tookMs"> · {{ tookMs }} ms</template></span>
           <span class="foot-keys"><span class="kbd">↑</span><span class="kbd">↓</span> 选择</span>
           <span><span class="kbd">Enter</span> 打开</span>

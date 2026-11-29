@@ -364,6 +364,9 @@ impl Default for AppState {
 static REFS_DIRTY: AtomicBool = AtomicBool::new(true);
 static REFS_CACHE: Mutex<Option<Vec<(String, i64)>>> = Mutex::new(None);
 
+/// 后台索引线程是否还在对账/建索引（前端只读这个状态，不参与调度）
+static SEARCH_INDEX_BUILDING: AtomicBool = AtomicBool::new(true);
+
 fn mark_refs_dirty() {
     REFS_DIRTY.store(true, Ordering::SeqCst);
 }
@@ -567,6 +570,8 @@ fn with_lib<T>(
         // 早期附件是 <id> 裸名落盘的，统一补成 <id>.dd，和正文的密文文件同名同扩展
         let _ = lib.normalize_attachment_paths(&root);
         *guard = Some(lib);
+        // 新打开的库先标成「索引中」，后台线程下一轮对账后按实际结果落回 false
+        SEARCH_INDEX_BUILDING.store(true, Ordering::SeqCst);
     }
     f(guard.as_ref().unwrap())
 }
@@ -988,12 +993,17 @@ fn search_docs(
     query: String,
     limit: Option<usize>,
 ) -> Result<db::SearchResponse, String> {
-    with_lib(&app, &state, |l| l.search_docs(&query, limit.unwrap_or(20)))
+    let mut r = with_lib(&app, &state, |l| l.search_docs(&query, limit.unwrap_or(20)))?;
+    r.indexing = SEARCH_INDEX_BUILDING.load(Ordering::SeqCst);
+    Ok(r)
 }
 
 #[tauri::command]
 fn rebuild_search_index(app: AppHandle, state: State<AppState>) -> Result<i64, String> {
-    with_lib(&app, &state, |l| l.rebuild_search_index())
+    // 只清空，真正逐篇重建交给后台线程；命令立即返回，不卡界面
+    let total = with_lib(&app, &state, |l| l.clear_search_index())?;
+    SEARCH_INDEX_BUILDING.store(true, Ordering::SeqCst);
+    Ok(total)
 }
 
 #[tauri::command]
@@ -2409,6 +2419,31 @@ pub fn run() {
                     }
                     REFS_DIRTY.store(false, Ordering::SeqCst);
                     let _ = handle.emit("attachment-refs", counts);
+                });
+            }
+
+            // ---- 全文索引后台对账：只处理指纹变过的文档，未变跳过 ----
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let st = handle.state::<AppState>();
+                    let Ok(plan) = with_lib(&handle, &st, |l| l.search_index_plan()) else {
+                        SEARCH_INDEX_BUILDING.store(false, Ordering::SeqCst);
+                        continue;
+                    };
+                    if plan.is_idle() {
+                        SEARCH_INDEX_BUILDING.store(false, Ordering::SeqCst);
+                        continue;
+                    }
+                    SEARCH_INDEX_BUILDING.store(true, Ordering::SeqCst);
+                    // 每篇都单独取一次库锁，避免大库建索引期间把界面操作全堵住
+                    for id in plan.stale.iter().take(24) {
+                        let _ = with_lib(&handle, &st, |l| l.drop_stale_index(id));
+                    }
+                    for id in plan.pending.iter().take(24) {
+                        let _ = with_lib(&handle, &st, |l| l.index_doc_by_id(id));
+                    }
                 });
             }
 

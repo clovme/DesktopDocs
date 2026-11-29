@@ -315,9 +315,9 @@ fn write_exclude(dir: &Path) {
         return;
     }
     let file = info_dir.join("exclude");
-    let want = "# 文档笔记：SQLite 的临时伴随文件，跨机器同步会弄坏库\n*-wal\n*-shm\n*-journal\n*.db.lock\n\n# 打开附件时解密出来的明文副本，绝不能进仓库\n.desktopdocs/cache/\ncache/\n";
+    let want = "# 文档笔记：SQLite 的临时伴随文件，跨机器同步会弄坏库\n*-wal\n*-shm\n*-journal\n*.db.lock\n\n# 打开附件时解密出来的明文副本，绝不能进仓库\n.desktopdocs/cache/\ncache/\n\n# 全文索引是可重建缓存，不跨机器同步\n.desktopdocs/index/\n";
     let cur = std::fs::read_to_string(&file).unwrap_or_default();
-    if cur.contains("*-wal") && cur.contains(".desktopdocs/cache") {
+    if cur.contains("*-wal") && cur.contains(".desktopdocs/cache") && cur.contains(".desktopdocs/index") {
         return;
     }
     let mut body = cur;
@@ -912,6 +912,8 @@ mod git_local_tests {
         fs::write(work.join("library.db-wal"), b"wal-temp").unwrap();
         fs::create_dir_all(work.join(".desktopdocs").join("cache")).unwrap();
         fs::write(work.join(".desktopdocs").join("cache").join("img.png"), b"plain-image").unwrap();
+        fs::create_dir_all(work.join(".desktopdocs").join("index")).unwrap();
+        fs::write(work.join(".desktopdocs").join("index").join("search.db"), b"rebuildable-index").unwrap();
 
         let first = snapshot(&work, true, 5, "第一次").unwrap();
         assert!(first.ok && first.pushed, "第一次快照应当推送成功：{first:?}");
@@ -942,6 +944,10 @@ mod git_local_tests {
         assert!(
             !tracked.contains("cache/"),
             "附件明文缓存不该进快照：{tracked}"
+        );
+        assert!(
+            !tracked.contains("index/"),
+            "可重建的全文索引不该进快照：{tracked}"
         );
 
         // 内容没变：不生成新快照

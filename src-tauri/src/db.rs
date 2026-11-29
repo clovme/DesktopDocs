@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 #[cfg(feature = "sqlcipher")]
 use zeroize::Zeroizing;
 
@@ -60,19 +61,11 @@ CREATE TABLE IF NOT EXISTS docs (
   opens INTEGER NOT NULL DEFAULT 0,
   api INTEGER NOT NULL DEFAULT 0,
   api_copy INTEGER NOT NULL DEFAULT 1,
-  api_download INTEGER NOT NULL DEFAULT 1
+  api_download INTEGER NOT NULL DEFAULT 1,
+  -- 正文 SHA-256：索引只比指纹，内容没变就不重复解密建索引
+  hash TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_docs_folder ON docs(folder);
--- 全文检索倒排索引：contentless，只存词与位置，不存正文原文
-CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-  title,
-  folder,
-  tags,
-  body,
-  content='',
-  contentless_delete=1,
-  tokenize='unicode61 remove_diacritics 2'
-);
 CREATE TABLE IF NOT EXISTS attachments (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -111,6 +104,25 @@ CREATE TABLE IF NOT EXISTS security (
   rec_salt TEXT,
   rec_hash TEXT,
   rec_iter INTEGER
+);
+"#;
+
+/// 独立索引库：<vault>/.desktopdocs/index/search.db
+/// 只存「每库密钥 HMAC 后的词 + 位置」与文档指纹，不保存正文、标题、路径原文。
+const INDEX_SCHEMA: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
+  title,
+  folder,
+  tags,
+  body,
+  content='',
+  contentless_delete=1,
+  tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TABLE IF NOT EXISTS indexed_docs (
+  rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+  doc_id TEXT NOT NULL UNIQUE,
+  fingerprint TEXT NOT NULL
 );
 "#;
 
@@ -170,7 +182,25 @@ pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
     /// 当前索引里可搜的文档数
     pub indexed: i64,
+    /// 文档总数（后台还在建索引时可显示 indexed/total）
+    pub total: i64,
+    /// 后台索引线程是否仍在工作（由命令层填）
+    #[serde(default)]
+    pub indexing: bool,
     pub took_ms: i64,
+}
+
+/// 后台索引的一次对账结果：只列需要动的 doc id，不携带任何正文
+#[derive(Clone, Debug, Default)]
+pub struct SearchIndexPlan {
+    pub pending: Vec<String>,
+    pub stale: Vec<String>,
+}
+
+impl SearchIndexPlan {
+    pub fn is_idle(&self) -> bool {
+        self.pending.is_empty() && self.stale.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -334,36 +364,92 @@ fn is_cjk(c: char) -> bool {
     )
 }
 
-fn flush_index_word(word: &mut String, out: &mut String) {
+/// 索引里的词一律只存 HMAC-SHA256 前缀：没有主库里的索引密钥，
+/// 单独拿到 search.db 也无法用字典反推出正文词。
+fn term_hash(key: &[u8], raw: &str) -> String {
+    let mut inner = Sha256::new();
+    inner.update([0x36u8; 64]);
+    inner.update(key);
+    inner.update(b"DesktopDocs/search-index/v1\0");
+    inner.update(raw.as_bytes());
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update([0x5cu8; 64]);
+    outer.update(key);
+    outer.update(inner);
+    let hex = format!("{:x}", outer.finalize());
+    format!("h_{}", &hex[..16])
+}
+
+fn content_hash(text: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"DesktopDocs/doc-content/v1\0");
+    h.update(text.as_bytes());
+    format!("{:x}", h.finalize())
+}
+
+fn search_fingerprint(doc_id: &str, title: &str, folder: &str, tags: &str, hash: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"DesktopDocs/search-fp/v1\0");
+    for part in [doc_id, title, folder, tags, hash] {
+        h.update(part.as_bytes());
+        h.update(b"\x1f");
+    }
+    format!("{:x}", h.finalize())
+}
+
+fn push_term(out: &mut String, key: &[u8], raw: &str) {
+    out.push_str(&term_hash(key, raw));
+    out.push(' ');
+}
+
+fn flush_index_word(word: &mut String, out: &mut String, key: &[u8]) {
     if word.is_empty() {
         return;
     }
     let lower = word.to_lowercase();
-    out.push_str(&lower);
-    out.push(' ');
     word.clear();
+    let chars: Vec<char> = lower.chars().collect();
+    if chars.len() <= 2 {
+        push_term(out, key, &lower);
+        return;
+    }
+    // 英文/数字同时写入各级前缀的哈希：查询 milk 仍能命中 Milkdown
+    // 前缀最多 8 字符，避免超长 token（URL、Base64）把索引撑爆
+    let prefix_max = chars.len().min(8);
+    for len in 2..=prefix_max {
+        let prefix: String = chars[..len].iter().collect();
+        push_term(out, key, &prefix);
+    }
+    if chars.len() > prefix_max {
+        push_term(out, key, &lower);
+    }
 }
 
-/// 建索引用：英文/数字保持整词，中文逐字后加空格（生成相邻位置），标点全部当分隔
-fn index_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().saturating_mul(2));
+/// 建索引用：英文/数字写整词及前缀哈希，中文逐字哈希后加空格（生成相邻位置）
+fn index_text(text: &str, key: &[u8]) -> String {
+    let mut out = String::with_capacity(text.len().saturating_mul(16));
     let mut word = String::new();
     for ch in text.chars() {
         if is_cjk(ch) {
-            flush_index_word(&mut word, &mut out);
-            out.push(ch);
-            out.push(' ');
+            flush_index_word(&mut word, &mut out, key);
+            push_term(&mut out, key, &ch.to_string());
         } else if ch.is_alphanumeric() || ch == '_' {
             word.push(ch);
         } else {
-            flush_index_word(&mut word, &mut out);
+            flush_index_word(&mut word, &mut out, key);
         }
     }
-    flush_index_word(&mut word, &mut out);
+    flush_index_word(&mut word, &mut out, key);
     out
 }
 
-fn flush_query_word(word: &mut String, parts: &mut Vec<String>, needles: &mut Vec<String>) {
+fn flush_query_word(
+    word: &mut String,
+    parts: &mut Vec<String>,
+    needles: &mut Vec<String>,
+    key: &[u8],
+) {
     let w: String = word
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '_')
@@ -376,18 +462,22 @@ fn flush_query_word(word: &mut String, parts: &mut Vec<String>, needles: &mut Ve
     if !needles.iter().any(|n| n == &w) {
         needles.push(w.clone());
     }
-    // 英文/数字按前缀匹配，"Milk" 能搜到 "Milkdown"
-    parts.push(format!("{w}*"));
+    parts.push(term_hash(key, &w));
 }
 
-fn flush_query_cjk(cjk: &mut String, parts: &mut Vec<String>, needles: &mut Vec<String>) {
+fn flush_query_cjk(
+    cjk: &mut String,
+    parts: &mut Vec<String>,
+    needles: &mut Vec<String>,
+    key: &[u8],
+) {
     if cjk.is_empty() {
         return;
     }
     let chars: Vec<char> = cjk.chars().collect();
     let phrase = chars
         .iter()
-        .map(|c| c.to_string())
+        .map(|c| term_hash(key, &c.to_string()))
         .collect::<Vec<_>>()
         .join(" ");
     parts.push(format!("\"{phrase}\""));
@@ -398,8 +488,8 @@ fn flush_query_cjk(cjk: &mut String, parts: &mut Vec<String>, needles: &mut Vec<
     cjk.clear();
 }
 
-/// 把用户输入转成 FTS5 查询：中文连续串用「逐字短语」保证是原样子串，英文按词前缀 AND
-fn fts_query(query: &str) -> Option<(String, Vec<String>)> {
+/// 把用户输入转成 FTS5 查询：中文连续串用「逐字哈希短语」，英文按词哈希（索引侧写了前缀哈希）
+fn fts_query(query: &str, key: &[u8]) -> Option<(String, Vec<String>)> {
     let mut parts: Vec<String> = Vec::new();
     let mut needles: Vec<String> = Vec::new();
     for seg in query.split_whitespace() {
@@ -407,18 +497,18 @@ fn fts_query(query: &str) -> Option<(String, Vec<String>)> {
         let mut word = String::new();
         for ch in seg.chars() {
             if is_cjk(ch) {
-                flush_query_word(&mut word, &mut parts, &mut needles);
+                flush_query_word(&mut word, &mut parts, &mut needles, key);
                 cjk.push(ch);
             } else if ch.is_alphanumeric() || ch == '_' {
-                flush_query_cjk(&mut cjk, &mut parts, &mut needles);
+                flush_query_cjk(&mut cjk, &mut parts, &mut needles, key);
                 word.push(ch);
             } else {
-                flush_query_word(&mut word, &mut parts, &mut needles);
-                flush_query_cjk(&mut cjk, &mut parts, &mut needles);
+                flush_query_word(&mut word, &mut parts, &mut needles, key);
+                flush_query_cjk(&mut cjk, &mut parts, &mut needles, key);
             }
         }
-        flush_query_word(&mut word, &mut parts, &mut needles);
-        flush_query_cjk(&mut cjk, &mut parts, &mut needles);
+        flush_query_word(&mut word, &mut parts, &mut needles, key);
+        flush_query_cjk(&mut cjk, &mut parts, &mut needles, key);
     }
     if parts.is_empty() {
         None
@@ -499,8 +589,66 @@ fn make_snippet(content: &str, needles: &[String]) -> String {
 
 pub struct Library {
     pub conn: Connection,
+    /// 独立全文索引库：<vault>/.desktopdocs/index/search.db
+    index: Connection,
+    /// 索引词的 HMAC 密钥：存在主库 meta 里，密码开启后随主库一起加密
+    search_key: Vec<u8>,
     /// 数据文件夹根：正文与附件的密文文件都相对它定位
     pub vault: PathBuf,
+}
+
+/// 索引词用每库独立的随机密钥做 HMAC；没有主库就拿不到词表
+fn ensure_search_key(conn: &Connection) -> Result<Vec<u8>, String> {
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT v FROM meta WHERE k = 'search_index_key'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("读取索引密钥失败：{e}"))?;
+    if let Some(hex) = saved {
+        let key: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .filter_map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .collect();
+        if key.len() >= 16 {
+            return Ok(key);
+        }
+    }
+    let key = docfile::new_salt();
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    conn.execute(
+        "INSERT INTO meta(k, v) VALUES('search_index_key', ?1)
+         ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        params![hex],
+    )
+    .map_err(|e| format!("保存索引密钥失败：{e}"))?;
+    Ok(key)
+}
+
+/// 独立索引库放在数据文件夹的专用目录里；只存哈希词与文档指纹
+fn open_search_index(vault: &Path) -> Result<Connection, String> {
+    let dir = vault.join(".desktopdocs").join("index");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建索引目录失败：{e}"))?;
+    let path = dir.join("search.db");
+    let conn = Connection::open(&path).map_err(|e| format!("打开索引库失败：{e}"))?;
+    let _: String = conn
+        .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+        .unwrap_or_default();
+    let _ = conn.execute_batch("PRAGMA synchronous=NORMAL;");
+    conn.execute_batch(INDEX_SCHEMA)
+        .map_err(|e| format!("初始化索引库失败：{e}"))?;
+    // 索引格式版本：换哈希方案/分词方式时整体作废，后台会按指纹重填
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if version != 3 {
+        let _ = conn.execute_batch(
+            "DELETE FROM docs_fts; DELETE FROM indexed_docs; PRAGMA user_version = 3;",
+        );
+    }
+    Ok(conn)
 }
 
 impl Library {
@@ -669,6 +817,19 @@ impl Library {
                 [],
             );
         }
+        // 正文内容指纹：老库默认空，后台第一次建索引时逐篇补齐
+        let has_hash: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('docs') WHERE name = 'hash'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_hash == 0 {
+            let _ = conn.execute("ALTER TABLE docs ADD COLUMN hash TEXT NOT NULL DEFAULT ''", []);
+        }
+        // 索引已搬去独立文件：主库里的旧 FTS 表直接丢掉，避免两份索引一起膨胀
+        let _ = conn.execute("DROP TABLE IF EXISTS docs_fts", []);
         // 老库 data 是 NOT NULL：图片搬走后就写不回 NULL 了，重建一张 data 可空的表
         let data_notnull: i64 = conn
             .query_row(
@@ -723,12 +884,18 @@ impl Library {
             let _ = conn.execute("ALTER TABLE attachments ADD COLUMN salt BLOB", []);
             let _ = conn.execute("ALTER TABLE attachments ADD COLUMN ext TEXT NOT NULL DEFAULT ''", []);
         }
-        let lib = Self { conn, vault };
+        let search_key = ensure_search_key(&conn)?;
+        let index = open_search_index(&vault)?;
+        let lib = Self {
+            conn,
+            index,
+            search_key,
+            vault,
+        };
         lib.migrate_media()?;
         // 顺手清掉历史遗留的空文件夹（改名 / 删除 / 移动之后旧目录会留下来）
         lib.prune_all_empty_dirs();
-        // 首次打开或上次异常退出导致索引缺行：全量回填一次
-        let _ = lib.ensure_search_index();
+        // 索引不在这里同步全量建：由后台线程对账，文档没变就跳过
         Ok(lib)
     }
 
@@ -812,14 +979,15 @@ impl Library {
         let abs = self.doc_file(&folder, &id);
         let blob = docfile::seal(docfile::DOC_DOMAIN, &salt, &id, content.as_bytes())?;
         docfile::write_atomic(&abs, &blob)?;
+        let hash = content_hash(content);
         self.conn
             .execute(
-                "UPDATE docs SET content = '', size = ?2, updated = ?3 WHERE path = ?1",
-                params![path, content.chars().count() as i64, updated],
+                "UPDATE docs SET content = '', size = ?2, updated = ?3, hash = ?4 WHERE path = ?1",
+                params![path, content.chars().count() as i64, updated, hash],
             )
             .map_err(|e| format!("写入文档失败：{e}"))?;
-        // 正文变了，同步倒排索引（失败不回滚保存，下次启动对账时会重建）
-        let _ = self.reindex_doc(path);
+        // 保存这一篇时顺手更新索引；整库对账由后台线程做，没变的文档不会重复解密
+        let _ = self.index_doc_inner(path, Some(content));
         Ok(())
     }
 
@@ -912,30 +1080,72 @@ impl Library {
         Ok(())
     }
 
-    /* ---- 全文检索索引 ---- */
+    /* ---- 全文检索索引（独立索引库） ---- */
 
-    /// FTS5 的倒排表是 contentless：只存词与位置，不存正文，摘要仍从密文正文现算。
+    /// 索引里只写哈希词与文档指纹：索引文件单独被拷走也还原不出正文
     fn fts_write(
         &self,
-        rowid: i64,
+        doc_id: &str,
+        fingerprint: &str,
         title: &str,
         folder: &str,
         tags: &str,
         body: &str,
     ) -> Result<(), String> {
-        let title = index_text(title);
-        let folder = index_text(folder);
-        let tags = index_text(tags);
-        let body = index_text(body);
-        // 先删旧行再插新行；用 savepoint 保证不会出现「删掉没补上」
-        self.conn
+        // 指纹一致：这一篇没有任何变化，连词哈希都不用算，直接跳过
+        let old_fingerprint: Option<String> = self
+            .index
+            .query_row(
+                "SELECT fingerprint FROM indexed_docs WHERE doc_id = ?1",
+                params![doc_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取索引指纹失败：{e}"))?;
+        if old_fingerprint.as_deref() == Some(fingerprint) {
+            return Ok(());
+        }
+        let title = index_text(title, &self.search_key);
+        let folder = index_text(folder, &self.search_key);
+        let tags = index_text(tags, &self.search_key);
+        let body = index_text(body, &self.search_key);
+        self.index
             .execute_batch("SAVEPOINT dd_search_index")
             .map_err(|e| format!("打开索引事务失败：{e}"))?;
         let result = (|| -> Result<(), String> {
-            self.conn
-                .execute("DELETE FROM docs_fts WHERE rowid = ?1", params![rowid])
-                .map_err(|e| format!("清理旧索引失败：{e}"))?;
-            self.conn
+            let old_rowid: Option<i64> = self
+                .index
+                .query_row(
+                    "SELECT rowid FROM indexed_docs WHERE doc_id = ?1",
+                    params![doc_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("读取索引行失败：{e}"))?;
+            let rowid = match old_rowid {
+                Some(rowid) => {
+                    self.index
+                        .execute(
+                            "UPDATE indexed_docs SET fingerprint = ?2 WHERE rowid = ?1",
+                            params![rowid, fingerprint],
+                        )
+                        .map_err(|e| format!("更新索引指纹失败：{e}"))?;
+                    self.index
+                        .execute("DELETE FROM docs_fts WHERE rowid = ?1", params![rowid])
+                        .map_err(|e| format!("清理旧索引失败：{e}"))?;
+                    rowid
+                }
+                None => {
+                    self.index
+                        .execute(
+                            "INSERT INTO indexed_docs(doc_id, fingerprint) VALUES(?1, ?2)",
+                            params![doc_id, fingerprint],
+                        )
+                        .map_err(|e| format!("登记索引文档失败：{e}"))?;
+                    self.index.last_insert_rowid()
+                }
+            };
+            self.index
                 .execute(
                     "INSERT INTO docs_fts(rowid, title, folder, tags, body) VALUES(?1, ?2, ?3, ?4, ?5)",
                     params![rowid, title, folder, tags, body],
@@ -945,12 +1155,12 @@ impl Library {
         })();
         match result {
             Ok(()) => {
-                let _ = self.conn.execute_batch("RELEASE dd_search_index");
+                let _ = self.index.execute_batch("RELEASE dd_search_index");
                 Ok(())
             }
             Err(e) => {
                 let _ = self
-                    .conn
+                    .index
                     .execute_batch("ROLLBACK TO dd_search_index; RELEASE dd_search_index");
                 Err(e)
             }
@@ -959,116 +1169,229 @@ impl Library {
 
     /// 为单篇文档重建索引（正文从 .dd 解密，不进入数据库）
     pub fn reindex_doc(&self, path: &str) -> Result<(), String> {
-        let row: Option<(i64, String, String, String)> = self
+        self.index_doc_inner(path, None)
+    }
+
+    fn index_doc_inner(&self, path: &str, body: Option<&str>) -> Result<(), String> {
+        let row: Option<(String, String, String, String, String)> = self
             .conn
             .query_row(
-                "SELECT rowid, title, coalesce(folder, ''), coalesce(tags, '') FROM docs WHERE path = ?1",
+                "SELECT coalesce(id, ''), title, coalesce(folder, ''), coalesce(tags, ''), coalesce(hash, '')
+                 FROM docs WHERE path = ?1",
                 params![path],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .map_err(|e| format!("读取文档索引信息失败：{e}"))?;
-        let Some((rowid, title, folder, tags)) = row else {
+        let Some((mut id, title, folder, tags, stored_hash)) = row else {
             return Ok(());
         };
-        // 解密失败也先把标题/标签建进索引，至少还能按名字搜到
-        let body = self.doc_content(path).unwrap_or_default();
-        self.fts_write(rowid, &title, &folder, &tags, &body)
-    }
-
-    fn remove_index_row(&self, rowid: i64) {
-        let _ = self
-            .conn
-            .execute("DELETE FROM docs_fts WHERE rowid = ?1", params![rowid]);
-    }
-
-    /// 全量重建：清空倒排表，再逐篇解密正文回填
-    pub fn rebuild_search_index(&self) -> Result<i64, String> {
-        self.conn
-            .execute("DELETE FROM docs_fts", [])
-            .map_err(|e| format!("清空索引失败：{e}"))?;
-        let mut indexed = 0i64;
-        for d in self.docs() {
-            if self.reindex_doc(&d.path).is_ok() {
-                indexed += 1;
-            }
+        if id.is_empty() {
+            id = self.ensure_doc_keys(path, &folder)?.0;
         }
-        Ok(indexed)
+        let body_owned;
+        let body: &str = match body {
+            Some(v) => v,
+            None => {
+                // 解密失败也先把标题/标签建进索引，至少还能按名字搜到
+                body_owned = self.doc_content(path).unwrap_or_default();
+                &body_owned
+            }
+        };
+        let hash = content_hash(body);
+        if hash != stored_hash {
+            let _ = self.conn.execute(
+                "UPDATE docs SET hash = ?2 WHERE path = ?1",
+                params![path, hash],
+            );
+        }
+        let fingerprint = search_fingerprint(&id, &title, &folder, &tags, &hash);
+        self.fts_write(&id, &fingerprint, &title, &folder, &tags, body)
     }
 
-    /// 打开库时对一次账：索引条数不对或残留了已删除文档的索引，就整体重建
-    pub fn ensure_search_index(&self) -> Result<(), String> {
-        let docs: i64 = self
-            .conn
-            .query_row("SELECT count(*) FROM docs", [], |r| r.get(0))
-            .unwrap_or(0);
-        let indexed: i64 = self
-            .conn
-            .query_row("SELECT count(*) FROM docs_fts", [], |r| r.get(0))
-            .unwrap_or(0);
-        let stale: i64 = self
-            .conn
+    fn remove_index_doc(&self, doc_id: &str) -> Result<(), String> {
+        let rowid: Option<i64> = self
+            .index
             .query_row(
-                "SELECT count(*) FROM docs_fts WHERE rowid NOT IN (SELECT rowid FROM docs)",
-                [],
+                "SELECT rowid FROM indexed_docs WHERE doc_id = ?1",
+                params![doc_id],
                 |r| r.get(0),
             )
-            .unwrap_or(0);
-        if docs != indexed || stale > 0 {
-            self.rebuild_search_index()?;
+            .optional()
+            .map_err(|e| format!("读取索引行失败：{e}"))?;
+        let Some(rowid) = rowid else {
+            return Ok(());
+        };
+        self.index
+            .execute_batch("SAVEPOINT dd_search_delete")
+            .map_err(|e| format!("打开索引事务失败：{e}"))?;
+        let result = (|| -> Result<(), String> {
+            self.index
+                .execute("DELETE FROM docs_fts WHERE rowid = ?1", params![rowid])
+                .map_err(|e| format!("清理索引失败：{e}"))?;
+            self.index
+                .execute("DELETE FROM indexed_docs WHERE rowid = ?1", params![rowid])
+                .map_err(|e| format!("删除索引登记失败：{e}"))?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                let _ = self.index.execute_batch("RELEASE dd_search_delete");
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self
+                    .index
+                    .execute_batch("ROLLBACK TO dd_search_delete; RELEASE dd_search_delete");
+                Err(e)
+            }
         }
-        Ok(())
+    }
+
+    /// 清空索引（后台线程下一次对账会全量重建）；返回文档总数供前端提示
+    pub fn clear_search_index(&self) -> Result<i64, String> {
+        self.index
+            .execute_batch("DELETE FROM docs_fts; DELETE FROM indexed_docs;")
+            .map_err(|e| format!("清空索引失败：{e}"))?;
+        Ok(self.doc_count())
+    }
+
+    /// 对账：只列出内容/标题/目录/标签变过的文档，已删文档的残留索引单独列出
+    pub fn search_index_plan(&self) -> Result<SearchIndexPlan, String> {
+        let docs: Vec<(String, String, String, String, String, String)> = {
+            let mut st = self
+                .conn
+                .prepare(
+                    "SELECT coalesce(id, ''), title, coalesce(folder, ''), coalesce(tags, ''),
+                            coalesce(hash, ''), path
+                     FROM docs ORDER BY path",
+                )
+                .map_err(|e| format!("读取文档清单失败：{e}"))?;
+            st.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })
+            .map_err(|e| format!("读取文档清单失败：{e}"))?
+            .flatten()
+            .collect()
+        };
+        let indexed: Vec<(String, String)> = {
+            let mut st = self
+                .index
+                .prepare("SELECT doc_id, fingerprint FROM indexed_docs")
+                .map_err(|e| format!("读取索引登记失败：{e}"))?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| format!("读取索引登记失败：{e}"))?
+                .flatten()
+                .collect()
+        };
+        let mut known: std::collections::HashMap<String, String> =
+            indexed.into_iter().collect();
+        let mut plan = SearchIndexPlan::default();
+        for (id, title, folder, tags, hash, path) in docs {
+            let key = if id.is_empty() {
+                // 极老数据可能没有 id：索引任务用路径标记，建索引时再补 id
+                format!("@{path}")
+            } else {
+                id
+            };
+            if hash.is_empty() {
+                plan.pending.push(key);
+                continue;
+            }
+            let fingerprint = search_fingerprint(&key, &title, &folder, &tags, &hash);
+            match known.remove(&key) {
+                Some(old) if old == fingerprint => {}
+                _ => plan.pending.push(key),
+            }
+        }
+        plan.stale = known.into_keys().collect();
+        Ok(plan)
+    }
+
+    /// 后台线程逐篇调用：按 doc id 找到当前路径，再重建这一篇
+    pub fn index_doc_by_id(&self, doc_id: &str) -> Result<(), String> {
+        if let Some(path) = doc_id.strip_prefix('@') {
+            return self.reindex_doc(path);
+        }
+        let path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT path FROM docs WHERE id = ?1 LIMIT 1",
+                params![doc_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取索引文档失败：{e}"))?;
+        match path {
+            Some(path) => self.reindex_doc(&path),
+            None => self.remove_index_doc(doc_id),
+        }
+    }
+
+    /// 清理已删除文档残留的索引行
+    pub fn drop_stale_index(&self, doc_id: &str) -> Result<(), String> {
+        self.remove_index_doc(doc_id)
     }
 
     pub fn search_indexed_count(&self) -> i64 {
-        self.conn
-            .query_row("SELECT count(*) FROM docs_fts", [], |r| r.get(0))
+        self.index
+            .query_row("SELECT count(*) FROM indexed_docs", [], |r| r.get(0))
             .unwrap_or(0)
     }
 
-    /// 全文检索：FTS5 先出候选，再按标题/标签命中加权，最后解密候选正文做摘要
+    fn doc_card_by_id(&self, doc_id: &str) -> Option<(String, String, String, String, String)> {
+        self.conn
+            .query_row(
+                "SELECT path, title, name, coalesce(folder, ''), coalesce(tags, '')
+                 FROM docs WHERE id = ?1 LIMIT 1",
+                params![doc_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// 全文检索：独立索引先出 doc id 与排名，再回主库取当前元信息、解密候选正文做摘要
     pub fn search_docs(&self, query: &str, limit: usize) -> Result<SearchResponse, String> {
         let start = Instant::now();
         let indexed = self.search_indexed_count();
+        let total = self.doc_count();
         let trimmed = query.trim();
         if trimmed.is_empty() || limit == 0 {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 indexed,
+                total,
+                indexing: false,
                 took_ms: start.elapsed().as_millis() as i64,
             });
         }
-        let Some((fts, needles)) = fts_query(trimmed) else {
+        let Some((fts, needles)) = fts_query(trimmed, &self.search_key) else {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 indexed,
+                total,
+                indexing: false,
                 took_ms: start.elapsed().as_millis() as i64,
             });
         };
         let want = limit.clamp(1, 100);
         // 多取一些候选，加权后可能重排；最多 120 篇，避免解密太多正文
         let fetch = (want * 4).clamp(want, 120);
-        let rows: Vec<(String, String, String, String, String, f64)> = {
+        let rows: Vec<(String, f64)> = {
             let mut st = self
-                .conn
+                .index
                 .prepare(
-                    "SELECT d.path, d.title, d.name, coalesce(d.folder, ''), coalesce(d.tags, ''),
-                            bm25(docs_fts, 8.0, 4.0, 6.0, 1.0)
-                     FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid
+                    "SELECT m.doc_id, bm25(docs_fts, 8.0, 4.0, 6.0, 1.0)
+                     FROM docs_fts JOIN indexed_docs m ON m.rowid = docs_fts.rowid
                      WHERE docs_fts MATCH ?1
                      ORDER BY bm25(docs_fts, 8.0, 4.0, 6.0, 1.0)
                      LIMIT ?2",
                 )
                 .map_err(|e| format!("查询索引失败：{e}"))?;
             st.query_map(params![fts, fetch as i64], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
+                Ok((r.get(0)?, r.get(1)?))
             })
             .map_err(|e| format!("读取索引结果失败：{e}"))?
             .flatten()
@@ -1078,7 +1401,8 @@ impl Library {
         let q_lower = trimmed.to_lowercase();
         let mut hits: Vec<SearchHit> = rows
             .into_iter()
-            .map(|(path, title, name, folder, tags, mut score)| {
+            .filter_map(|(doc_id, mut score)| {
+                let (path, title, name, folder, tags) = self.doc_card_by_id(&doc_id)?;
                 let title_l = title.to_lowercase();
                 if title_l == q_lower {
                     score -= 5.0;
@@ -1090,7 +1414,7 @@ impl Library {
                 }
                 let content = self.doc_content(&path).unwrap_or_default();
                 let snippet = make_snippet(&content, &needles);
-                SearchHit {
+                Some(SearchHit {
                     path,
                     title,
                     name,
@@ -1098,7 +1422,7 @@ impl Library {
                     tags: parse_tags(&tags),
                     snippet,
                     score,
-                }
+                })
             })
             .collect();
         hits.sort_by(|a, b| {
@@ -1110,6 +1434,8 @@ impl Library {
         Ok(SearchResponse {
             hits,
             indexed,
+            total,
+            indexing: false,
             took_ms: start.elapsed().as_millis() as i64,
         })
     }
@@ -1643,25 +1969,17 @@ impl Library {
     pub fn delete_doc(&self, path: &str) {
         // 正文文件跟着一起删，否则会留下解不开的孤儿密文
         let mut folder = String::new();
-        let rowid: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT rowid FROM docs WHERE path = ?1",
-                params![path],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
+        let mut doc_id = String::new();
         if let Some((f, id, _, _, _)) = self.doc_meta(path) {
             folder = f;
+            doc_id = id.clone();
             if !id.is_empty() {
                 let _ = fs::remove_file(self.doc_file(&folder, &id));
             }
         }
         let _ = self.conn.execute("DELETE FROM docs WHERE path = ?1", params![path]);
-        if let Some(rowid) = rowid {
-            self.remove_index_row(rowid);
+        if !doc_id.is_empty() {
+            let _ = self.remove_index_doc(&doc_id);
         }
         let _ = self
             .conn
@@ -2488,6 +2806,72 @@ mod search_tests {
         lib.delete_doc(&np);
         assert_eq!(lib.search_indexed_count(), 1);
         assert!(lib.search_docs("检索设计", 10).unwrap().hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_file_is_separate_and_unchanged_docs_skip() {
+        let (dir, lib) = temp_lib("plan");
+        lib.put_doc("A.md", "# A\n\n混沌的第一篇。").unwrap();
+        lib.put_doc("B.md", "# B\n\n无关内容。").unwrap();
+        let index_file = dir
+            .join("vault")
+            .join(".desktopdocs")
+            .join("index")
+            .join("search.db");
+        assert!(index_file.is_file(), "索引要落在数据文件夹的专用索引文件里");
+        let mut raw = std::fs::read(&index_file).unwrap();
+        if let Ok(wal) = std::fs::read(index_file.with_extension("db-wal")) {
+            raw.extend_from_slice(&wal);
+        }
+        assert!(
+            !raw.windows("混沌".len()).any(|w| w == "混沌".as_bytes()),
+            "索引文件里不应出现正文原词"
+        );
+        let main_fts: i64 = lib
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'docs_fts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(main_fts, 0, "主库里不应再有 docs_fts 表");
+        assert!(lib.search_index_plan().unwrap().is_idle());
+
+        // 关掉再打开同一个库：指纹没变，后台对账应一篇都不排
+        drop(lib);
+        let lib = Library::open(&dir.join("vault").join(".desktopdocs").join("library.db"))
+            .unwrap();
+        let plan = lib.search_index_plan().unwrap();
+        assert!(plan.is_idle(), "未变文档不应重新解密建索引");
+        assert_eq!(lib.search_indexed_count(), 2);
+        assert_eq!(
+            lib.search_docs("混沌", 10).unwrap().hits.len(),
+            1,
+            "重开后索引密钥与词哈希要能对上"
+        );
+
+        // 只改标题：对账能发现这一篇，后台按 id 重建后恢复空闲
+        lib.conn
+            .execute("UPDATE docs SET title = '混沌新标题' WHERE path = 'A.md'", [])
+            .unwrap();
+        let plan = lib.search_index_plan().unwrap();
+        assert_eq!(plan.pending.len(), 1);
+        lib.index_doc_by_id(&plan.pending[0]).unwrap();
+        assert!(lib.search_index_plan().unwrap().is_idle());
+        assert!(lib.search_docs("混沌新标题", 10).unwrap().hits.iter().any(|h| h.path == "A.md"));
+
+        // 手动重建只清空，后台对账应把两篇都排进来，再逐篇补回
+        assert_eq!(lib.clear_search_index().unwrap(), 2);
+        let plan = lib.search_index_plan().unwrap();
+        assert_eq!(plan.pending.len(), 2);
+        for id in &plan.pending {
+            lib.index_doc_by_id(id).unwrap();
+        }
+        assert!(lib.search_index_plan().unwrap().is_idle());
+        assert_eq!(lib.search_indexed_count(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
