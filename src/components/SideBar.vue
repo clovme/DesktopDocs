@@ -862,13 +862,14 @@ function fmtSeen(t: number) {
         <Icon name="file" size="sm" />打开
       </button>
       <button v-if="!ctx.node.isDir" class="it" @click="exportDoc(ctx.node!.path); closeCtx()">
+        <!-- TODO: Markdown 专属图标未到，先沿用 export，设计给了再换 -->
         <Icon name="export" size="sm" />导出 Markdown
       </button>
       <button v-if="!ctx.node.isDir" class="it" @click="exportDocAsHtml(ctx.node!.path); closeCtx()">
-        <Icon name="export" size="sm" />导出 HTML（图片内联）
+        <Icon name="fileCode" />导出 HTML（图片内联）
       </button>
       <button v-if="!ctx.node.isDir" class="it" @click="exportDocAsPdf(ctx.node!.path); closeCtx()">
-        <Icon name="export" size="sm" />导出 PDF
+        <Icon name="filePdf" />导出 PDF
       </button>
       <button v-if="!ctx.node.isDir && apiOn" class="it" @click="toggleDocApi(ctx.node!.path); closeCtx()">
         <Icon name="api" size="sm" />{{ ctx.node.api ? "关闭接口调用" : "开放接口调用" }}

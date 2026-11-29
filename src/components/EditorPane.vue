@@ -571,13 +571,14 @@ onBeforeUnmount(() => {
       </button>
       <div class="hr"></div>
       <button class="it" :disabled="!tabCtx.path" @click="doExport('md')">
+        <!-- TODO: Markdown 专属图标未到，先沿用 export，设计给了再换 -->
         <Icon name="export" size="sm" />导出 Markdown
       </button>
       <button class="it" :disabled="!tabCtx.path" @click="doExport('html')">
-        <Icon name="export" size="sm" />导出 HTML（图片内联）
+        <Icon name="fileCode" />导出 HTML（图片内联）
       </button>
       <button class="it" :disabled="!tabCtx.path" @click="doExport('pdf')">
-        <Icon name="export" size="sm" />导出 PDF
+        <Icon name="filePdf" />导出 PDF
       </button>
       <div class="hr"></div>
       <button class="it danger" :disabled="!app.tabs.length" @click="doCloseAll">
@@ -715,7 +716,7 @@ onBeforeUnmount(() => {
         <span class="bar-sep"></span>
         <div class="fmt-group">
           <button class="icon-btn" title="插入块级公式（双击公式可改 LaTeX）" @click="insertFormula()">
-            <Icon name="math" />
+            <Icon name="sigma" />
           </button>
         </div>
       </template>

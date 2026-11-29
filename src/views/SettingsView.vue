@@ -39,7 +39,7 @@ const nav = ref<"general" | "appearance" | "editor" | "extensions" | "storage" |
 const navs = [
   { id: "appearance", name: "外观", icon: "sun" },
   { id: "editor", name: "编辑器", icon: "pen" },
-  { id: "extensions", name: "扩展", icon: "math" },
+  { id: "extensions", name: "扩展", icon: "sigma" },
   { id: "general", name: "通用", icon: "settings" },
   { id: "storage", name: "存储与数据", icon: "disk" },
   { id: "sync", name: "备份", icon: "refresh" },
