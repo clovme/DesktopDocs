@@ -94,9 +94,53 @@ function insertFormula() {
   queueBar();
 }
 
-/** 插入 Mermaid 图表：空壳，双击写流程 / 时序 / 思维导图源码 */
-function insertDiagram() {
-  if (!el.insertMermaidBlock("")) {
+/** 各图种的起步模板：插进去就能出图，双击再改 */
+const DIAGRAM_TEMPLATES = {
+  flow: `flowchart TD
+  A[开始] --> B{条件判断}
+  B -->|是| C[处理]
+  B -->|否| D[结束]`,
+  sequence: `sequenceDiagram
+  用户->>编辑器: 打开文档
+  编辑器->>Mermaid: 渲染图表
+  Mermaid-->>编辑器: 返回 SVG
+  编辑器-->>用户: 显示图表`,
+  gantt: `gantt
+  title 项目计划
+  dateFormat YYYY-MM-DD
+  axisFormat %m-%d
+  section 阶段一
+  需求梳理: done, t1, 2026-12-01, 3d
+  设计开发: active, t2, after t1, 5d
+  section 阶段二
+  测试上线: t3, after t2, 4d`,
+  mindmap: `mindmap
+  root((主题))
+    分支一
+      要点
+    分支二
+      要点`,
+  er: `erDiagram
+  USER ||--o{ DOCUMENT : 创建
+  DOCUMENT ||--o{ ATTACHMENT : 引用`,
+  state: `stateDiagram-v2
+  [*] --> 草稿
+  草稿 --> 已发布: 发布
+  已发布 --> 归档: 归档
+  归档 --> [*]`,
+  classDiagram: `classDiagram
+  class Document {
+    +String title
+    +String path
+    +save()
+  }
+  Document <|-- Note`,
+} as const;
+
+type DiagramKind = keyof typeof DIAGRAM_TEMPLATES;
+
+function insertDiagram(kind: DiagramKind) {
+  if (!el.insertMermaidBlock(DIAGRAM_TEMPLATES[kind])) {
     toast("命令未生效：编辑器未就绪");
     return;
   }
@@ -346,7 +390,7 @@ function applyLink() {
 }
 
 /* 工具栏折叠菜单：标题收成一个按钮，点开才展开；其余项直接平铺在工具栏上 */
-type MenuKey = "head";
+type MenuKey = "head" | "diagram";
 const menuPop = reactive<{ open: "" | MenuKey }>({ open: "" });
 
 const menus: Record<
@@ -360,6 +404,18 @@ const menus: Record<
       { label: "一级标题", hint: "H1", cur: () => bs.value.heading === 1, act: () => cmd(wrapInHeadingCommand, 1) },
       { label: "二级标题", hint: "H2", cur: () => bs.value.heading === 2, act: () => cmd(wrapInHeadingCommand, 2) },
       { label: "三级标题", hint: "H3", cur: () => bs.value.heading === 3, act: () => cmd(wrapInHeadingCommand, 3) },
+    ],
+  },
+  diagram: {
+    title: "插入图表",
+    items: [
+      { label: "流程图", hint: "flowchart", act: () => insertDiagram("flow") },
+      { label: "时序图", hint: "sequence", act: () => insertDiagram("sequence") },
+      { label: "甘特图", hint: "gantt", act: () => insertDiagram("gantt") },
+      { label: "思维导图", hint: "mindmap", act: () => insertDiagram("mindmap") },
+      { label: "关系图（ER）", hint: "erDiagram", act: () => insertDiagram("er") },
+      { label: "状态图", hint: "stateDiagram", act: () => insertDiagram("state") },
+      { label: "类图", hint: "classDiagram", act: () => insertDiagram("classDiagram") },
     ],
   },
 };
@@ -722,9 +778,14 @@ onBeforeUnmount(() => {
       </template>
       <template v-if="app.settings.mermaidEnabled">
         <span class="bar-sep"></span>
-        <div class="fmt-group">
-          <button class="icon-btn" title="插入 Mermaid 图表（流程图 / 时序图 / 思维导图 / ER 图）" @click="insertDiagram()">
+        <div class="fmt-group" :class="{ open: menuPop.open === 'diagram' }">
+          <button
+            class="icon-btn fmt-fold"
+            title="插入图表（流程图 / 时序图 / 甘特图 / 思维导图 / ER 图…）"
+            @click="toggleMenu('diagram', $event)"
+          >
             <Icon name="flow" />
+            <Icon name="chev" size="sm" class="caret" />
           </button>
         </div>
       </template>

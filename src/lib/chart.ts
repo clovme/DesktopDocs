@@ -289,7 +289,8 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
   const themeOb = new MutationObserver(() => render());
   themeOb.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-  requestAnimationFrame(render);
+  // 用 setTimeout 而不是 rAF：插入后如果窗口不在前台，rAF 可能一直不回调，会留下空白块
+  setTimeout(render, 0);
 
   return {
     dom,
