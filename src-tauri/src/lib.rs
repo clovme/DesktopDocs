@@ -12,6 +12,7 @@ mod db;
 mod docfile;
 mod export;
 mod git;
+mod settings_store;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -399,12 +400,28 @@ fn config_dir(app: &AppHandle) -> PathBuf {
 }
 
 fn settings_file(app: &AppHandle) -> PathBuf {
+    config_dir(app).join(settings_store::file_name())
+}
+
+fn legacy_settings_file(app: &AppHandle) -> PathBuf {
     config_dir(app).join("settings.json")
 }
 
-/// 设置同时往数据文件夹里放一份：`.desktopdocs/settings.json`
+/// 设置同时往数据文件夹里放一份：`.desktopdocs/desktopdocs.cfg.dll`（Linux 下 .so）
 /// 换机器 / 整体拷走数据文件夹时，外观与扩展开关能跟着走。
 fn vault_settings_file(s: &Settings) -> Option<PathBuf> {
+    let root = s.vault_path.trim();
+    if root.is_empty() {
+        return None;
+    }
+    Some(
+        Path::new(root)
+            .join(".desktopdocs")
+            .join(settings_store::file_name()),
+    )
+}
+
+fn vault_legacy_settings_file(s: &Settings) -> Option<PathBuf> {
     let root = s.vault_path.trim();
     if root.is_empty() {
         return None;
@@ -412,26 +429,57 @@ fn vault_settings_file(s: &Settings) -> Option<PathBuf> {
     Some(Path::new(root).join(".desktopdocs").join("settings.json"))
 }
 
+/// 新格式解不开时尝试旧 JSON；都不行就返回 None
+fn decode_settings(bytes: &[u8]) -> Option<Settings> {
+    if settings_store::is_encrypted(bytes) {
+        let plain = settings_store::open(bytes).ok()?;
+        serde_json::from_slice(&plain).ok()
+    } else {
+        serde_json::from_slice(bytes).ok()
+    }
+}
+
 fn read_settings(app: &AppHandle) -> Settings {
-    let f = settings_file(app);
-    match fs::read_to_string(&f) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-        Err(_) => Settings::default(),
+    if let Ok(bytes) = fs::read(settings_file(app)) {
+        if let Some(s) = decode_settings(&bytes) {
+            return s;
+        }
+    }
+
+    // 老版本留下的明文 settings.json：读出来后立刻转成加密文件并删掉旧文件
+    if let Ok(bytes) = fs::read(legacy_settings_file(app)) {
+        if let Some(s) = decode_settings(&bytes) {
+            let _ = write_settings(app, &s);
+            return s;
+        }
+    }
+
+    Settings::default()
+}
+
+fn remove_legacy_settings(file: &Path) {
+    match fs::remove_file(file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("删除旧设置文件失败（{}）：{e}", file.display()),
     }
 }
 
 fn write_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
-    let dir = config_dir(app);
-    fs::create_dir_all(&dir).map_err(|e| format!("创建设置目录失败：{e}"))?;
-    let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    fs::write(settings_file(app), &body).map_err(|e| format!("写入设置失败：{e}"))?;
+    let plain = Zeroizing::new(serde_json::to_vec(s).map_err(|e| e.to_string())?);
+    let body = settings_store::seal(&plain)?;
+
+    docfile::write_atomic(&settings_file(app), &body)?;
+    remove_legacy_settings(&legacy_settings_file(app));
 
     // 数据文件夹里也留一份；这里失败不阻断主设置保存
     if let Some(file) = vault_settings_file(s) {
         if let Some(parent) = file.parent() {
             if fs::create_dir_all(parent).is_ok() {
-                if let Err(e) = fs::write(&file, &body) {
+                if let Err(e) = docfile::write_atomic(&file, &body) {
                     eprintln!("写入数据文件夹设置失败：{e}");
+                } else if let Some(old) = vault_legacy_settings_file(s) {
+                    remove_legacy_settings(&old);
                 }
             }
         }
