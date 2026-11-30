@@ -18,6 +18,7 @@ import { languages as codeLanguages } from "@codemirror/language-data";
 import { app, toast } from "./store";
 import { codeHighlight, codeTheme } from "./codeblock";
 import { attachmentUrl, fetchAttachmentBlob, prepareAttachment, saveAttachmentAs } from "./api";
+import { extOf, previewMode } from "./preview";
 
 /** design/svg/document-file-html.svg：HTML 附件的 32×32 文件图标 */
 const HTML_ICON =
@@ -92,41 +93,6 @@ const EXT_KIND: Record<string, string> = {
   ogg: "audio",
   aac: "audio",
 };
-
-function extOf(name: string) {
-  const i = name.lastIndexOf(".");
-  return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
-}
-
-/** 代码附件：按扩展名走只读 CodeMirror，语法高亮和行号直接复用代码块的配置 */
-const CODE_EXT = new Set([
-  "css", "scss", "sass", "less", "styl", "stylus",
-  "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts",
-  "vue", "svelte", "astro",
-  "json", "json5", "jsonc", "jsonl",
-  "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties",
-  "xml", "xsl", "xslt", "plist",
-  "sql", "graphql", "gql", "prisma", "proto",
-  "sh", "bash", "zsh", "fish", "ksh", "ps1", "psm1", "bat", "cmd",
-  "py", "pyw", "rb", "go", "rs", "java", "kt", "kts",
-  "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "php", "swift", "dart",
-  "lua", "r", "rmd", "scala", "groovy", "gradle", "pl", "pm",
-  "ex", "exs", "erl", "hrl", "hs", "lhs", "clj", "cljs", "cljc", "edn",
-  "fs", "fsi", "fsx", "vb", "zig", "nim", "cr", "v", "sol", "move",
-  "asm", "s", "dockerfile", "makefile", "mk", "cmake", "tf", "hcl",
-  "nginx", "gitignore", "dockerignore", "editorconfig",
-]);
-
-const CODE_FILE_NAMES = new Set([
-  "dockerfile", "makefile", "cmakelists.txt", "jenkinsfile", "rakefile",
-  "gemfile", "procfile", ".gitignore", ".dockerignore", ".editorconfig", ".env",
-]);
-
-function isCodeFile(name: string) {
-  const base = (name.split(/[\\/]/).pop() || "").toLowerCase();
-  if (CODE_FILE_NAMES.has(base)) return true;
-  return CODE_EXT.has(extOf(name));
-}
 
 /** .ts/.m2ts 既可能是 TypeScript，也可能是 MPEG-TS 视频：读头部看是不是纯文本 */
 function looksLikeText(buf: ArrayBuffer) {
@@ -299,40 +265,29 @@ function bufferAudioDeck(ctx: AudioContext, buffer: AudioBuffer, notify: () => v
 }
 
 function labelOf(kind: string, name: string) {
-  if (kind === "pdf") return "PDF";
-  if (kind === "html") return "HTML";
-  if (kind === "doc") return extOf(name).toUpperCase() || "DOCUMENT";
-  if (kind === "video") return "VIDEO";
-  if (kind === "audio") return "AUDIO";
+  const pm = previewMode(name);
+  if (pm === "pdf") return "PDF";
+  if (pm === "docx") return "DOCX";
+  if (pm === "html") return "HTML";
+  if (pm === "video") return "VIDEO";
+  if (pm === "audio") return "AUDIO";
+  if (pm === "code") return extOf(name).toUpperCase() || "CODE";
+  if (pm === "text") return extOf(name).toUpperCase() || "TEXT";
   if (kind === "image") return "IMAGE";
   return extOf(name).toUpperCase() || "FILE";
 }
 
 function iconName(kind: string, name = "") {
-  if (extOf(name) === "docx") return "docx";
+  const pm = previewMode(name);
+  if (pm === "docx") return "docx";
+  if (pm === "audio") return "music";
+  if (pm === "video") return "film";
+  if (pm === "html") return "html";
+  if (pm === "code") return "codeBlock";
+  if (pm === "pdf" || pm === "text") return "file";
   if (kind === "image") return "img";
-  if (kind === "audio") return "music";
-  if (kind === "video") return "film";
-  if (kind === "html") return "html";
-  if (kind === "pdf" || kind === "doc") return "file";
-  if (isCodeFile(name)) return "codeBlock";
+  if (kind === "doc") return "file";
   return "inbox";
-}
-
-type PreviewMode = "pdf" | "docx" | "text" | "code" | "html" | "video" | "audio" | "none";
-
-function previewMode(name: string): PreviewMode {
-  const ext = extOf(name);
-  if (ext === "pdf") return "pdf";
-  if (ext === "docx") return "docx";
-  if (ext === "html" || ext === "htm") return "html";
-  // .ts / .m2ts 先按视频处理，真正打开前再读头部判断是不是 TypeScript 源码
-  if (ext === "ts" || ext === "m2ts" || ext === "mts") return "video";
-  if (isCodeFile(name)) return "code";
-  if (ext === "txt" || ext === "md" || ext === "markdown") return "text";
-  if (kindOf(name) === "video") return "video";
-  if (kindOf(name) === "audio") return "audio";
-  return "none";
 }
 
 /* ------------------------------ Markdown 节点 ------------------------------ */
@@ -1013,7 +968,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   previewBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    const pm = previewMode(name);
+    const pm = forceCode ? "code" : previewMode(name);
     if (pm === "none") return;
     if (pm === "audio") {
       if (!activeDeck) {

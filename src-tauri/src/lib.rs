@@ -105,6 +105,18 @@ pub struct Settings {
     pub api_enabled: bool,
     /// 全文索引总开关：关掉后不再建索引，搜索直接返回空结果
     pub search_index_enabled: bool,
+    /// 附件预览：音频扩展名（小写、不带点）
+    #[serde(default = "default_preview_audio_ext")]
+    pub preview_audio_ext: Vec<String>,
+    /// 附件预览：视频扩展名
+    #[serde(default = "default_preview_video_ext")]
+    pub preview_video_ext: Vec<String>,
+    /// 附件预览：纯文本扩展名
+    #[serde(default = "default_preview_text_ext")]
+    pub preview_text_ext: Vec<String>,
+    /// 附件预览：代码文本扩展名
+    #[serde(default = "default_preview_code_ext")]
+    pub preview_code_ext: Vec<String>,
     /// 数据文件夹位置：documents（用户文档下的 DesktopDocs）/ program（程序目录下的 data）
     pub data_location: String,
     /// 这个数据文件夹是不是一个 git 仓库（关掉就是纯本地）
@@ -207,6 +219,42 @@ fn fonts_dir_path(app: AppHandle) -> String {
     fonts_dir(&app).to_string_lossy().to_string()
 }
 
+fn ext_list(items: &[&str]) -> Vec<String> {
+    items.iter().map(|x| (*x).to_string()).collect()
+}
+
+fn default_preview_audio_ext() -> Vec<String> {
+    ext_list(&["mp3", "wav", "m4a", "flac", "ogg", "aac", "opus", "aiff", "aif", "wma"])
+}
+
+fn default_preview_video_ext() -> Vec<String> {
+    ext_list(&["mp4", "mov", "webm", "mkv", "avi", "wmv", "flv", "m4v", "mpg", "mpeg", "3gp", "ogv"])
+}
+
+fn default_preview_text_ext() -> Vec<String> {
+    ext_list(&["txt", "md", "markdown", "log", "csv", "tsv", "srt", "vtt", "nfo", "text"])
+}
+
+fn default_preview_code_ext() -> Vec<String> {
+    ext_list(&[
+        "css", "scss", "sass", "less", "styl", "stylus",
+        "js", "jsx", "mjs", "cjs", "tsx", "cts",
+        "vue", "svelte", "astro",
+        "json", "json5", "jsonc", "jsonl",
+        "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties",
+        "xml", "xsl", "xslt", "plist",
+        "sql", "graphql", "gql", "prisma", "proto",
+        "sh", "bash", "zsh", "fish", "ksh", "ps1", "psm1", "bat", "cmd",
+        "py", "pyw", "rb", "go", "rs", "java", "kt", "kts",
+        "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "php", "swift", "dart",
+        "lua", "r", "rmd", "scala", "groovy", "gradle", "pl", "pm",
+        "ex", "exs", "erl", "hrl", "hs", "lhs", "clj", "cljs", "cljc", "edn",
+        "fs", "fsi", "fsx", "vb", "zig", "nim", "cr", "v", "sol", "move",
+        "asm", "s", "mk", "cmake", "tf", "hcl",
+        "nginx",
+    ])
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -250,6 +298,10 @@ impl Default for Settings {
             tree_order: std::collections::HashMap::new(),
             api_enabled: false,
             search_index_enabled: true,
+            preview_audio_ext: default_preview_audio_ext(),
+            preview_video_ext: default_preview_video_ext(),
+            preview_text_ext: default_preview_text_ext(),
+            preview_code_ext: default_preview_code_ext(),
             data_location: "documents".into(),
             git_enabled: false,
             git_remote: String::new(),

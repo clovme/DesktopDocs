@@ -3,6 +3,7 @@ import * as api from "./api";
 import * as el from "./editor";
 import { copyText } from "./clipboard";
 import { fontKindOf, fontStack, loadFonts } from "./fonts";
+import { DEFAULT_PREVIEW_EXT } from "./preview-defaults";
 import { toStoreMd } from "./images";
 import type { Attachment, Security, Settings, TreeNode, TreeSort, VaultProbe } from "./types";
 
@@ -59,6 +60,10 @@ export const app = reactive({
     treeOrder: {},
     apiEnabled: false,
     searchIndexEnabled: true,
+    previewAudioExt: [...DEFAULT_PREVIEW_EXT.audio],
+    previewVideoExt: [...DEFAULT_PREVIEW_EXT.video],
+    previewTextExt: [...DEFAULT_PREVIEW_EXT.text],
+    previewCodeExt: [...DEFAULT_PREVIEW_EXT.code],
     dataLocation: "documents",
     gitEnabled: false,
     gitRemote: "",

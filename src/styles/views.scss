@@ -1774,6 +1774,128 @@
   }
 }
 
+/* 设置 › 附件预览：扩展名分组 */
+.preview-group {
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+
+  &:first-child {
+    border-top: 0;
+    padding-top: 4px;
+  }
+
+  .pg-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .pg-title {
+    flex: 1;
+    min-width: 0;
+
+    b {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      margin-bottom: 3px;
+    }
+
+    span {
+      display: block;
+      font-size: 11px;
+      line-height: 1.6;
+      color: var(--text-3);
+    }
+  }
+
+  .pg-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+
+    .btn {
+      height: 24px;
+      padding: 0 8px;
+      font-size: 11px;
+    }
+  }
+
+  .preview-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .preview-add {
+    display: flex;
+    gap: 7px;
+    margin-top: 9px;
+
+    .db-input {
+      flex: 1;
+      width: auto;
+      height: 28px;
+    }
+
+    .btn {
+      height: 28px;
+      padding: 0 11px;
+      font-size: 11.5px;
+    }
+  }
+}
+
+.chip.ext {
+  cursor: pointer;
+  color: var(--text-2);
+  font-family: var(--mono);
+
+  .x {
+    opacity: 0.45;
+    font-family: var(--ui, inherit);
+  }
+
+  &:hover {
+    border-color: var(--brand);
+    color: var(--brand);
+  }
+
+  &:hover .x {
+    opacity: 1;
+  }
+}
+
+.chip.more {
+  cursor: pointer;
+  color: var(--brand);
+  background: var(--brand-soft);
+  border-color: transparent;
+
+  &:hover {
+    border-color: var(--brand);
+  }
+}
+
+.preview-empty {
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 24px;
+}
+
+.preview-fixed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+
+  .chip {
+    font-family: var(--mono);
+  }
+}
+
 .set-row {
   display: flex;
   align-items: flex-start;

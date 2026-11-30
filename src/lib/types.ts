@@ -184,6 +184,14 @@ export interface Settings {
   apiEnabled: boolean;
   /** 全文索引总开关；默认开启，关掉后不再建索引、搜索返回空 */
   searchIndexEnabled: boolean;
+  /** 附件预览：音频扩展名（小写、不带点） */
+  previewAudioExt: string[];
+  /** 附件预览：视频扩展名 */
+  previewVideoExt: string[];
+  /** 附件预览：纯文本扩展名 */
+  previewTextExt: string[];
+  /** 附件预览：代码文本扩展名 */
+  previewCodeExt: string[];
   /** 数据文件夹位置：documents = 用户文档/DesktopDocs；program = 程序目录/data */
   dataLocation: "documents" | "program";
   /** 这个数据文件夹是不是 git 仓库（false = 纯本地） */
