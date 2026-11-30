@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "文档笔记",
+  "productName": "DesktopDocs",
   "mainBinaryName": "DesktopDocs",
   "version": "0.1.0",
   "identifier": "DesktopDocs",
@@ -48,6 +48,7 @@
     "windows": {
       "nsis": {
         "installMode": "both",
+        "installerHooks": "windows/installer-hooks.nsh",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
