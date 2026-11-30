@@ -385,6 +385,8 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
 
   let id = String(node.attrs.id ?? "");
   let name = String(node.attrs.name ?? "附件");
+  dom.dataset.docAttachment = id;
+  dom.dataset.name = name;
   let previewOpen = false;
   let destroyed = false;
   let rendered = false;
@@ -1014,6 +1016,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   }
 
   function onDragStart(ev: PointerEvent) {
+    if (app.mode !== "edit") return;
     if (ev.button !== 0 || dragActive) return;
     const pos = getPos();
     if (typeof pos !== "number") return;
@@ -1070,6 +1073,8 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
       if (nextId !== id || nextName !== name) {
         id = nextId;
         name = nextName;
+        dom.dataset.docAttachment = id;
+        dom.dataset.name = name;
         title.textContent = name;
         ic.innerHTML = iconEl(iconName(kindOf(name), name)).innerHTML;
         collapsePreview();

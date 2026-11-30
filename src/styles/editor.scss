@@ -1000,6 +1000,11 @@ body.dd-att-dragging {
   }
 }
 
+// 阅读模式不显示拖动把手，附件卡顺序也不能改
+.ProseMirror[contenteditable="false"] .md-att-grip {
+  display: none;
+}
+
 .md-att-head {
   display: flex;
   align-items: center;

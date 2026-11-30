@@ -255,6 +255,62 @@ export function insertAttachmentBlock(id: string, name: string): boolean {
   return insertBlockNode("attachment", { id, name });
 }
 
+/** 从正文删除右键点到的这张附件卡（按 DOM 实例匹配，重复插入同一附件也不会删错） */
+export function deleteAttachmentDom(dom: HTMLElement | null): boolean {
+  const v = view();
+  if (!v || !v.editable || !dom) return false;
+  let pos = -1;
+  let size = 1;
+  v.state.doc.descendants((node: any, at: number) => {
+    if (pos >= 0) return false;
+    if (node.type.name === "attachment" && v.nodeDOM(at) === dom) {
+      pos = at;
+      size = node.nodeSize;
+      return false;
+    }
+    return true;
+  });
+  if (pos < 0) return false;
+  const tr = v.state.tr.delete(pos, pos + size);
+  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
+  v.dispatch(tr);
+  v.focus();
+  return true;
+}
+
+/** 从正文删除附件卡（只删文档节点，附件库文件保留）
+ *  knownPos 来自右键时 posAtDOM，能精确删掉重复插入的同一附件中的那一张。 */
+export function deleteAttachmentNode(id: string, knownPos = -1): boolean {
+  const v = view();
+  if (!v || !v.editable || !id) return false;
+  let pos = -1;
+  let size = 1;
+  if (knownPos >= 0) {
+    const node = v.state.doc.nodeAt(knownPos);
+    if (node?.type.name === "attachment" && String(node.attrs.id ?? "") === id) {
+      pos = knownPos;
+      size = node.nodeSize;
+    }
+  }
+  if (pos < 0) {
+    v.state.doc.descendants((node: any, at: number) => {
+      if (pos >= 0) return false;
+      if (node.type.name === "attachment" && String(node.attrs.id ?? "") === id) {
+        pos = at;
+        size = node.nodeSize;
+        return false;
+      }
+      return true;
+    });
+  }
+  if (pos < 0) return false;
+  const tr = v.state.tr.delete(pos, pos + size);
+  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
+  v.dispatch(tr);
+  v.focus();
+  return true;
+}
+
 export function insertMermaidBlock(code = ""): boolean {
   return insertBlockNode("mermaid_block", { value: code });
 }

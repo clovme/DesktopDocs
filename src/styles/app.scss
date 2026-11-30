@@ -2562,6 +2562,15 @@ textarea,
       color: var(--brand);
     }
 
+    &.danger {
+      color: var(--danger);
+
+      &:hover:not(:disabled) {
+        background: rgba(220, 38, 38, 0.08);
+        color: var(--danger);
+      }
+    }
+
     &:disabled {
       opacity: 0.38;
       cursor: default;

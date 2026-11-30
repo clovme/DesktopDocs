@@ -21,6 +21,10 @@ const x = ref(0);
 const y = ref(0);
 const hasSelection = ref(false);
 const box = ref<HTMLElement | null>(null);
+const attachmentId = ref("");
+const attachmentName = ref("");
+const attachmentPos = ref(-1);
+let attachmentDom: HTMLElement | null = null;
 
 const editable = computed(() => app.mode === "edit");
 const hasDoc = computed(() => !!activeTab.value);
@@ -32,6 +36,19 @@ function onContext(e: MouseEvent) {
   if (!t.closest(".milkdown-wrap") && !t.closest(".paper")) return;
   e.preventDefault();
   e.stopPropagation();
+  const att = t.closest(".md-attachment-card") as HTMLElement | null;
+  attachmentDom = att;
+  attachmentId.value = att?.dataset.docAttachment ?? "";
+  attachmentName.value = att?.dataset.name ?? "";
+  attachmentPos.value = -1;
+  if (att) {
+    try {
+      const view = el.getView();
+      if (view) attachmentPos.value = view.posAtDOM(att, 0);
+    } catch {
+      /* DOM 已经换掉时退回按 id 查找 */
+    }
+  }
   hasSelection.value = !el.selectionInfo().empty;
   open.value = true;
   x.value = e.clientX;
@@ -130,6 +147,17 @@ async function act(kind: string) {
     case "duplicate":
       await duplicateActive();
       break;
+    case "deleteAttachment":
+      if (!editable.value || !attachmentId.value) return;
+      const removed = attachmentDom
+        ? el.deleteAttachmentDom(attachmentDom)
+        : el.deleteAttachmentNode(attachmentId.value, attachmentPos.value);
+      if (removed) {
+        toast(`已从文档删除「${attachmentName.value || "附件"}」，附件库仍保留`);
+      } else {
+        toast("没找到这个附件，可能已经被删掉了");
+      }
+      break;
     case "toEdit":
       app.mode = "edit";
       el.applyEditable("edit");
@@ -175,6 +203,12 @@ async function act(kind: string) {
         <span>另存为副本</span>
       </button>
       <button class="mi" @click="act('toRead')"><span>切换到阅读</span></button>
+      <template v-if="attachmentId">
+        <div class="sep"></div>
+        <button class="mi danger" @click="act('deleteAttachment')">
+          <span>删除附件</span>
+        </button>
+      </template>
     </template>
     <template v-else>
       <button class="mi" :disabled="!hasDoc" @click="act('duplicate')">
