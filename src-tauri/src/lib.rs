@@ -477,6 +477,8 @@ fn cleanup_legacy_config_dir(app: &AppHandle) {
     if dir == Path::new(".") {
         return;
     }
+    // 旧版窗口状态插件留下的文件；现在窗口状态存在数据文件夹里
+    let _ = fs::remove_file(dir.join(".window-state.json"));
     if let Ok(mut entries) = fs::read_dir(&dir) {
         if entries.next().is_none() {
             let _ = fs::remove_dir(&dir);
@@ -715,6 +717,58 @@ fn default_vault_path(app: AppHandle) -> String {
 }
 
 /* ------------------------------ 数据位置 ------------------------------ */
+
+/// 窗口位置只存数据文件夹里，不再往 AppData 写第二份。
+/// 放在 cache 目录下：这个目录本来就被 Git 备份排除。
+#[derive(Serialize, Deserialize, Default)]
+struct WindowStateFile {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
+}
+
+fn window_state_file(app: &AppHandle) -> PathBuf {
+    documents_dir(app)
+        .join(".desktopdocs")
+        .join("cache")
+        .join("window-state.json")
+}
+
+fn read_window_state(app: &AppHandle) -> Option<WindowStateFile> {
+    let bytes = fs::read(window_state_file(app)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn save_window_state(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let size = win.inner_size().unwrap_or_default();
+    if size.width == 0 || size.height == 0 {
+        return;
+    }
+    let pos = win.outer_position().unwrap_or_default();
+    let state = WindowStateFile {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized: win.is_maximized().unwrap_or(false),
+    };
+    let Ok(bytes) = serde_json::to_vec(&state) else {
+        return;
+    };
+    let file = window_state_file(app);
+    if let Some(parent) = file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(e) = docfile::write_atomic(&file, &bytes) {
+        eprintln!("保存窗口状态失败：{e}");
+    }
+}
 
 /// 数据文件夹固定一个位置：用户文档下的 DesktopDocs。程序目录不再放数据。
 #[derive(Serialize, Clone)]
@@ -2535,14 +2589,8 @@ pub fn run() {
                 })
                 .build(),
         )
-        // 窗口位置 / 尺寸 / 最大化状态，保存在 appdata 下的 window-state.json。
-        // 启动时由 setup 里手动恢复（main 跳过插件的“窗口就绪后再挪”），先落到上次位置再显示，
-        // 避免窗口先按默认居中显示、随后又被状态插件挪走。
-        .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .skip_initial_state("main")
-                .build(),
-        )
+        // 窗口位置 / 尺寸 / 最大化状态由 setup 里自己读写，
+        // 存在数据文件夹 `.desktopdocs/cache/window-state.json`，不再用 AppData。
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -2672,16 +2720,14 @@ pub fn run() {
             // 先恢复上次的位置和尺寸，再把窗口显示出来：
             // 窗口在配置里默认隐藏，避免“先看到居中的窗口、再跳去上次位置”。
             if let Some(win) = app.get_webview_window("main") {
-                use tauri_plugin_window_state::{StateFlags, WindowExt};
-                let state_file = app
-                    .path()
-                    .app_config_dir()
-                    .map(|d| d.join(".window-state.json"));
-                let has_state = state_file.map(|p| p.exists()).unwrap_or(false);
-                if has_state {
-                    let _ = win.restore_state(
-                        StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED,
-                    );
+                if let Some(st) = read_window_state(app.handle()) {
+                    if st.width > 0 && st.height > 0 {
+                        let _ = win.set_size(tauri::PhysicalSize::new(st.width, st.height));
+                        let _ = win.set_position(tauri::PhysicalPosition::new(st.x, st.y));
+                    }
+                    if st.maximized {
+                        let _ = win.maximize();
+                    }
                 }
                 // 上次的位置不在任何显示器上（比如拔掉了副屏），或者第一次启动，就居中；
                 // 位置虽然在屏内、但窗口右/下缘超出工作区时，把它推回可见区域。
@@ -2746,7 +2792,10 @@ pub fn run() {
                     .on_menu_event(|app, e| match e.id.as_ref() {
                         "show" => show_main(app),
                         "hide" => hide_main(app),
-                        "quit" => app.exit(0),
+                        "quit" => {
+                            save_window_state(app);
+                            app.exit(0)
+                        },
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
@@ -2917,6 +2966,7 @@ pub fn run() {
         // 关窗 = 收进托盘（设置里可改成真退出）；托盘「退出」走 app.exit，不经过这里
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                save_window_state(window.app_handle());
                 if read_settings(window.app_handle()).close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();

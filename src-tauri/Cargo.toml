@@ -26,7 +26,6 @@ tauri-plugin-single-instance = "2.4.4"
 tauri-plugin-prevent-default = { version = "6.0.1", features = ["platform-windows"] }
 tauri-plugin-global-shortcut = "2"
 window-shadows-v2 = "0.1.1"
-tauri-plugin-window-state = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
