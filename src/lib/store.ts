@@ -57,6 +57,7 @@ export const app = reactive({
     treeSort: "name",
     treeOrder: {},
     apiEnabled: false,
+    searchIndexEnabled: true,
     dataLocation: "documents",
     gitEnabled: false,
     gitRemote: "",

@@ -24,6 +24,7 @@ const results = ref<SearchHit[]>([]);
 const indexed = ref(0);
 const totalDocs = ref(0);
 const indexing = ref(false);
+const indexEnabled = ref(true);
 const tookMs = ref(0);
 const searching = ref(false);
 const searchError = ref("");
@@ -61,7 +62,7 @@ const actions = computed<Item[]>(() => [
   { id: "a-theme", label: "切换明暗主题", hint: "", icon: "moon", kind: "action", run: () => toggleTheme() },
   { id: "a-html", label: "当前文档导出 HTML", hint: "图片内联，单文件", icon: "export", kind: "action", run: () => exportDocAsHtml() },
   { id: "a-pdf", label: "当前文档导出 PDF", hint: "A4 排版", icon: "export", kind: "action", run: () => exportDocAsPdf() },
-  { id: "a-index", label: "重建全文索引", hint: `${indexed.value} 篇`, icon: "refresh", kind: "action", run: reindex },
+  { id: "a-index", label: "重建全文索引", hint: indexEnabled.value ? `${indexed.value} 篇` : "索引已关闭", icon: "refresh", kind: "action", run: reindex },
   { id: "a-lock", label: "锁定文档库", hint: "", icon: "lock", kind: "action", run: () => lockNow() },
 ]);
 
@@ -130,6 +131,7 @@ function scheduleSearch() {
       indexed.value = r.indexed;
       totalDocs.value = r.total;
       indexing.value = r.indexing;
+      indexEnabled.value = r.enabled;
       tookMs.value = r.tookMs;
     } catch (e) {
       if (seq !== searchSeq) return;
@@ -162,6 +164,7 @@ watch(
         indexed.value = r.indexed;
         totalDocs.value = r.total;
         indexing.value = r.indexing;
+        indexEnabled.value = r.enabled;
       } catch {
         /* 索引统计失败不影响搜索 */
       }
@@ -242,6 +245,7 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer));
         </div>
         <div class="palette-foot">
           <span v-if="searchError" class="err">{{ searchError }}</span>
+          <span v-else-if="!indexEnabled">全文索引已关闭 · 在设置 → 索引里打开</span>
           <span v-else-if="indexing">后台建索引 · {{ indexed }}/{{ totalDocs }} 篇</span>
           <span v-else>全文索引 · {{ indexed }} 篇<template v-if="tookMs"> · {{ tookMs }} ms</template></span>
           <span class="foot-keys"><span class="kbd">↑</span><span class="kbd">↓</span> 选择</span>

@@ -16,14 +16,14 @@ mod settings_store;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use zeroize::Zeroizing;
 
-use db::{Library, DraftRow};
+use db::{DraftRow, Library};
 
 /* ------------------------------- 数据结构 ------------------------------- */
 
@@ -101,6 +101,8 @@ pub struct Settings {
     pub tree_order: std::collections::HashMap<String, Vec<String>>,
     /// 是否开启 API：开了才在侧栏露出「接口」入口、才允许把文档标记成可调用
     pub api_enabled: bool,
+    /// 全文索引总开关：关掉后不再建索引，搜索直接返回空结果
+    pub search_index_enabled: bool,
     /// 数据文件夹位置：documents（用户文档下的 DesktopDocs）/ program（程序目录下的 data）
     pub data_location: String,
     /// 这个数据文件夹是不是一个 git 仓库（关掉就是纯本地）
@@ -244,6 +246,7 @@ impl Default for Settings {
             tree_sort: "name".into(),
             tree_order: std::collections::HashMap::new(),
             api_enabled: false,
+            search_index_enabled: true,
             data_location: "documents".into(),
             git_enabled: false,
             git_remote: String::new(),
@@ -507,7 +510,12 @@ fn ensure_vault(root: &Path) -> Result<(), String> {
     if !root.exists() {
         fs::create_dir_all(root).map_err(|e| format!("创建数据文件夹失败：{e}"))?;
     }
-    for sub in ["documents", "attachments", ".desktopdocs", ".desktopdocs/cache"] {
+    for sub in [
+        "documents",
+        "attachments",
+        ".desktopdocs",
+        ".desktopdocs/cache",
+    ] {
         fs::create_dir_all(root.join(sub)).map_err(|e| format!("创建 {sub} 失败：{e}"))?;
     }
     Ok(())
@@ -571,7 +579,7 @@ fn with_lib<T>(
         let _ = lib.normalize_attachment_paths(&root);
         *guard = Some(lib);
         // 新打开的库先标成「索引中」，后台线程下一轮对账后按实际结果落回 false
-        SEARCH_INDEX_BUILDING.store(true, Ordering::SeqCst);
+        SEARCH_INDEX_BUILDING.store(db::search_index_enabled(), Ordering::SeqCst);
     }
     f(guard.as_ref().unwrap())
 }
@@ -714,7 +722,6 @@ fn default_vault_path(app: AppHandle) -> String {
     base.join("DesktopDocs").to_string_lossy().to_string()
 }
 
-
 /* ------------------------------ 数据位置 ------------------------------ */
 
 /// 数据文件夹固定一个位置：用户文档下的 DesktopDocs。程序目录不再放数据。
@@ -745,8 +752,6 @@ fn prepare_data_dir(app: AppHandle, _location: String) -> Result<String, String>
     fs::create_dir_all(&dir).map_err(|e| format!("创建数据文件夹失败：{e}"))?;
     Ok(dir.to_string_lossy().to_string())
 }
-
-
 
 fn vault_of_settings(s: &Settings) -> Result<PathBuf, String> {
     if s.vault_path.trim().is_empty() {
@@ -836,7 +841,9 @@ async fn git_snapshot_now(app: AppHandle) -> Result<git::SnapshotOutcome, String
     let s = read_settings(&app);
     let dir = vault_of_settings(&s)?;
     if !git::looks_syncable(&dir) {
-        return Err("这个数据文件夹还不是 git 仓库，先在「设置 › 备份」里配置仓库地址。".to_string());
+        return Err(
+            "这个数据文件夹还不是 git 仓库，先在「设置 › 备份」里配置仓库地址。".to_string(),
+        );
     }
     if GIT_BUSY.swap(true, Ordering::SeqCst) {
         return Err("上一次备份还没结束，稍等一下".to_string());
@@ -898,11 +905,16 @@ fn git_remote_set(app: AppHandle, url: String) -> Result<(), String> {
 /// 一键清空云端备份：只删远端 snap-* 标签，本地文件、本地库、本地快照一个不动；
 /// also_local = true 时连本机快照一起清，下一次备份就是全新的第一份
 #[tauri::command]
-async fn git_purge_remote(app: AppHandle, also_local: Option<bool>) -> Result<git::PurgeOutcome, String> {
+async fn git_purge_remote(
+    app: AppHandle,
+    also_local: Option<bool>,
+) -> Result<git::PurgeOutcome, String> {
     let s = read_settings(&app);
     let dir = vault_of_settings(&s)?;
     if !git::looks_syncable(&dir) {
-        return Err("这个数据文件夹还不是 git 仓库，先在「设置 › 备份」里配置仓库地址。".to_string());
+        return Err(
+            "这个数据文件夹还不是 git 仓库，先在「设置 › 备份」里配置仓库地址。".to_string(),
+        );
     }
     if GIT_BUSY.swap(true, Ordering::SeqCst) {
         return Err("上一次备份还没结束，稍等一下".to_string());
@@ -994,12 +1006,64 @@ fn search_docs(
     limit: Option<usize>,
 ) -> Result<db::SearchResponse, String> {
     let mut r = with_lib(&app, &state, |l| l.search_docs(&query, limit.unwrap_or(20)))?;
-    r.indexing = SEARCH_INDEX_BUILDING.load(Ordering::SeqCst);
+    r.indexing = r.enabled && SEARCH_INDEX_BUILDING.load(Ordering::SeqCst);
     Ok(r)
+}
+
+/// 设置页「索引」用：开关、已建 / 总数、待补建数、文件位置与大小
+#[tauri::command]
+fn search_index_status(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<db::SearchIndexStatus, String> {
+    let (indexed, total, pending, stale) = with_lib(&app, &state, |l| {
+        let plan = l.search_index_plan()?;
+        Ok((
+            l.search_indexed_count(),
+            l.doc_count(),
+            plan.pending.len() as i64,
+            plan.stale.len() as i64,
+        ))
+    })?;
+    let root = vault_root(&app, &state)?;
+    let path = root.join(".desktopdocs").join("index").join("search.db");
+    let meta = fs::metadata(&path).ok();
+    let bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0)
+        + fs::metadata(path.with_extension("db-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+    let updated = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let enabled = db::search_index_enabled();
+    Ok(db::SearchIndexStatus {
+        enabled,
+        indexed,
+        total,
+        pending,
+        stale,
+        building: enabled && SEARCH_INDEX_BUILDING.load(Ordering::SeqCst),
+        path: path.to_string_lossy().to_string(),
+        bytes,
+        encrypted: meta.is_some() && !db::is_plain_db(&path),
+        updated,
+    })
+}
+
+#[tauri::command]
+fn set_search_index_enabled(enabled: bool) {
+    db::set_search_index_enabled(enabled);
+    SEARCH_INDEX_BUILDING.store(enabled, Ordering::SeqCst);
 }
 
 #[tauri::command]
 fn rebuild_search_index(app: AppHandle, state: State<AppState>) -> Result<i64, String> {
+    if !db::search_index_enabled() {
+        return Err("全文索引已关闭，先打开开关再重建".to_string());
+    }
     // 只清空，真正逐篇重建交给后台线程；命令立即返回，不卡界面
     let total = with_lib(&app, &state, |l| l.clear_search_index())?;
     SEARCH_INDEX_BUILDING.store(true, Ordering::SeqCst);
@@ -1007,7 +1071,12 @@ fn rebuild_search_index(app: AppHandle, state: State<AppState>) -> Result<i64, S
 }
 
 #[tauri::command]
-fn write_doc(app: AppHandle, state: State<AppState>, path: String, content: String) -> Result<(), String> {
+fn write_doc(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    content: String,
+) -> Result<(), String> {
     let r = with_lib(&app, &state, |l| l.put_doc(&path, &content));
     if r.is_ok() {
         // 正文变了，引用关系可能跟着变，交给后台线程重算
@@ -1134,7 +1203,12 @@ fn write_attachment_file(
 }
 
 #[tauri::command]
-fn create_doc(app: AppHandle, state: State<AppState>, dir: String, name: String) -> Result<String, String> {
+fn create_doc(
+    app: AppHandle,
+    state: State<AppState>,
+    dir: String,
+    name: String,
+) -> Result<String, String> {
     let name = if is_markdown(&name) {
         name
     } else {
@@ -1144,7 +1218,9 @@ fn create_doc(app: AppHandle, state: State<AppState>, dir: String, name: String)
         let path = l.unique_doc_path(&dir, &name);
         let title = {
             let (_, n) = db::split_path(&path);
-            n.trim_end_matches(".md").trim_end_matches(".markdown").to_string()
+            n.trim_end_matches(".md")
+                .trim_end_matches(".markdown")
+                .to_string()
         };
         l.put_doc(&path, &format!("# {title}\n\n"))?;
         l.ensure_chain(&dir);
@@ -1153,7 +1229,12 @@ fn create_doc(app: AppHandle, state: State<AppState>, dir: String, name: String)
 }
 
 #[tauri::command]
-fn create_dir(app: AppHandle, state: State<AppState>, dir: String, name: String) -> Result<String, String> {
+fn create_dir(
+    app: AppHandle,
+    state: State<AppState>,
+    dir: String,
+    name: String,
+) -> Result<String, String> {
     with_lib(&app, &state, |l| {
         let path = l.unique_dir_path(&dir, &name);
         l.add_folder(&path);
@@ -1193,7 +1274,12 @@ fn import_docs(
 }
 
 #[tauri::command]
-fn rename_path(app: AppHandle, state: State<AppState>, path: String, new_name: String) -> Result<String, String> {
+fn rename_path(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    new_name: String,
+) -> Result<String, String> {
     let new_name = new_name.trim().to_string();
     if new_name.is_empty() || new_name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
         return Err("名称包含不允许的字符".into());
@@ -1208,7 +1294,12 @@ fn rename_path(app: AppHandle, state: State<AppState>, path: String, new_name: S
 }
 
 #[tauri::command]
-fn set_doc_tags(app: AppHandle, state: State<AppState>, path: String, tags: Vec<String>) -> Result<(), String> {
+fn set_doc_tags(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    tags: Vec<String>,
+) -> Result<(), String> {
     let json = serde_json::to_string(&tags).map_err(|e| format!("标签格式错误：{e}"))?;
     with_lib(&app, &state, |l| {
         if !l.doc_exists(&path) {
@@ -1219,7 +1310,12 @@ fn set_doc_tags(app: AppHandle, state: State<AppState>, path: String, tags: Vec<
 }
 
 #[tauri::command]
-fn set_doc_star(app: AppHandle, state: State<AppState>, path: String, starred: bool) -> Result<(), String> {
+fn set_doc_star(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    starred: bool,
+) -> Result<(), String> {
     with_lib(&app, &state, |l| {
         if !l.doc_exists(&path) {
             return Err("文档不存在".into());
@@ -1229,7 +1325,12 @@ fn set_doc_star(app: AppHandle, state: State<AppState>, path: String, starred: b
 }
 
 #[tauri::command]
-fn set_doc_api(app: AppHandle, state: State<AppState>, path: String, api: bool) -> Result<(), String> {
+fn set_doc_api(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    api: bool,
+) -> Result<(), String> {
     with_lib(&app, &state, |l| {
         if !l.doc_exists(&path) {
             return Err("文档不存在".into());
@@ -1275,12 +1376,23 @@ fn api_clients(app: AppHandle, state: State<AppState>) -> Result<Vec<db::ApiClie
 
 /// 新建一条接口连接：返回整行（含令牌，前端负责展示与复制）
 #[tauri::command]
-fn api_client_new(app: AppHandle, state: State<AppState>, name: Option<String>) -> Result<db::ApiClientRow, String> {
-    with_lib(&app, &state, |l| l.api_client_new(name.as_deref().unwrap_or("")))
+fn api_client_new(
+    app: AppHandle,
+    state: State<AppState>,
+    name: Option<String>,
+) -> Result<db::ApiClientRow, String> {
+    with_lib(&app, &state, |l| {
+        l.api_client_new(name.as_deref().unwrap_or(""))
+    })
 }
 
 #[tauri::command]
-fn api_client_rename(app: AppHandle, state: State<AppState>, id: String, name: String) -> Result<(), String> {
+fn api_client_rename(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    name: String,
+) -> Result<(), String> {
     with_lib(&app, &state, |l| l.api_client_rename(&id, &name))
 }
 
@@ -1290,7 +1402,12 @@ fn api_client_delete(app: AppHandle, state: State<AppState>, id: String) -> Resu
 }
 
 #[tauri::command]
-fn move_path(app: AppHandle, state: State<AppState>, path: String, target_dir: String) -> Result<String, String> {
+fn move_path(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    target_dir: String,
+) -> Result<String, String> {
     with_lib(&app, &state, |l| {
         if l.folder_exists(&path) {
             l.move_folder(&path, &target_dir)
@@ -1301,7 +1418,11 @@ fn move_path(app: AppHandle, state: State<AppState>, path: String, target_dir: S
 }
 
 #[tauri::command]
-fn delete_path(app: AppHandle, state: State<AppState>, path: String) -> Result<Vec<String>, String> {
+fn delete_path(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<Vec<String>, String> {
     let root = vault_root(&app, &state)?;
     with_lib(&app, &state, |l| {
         let affected = if l.folder_exists(&path) {
@@ -1371,9 +1492,8 @@ fn purge_orphan_attachments(app: AppHandle, state: State<AppState>) -> Result<Ve
 #[tauri::command]
 fn list_attachments(app: AppHandle, state: State<AppState>) -> Result<Vec<Attachment>, String> {
     with_lib(&app, &state, |l| {
-        let counts: std::collections::HashMap<String, i64> = ref_counts_cached(l)
-            .into_iter()
-            .collect();
+        let counts: std::collections::HashMap<String, i64> =
+            ref_counts_cached(l).into_iter().collect();
         Ok(l.attachments()
             .into_iter()
             .map(|a| {
@@ -1473,7 +1593,9 @@ fn delete_attachment(app: AppHandle, state: State<AppState>, path: String) -> Re
         let id = if l.attachment_by_id(&key).is_some() {
             key.clone()
         } else {
-            l.attachment_by_name(&key).map(|a| a.id).unwrap_or(key.clone())
+            l.attachment_by_name(&key)
+                .map(|a| a.id)
+                .unwrap_or(key.clone())
         };
         l.delete_attachment(&root, &id);
         Ok(())
@@ -1491,9 +1613,13 @@ fn open_attachment(app: AppHandle, state: State<AppState>, path: String) -> Resu
         let id = if l.attachment_by_id(&key).is_some() {
             key.clone()
         } else {
-            l.attachment_by_name(&key).map(|a| a.id).unwrap_or(key.clone())
+            l.attachment_by_name(&key)
+                .map(|a| a.id)
+                .unwrap_or(key.clone())
         };
-        let row = l.attachment_by_id(&id).ok_or_else(|| "附件不存在".to_string())?;
+        let row = l
+            .attachment_by_id(&id)
+            .ok_or_else(|| "附件不存在".to_string())?;
         let data = l
             .attachment_bytes(&root, &id)
             .ok_or_else(|| "附件文件缺失".to_string())?;
@@ -1540,7 +1666,12 @@ fn export_docs(app: AppHandle, state: State<AppState>, dest: String) -> Result<S
 /* ------------------------------- 草稿缓存 ------------------------------- */
 
 #[tauri::command]
-fn draft_save(app: AppHandle, state: State<AppState>, path: String, content: String) -> Result<(), String> {
+fn draft_save(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    content: String,
+) -> Result<(), String> {
     with_lib(&app, &state, |l| {
         l.draft_put(&path, &content);
         Ok(())
@@ -1548,7 +1679,11 @@ fn draft_save(app: AppHandle, state: State<AppState>, path: String, content: Str
 }
 
 #[tauri::command]
-fn draft_get(app: AppHandle, state: State<AppState>, path: String) -> Result<Option<DraftRow>, String> {
+fn draft_get(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<Option<DraftRow>, String> {
     with_lib(&app, &state, |l| Ok(l.draft_get(&path)))
 }
 
@@ -1584,7 +1719,11 @@ fn probe_db(path: &Path) -> (bool, String, Option<String>) {
 }
 
 #[tauri::command]
-fn vault_probe(app: AppHandle, state: State<AppState>, path: Option<String>) -> Result<VaultProbe, String> {
+fn vault_probe(
+    app: AppHandle,
+    state: State<AppState>,
+    path: Option<String>,
+) -> Result<VaultProbe, String> {
     // 前端可以显式传路径（切换目录时要先判断新目录，不能碰旧库）
     let dir = path.filter(|p| !p.trim().is_empty()).unwrap_or_else(|| {
         state
@@ -1641,7 +1780,11 @@ fn unlock_db(app: AppHandle, state: State<AppState>, password: String) -> Result
 
 /// 只校验口令、不进内存：设置页「清除 / 更换数据库密码」前的第一道关
 #[tauri::command]
-fn verify_db_password(app: AppHandle, state: State<AppState>, password: String) -> Result<bool, String> {
+fn verify_db_password(
+    app: AppHandle,
+    state: State<AppState>,
+    password: String,
+) -> Result<bool, String> {
     let root = vault_root(&app, &state)?;
     let db = root.join(".desktopdocs").join("library.db");
     Ok(db::verify_file(&db, &password))
@@ -1776,7 +1919,7 @@ mod dpapi {
 
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
 
     fn blob(v: &mut Vec<u8>) -> CRYPT_INTEGER_BLOB {
@@ -2021,7 +2164,11 @@ fn security_get(app: AppHandle, state: State<AppState>) -> Result<Option<db::Sec
 }
 
 #[tauri::command]
-fn security_set(app: AppHandle, state: State<AppState>, security: db::Security) -> Result<(), String> {
+fn security_set(
+    app: AppHandle,
+    state: State<AppState>,
+    security: db::Security,
+) -> Result<(), String> {
     with_lib(&app, &state, |l| l.security_set(&security))
 }
 
@@ -2073,7 +2220,9 @@ fn reveal_path(app: AppHandle, state: State<AppState>, path: String) -> Result<(
     let dir = if abs.is_dir() {
         abs.clone()
     } else {
-        abs.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| abs.clone())
+        abs.parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| abs.clone())
     };
     let target = path_nearest_existing(&dir);
     #[cfg(target_os = "windows")]
@@ -2250,7 +2399,11 @@ pub fn run() {
                 && !name.contains('/')
                 && !name.contains('\\')
                 && !name.contains("..");
-            let found = if safe { fs::read(dir.join(&name)).ok() } else { None };
+            let found = if safe {
+                fs::read(dir.join(&name)).ok()
+            } else {
+                None
+            };
             match found {
                 Some(bytes) => {
                     let mime = if name.ends_with(".woff2") {
@@ -2288,11 +2441,7 @@ pub fn run() {
                 .trim_start_matches('@')
                 .to_string();
             let state = ctx.app_handle().state::<AppState>();
-            let vault = state
-                .vault
-                .lock()
-                .ok()
-                .and_then(|g| g.clone());
+            let vault = state.vault.lock().ok().and_then(|g| g.clone());
             let found = state.lib.lock().ok().and_then(|g| {
                 g.as_ref().and_then(|l| {
                     let root = vault.as_deref()?;
@@ -2401,48 +2550,60 @@ pub fn run() {
             // ---- 全局快捷键：读设置里的组合，启动即注册 ----
             register_toggle_hotkey(app.handle(), &read_settings(app.handle()).hotkey_toggle);
 
+            // ---- 全文索引开关：按设置决定后台是否建索引 ----
+            db::set_search_index_enabled(read_settings(app.handle()).search_index_enabled);
+            SEARCH_INDEX_BUILDING.store(db::search_index_enabled(), Ordering::SeqCst);
+
             // ---- 附件引用后台统计：脏了就重算，算完推给前端 ----
             {
                 let handle = app.handle().clone();
-                std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_millis(900));
-                    if !REFS_DIRTY.load(Ordering::SeqCst) {
-                        continue;
+                std::thread::spawn(move || {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(900));
+                        if !REFS_DIRTY.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        let st = handle.state::<AppState>();
+                        // 库还没开 / 还没解锁时先跳过，等下次再试
+                        let Ok(counts) = with_lib(&handle, &st, |l| Ok(l.ref_counts())) else {
+                            continue;
+                        };
+                        if let Ok(mut c) = REFS_CACHE.lock() {
+                            *c = Some(counts.clone());
+                        }
+                        REFS_DIRTY.store(false, Ordering::SeqCst);
+                        let _ = handle.emit("attachment-refs", counts);
                     }
-                    let st = handle.state::<AppState>();
-                    // 库还没开 / 还没解锁时先跳过，等下次再试
-                    let Ok(counts) = with_lib(&handle, &st, |l| Ok(l.ref_counts())) else {
-                        continue;
-                    };
-                    if let Ok(mut c) = REFS_CACHE.lock() {
-                        *c = Some(counts.clone());
-                    }
-                    REFS_DIRTY.store(false, Ordering::SeqCst);
-                    let _ = handle.emit("attachment-refs", counts);
                 });
             }
 
             // ---- 全文索引后台对账：只处理指纹变过的文档，未变跳过 ----
             {
                 let handle = app.handle().clone();
-                std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                    let st = handle.state::<AppState>();
-                    let Ok(plan) = with_lib(&handle, &st, |l| l.search_index_plan()) else {
-                        SEARCH_INDEX_BUILDING.store(false, Ordering::SeqCst);
-                        continue;
-                    };
-                    if plan.is_idle() {
-                        SEARCH_INDEX_BUILDING.store(false, Ordering::SeqCst);
-                        continue;
-                    }
-                    SEARCH_INDEX_BUILDING.store(true, Ordering::SeqCst);
-                    // 每篇都单独取一次库锁，避免大库建索引期间把界面操作全堵住
-                    for id in plan.stale.iter().take(24) {
-                        let _ = with_lib(&handle, &st, |l| l.drop_stale_index(id));
-                    }
-                    for id in plan.pending.iter().take(24) {
-                        let _ = with_lib(&handle, &st, |l| l.index_doc_by_id(id));
+                std::thread::spawn(move || {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        if !db::search_index_enabled() {
+                            SEARCH_INDEX_BUILDING.store(false, Ordering::SeqCst);
+                            continue;
+                        }
+                        let st = handle.state::<AppState>();
+                        let Ok(plan) = with_lib(&handle, &st, |l| l.search_index_plan()) else {
+                            SEARCH_INDEX_BUILDING.store(false, Ordering::SeqCst);
+                            continue;
+                        };
+                        if plan.is_idle() {
+                            SEARCH_INDEX_BUILDING.store(false, Ordering::SeqCst);
+                            continue;
+                        }
+                        SEARCH_INDEX_BUILDING.store(true, Ordering::SeqCst);
+                        // 每篇都单独取一次库锁，避免大库建索引期间把界面操作全堵住
+                        for id in plan.stale.iter().take(24) {
+                            let _ = with_lib(&handle, &st, |l| l.drop_stale_index(id));
+                        }
+                        for id in plan.pending.iter().take(24) {
+                            let _ = with_lib(&handle, &st, |l| l.index_doc_by_id(id));
+                        }
                     }
                 });
             }
@@ -2557,6 +2718,8 @@ pub fn run() {
             scan_tree,
             read_doc,
             search_docs,
+            search_index_status,
+            set_search_index_enabled,
             rebuild_search_index,
             write_doc,
             write_text_file,
@@ -2638,10 +2801,12 @@ mod cred_seal_tests {
         let sealed = cred_seal("db-pass-123").unwrap();
         entry.set_password(&sealed).unwrap();
         let stored = entry.get_password().unwrap();
-        assert!(stored.starts_with(CRED_PREFIX), "凭据里存的应是 ddc1: 前缀的密文");
+        assert!(
+            stored.starts_with(CRED_PREFIX),
+            "凭据里存的应是 ddc1: 前缀的密文"
+        );
         assert!(!stored.contains("db-pass-123"), "凭据里不该有明文口令");
         assert_eq!(cred_open(&stored).unwrap(), "db-pass-123");
         entry.delete_credential().unwrap();
     }
 }
-

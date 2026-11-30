@@ -75,7 +75,32 @@ export interface SearchResponse {
   total: number;
   /** 后台索引线程是否仍在工作 */
   indexing: boolean;
+  /** 全文索引开关；关闭时搜索返回空结果 */
+  enabled: boolean;
   tookMs: number;
+}
+
+/** 设置页「索引」面板的实时状态 */
+export interface SearchIndexStatus {
+  enabled: boolean;
+  /** 已进入索引的文档数 */
+  indexed: number;
+  /** 文档总数 */
+  total: number;
+  /** 等后台补建的文档数 */
+  pending: number;
+  /** 已删除但索引里还有残留的文档数 */
+  stale: number;
+  /** 后台线程此刻是否在处理 */
+  building: boolean;
+  /** search.db 绝对路径 */
+  path: string;
+  /** 索引主文件 + WAL 的字节数 */
+  bytes: number;
+  /** 索引文件是否已加密 */
+  encrypted: boolean;
+  /** 索引文件最后写入时间（Unix 秒），0 = 还没有文件 */
+  updated: number;
 }
 
 export interface Settings {
@@ -146,6 +171,8 @@ export interface Settings {
   treeOrder: Record<string, string[]>;
   /** 是否开启 API（开了才出现侧栏「接口」入口与标记入口） */
   apiEnabled: boolean;
+  /** 全文索引总开关；默认开启，关掉后不再建索引、搜索返回空 */
+  searchIndexEnabled: boolean;
   /** 数据文件夹位置：documents = 用户文档/DesktopDocs；program = 程序目录/data */
   dataLocation: "documents" | "program";
   /** 这个数据文件夹是不是 git 仓库（false = 纯本地） */

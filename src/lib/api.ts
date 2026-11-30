@@ -9,6 +9,7 @@ import type {
   GitRepoState,
   GitSyncInfo,
   Security,
+  SearchIndexStatus,
   SearchResponse,
   Settings,
   SnapshotOutcome,
@@ -275,6 +276,7 @@ const mem = {
     autoLockMinutes: 5,
     lockOnStart: false,
     helloEnabled: true,
+    searchIndexEnabled: true,
   } as Settings,
   sec: null as Security | null,
   /** 演示态的标签与星标 */
@@ -412,8 +414,12 @@ export async function searchDocs(query: string, limit = 20): Promise<SearchRespo
   };
   walk(buildTree());
   const q = query.trim().toLowerCase();
+  const enabled = mem.settings.searchIndexEnabled !== false;
+  if (!enabled) {
+    return { hits: [], indexed: 0, total: docs.length, indexing: false, enabled: false, tookMs: 0 };
+  }
   if (!q || limit <= 0) {
-    return { hits: [], indexed: docs.length, total: docs.length, indexing: false, tookMs: 0 };
+    return { hits: [], indexed: docs.length, total: docs.length, indexing: false, enabled: true, tookMs: 0 };
   }
   const terms = q.split(/\s+/).filter(Boolean);
   const first = terms[0] ?? q;
@@ -451,13 +457,49 @@ export async function searchDocs(query: string, limit = 20): Promise<SearchRespo
     .filter((x): x is NonNullable<typeof x> => x !== null)
     .sort((a, b) => a.score - b.score)
     .slice(0, limit);
-  return { hits, indexed: docs.length, total: docs.length, indexing: false, tookMs: 0 };
+  return { hits, indexed: docs.length, total: docs.length, indexing: false, enabled: true, tookMs: 0 };
 }
 
 /** 清空倒排索引并转后台逐篇重建；返回文档总数（实际重建在后台进行） */
 export async function rebuildSearchIndex(): Promise<number> {
   if (isTauri) return invoke<number>("rebuild_search_index");
   return 0;
+}
+
+/** 设置页「索引」：开关全文索引 */
+export async function setSearchIndexEnabled(enabled: boolean): Promise<void> {
+  if (isTauri) {
+    await invoke("set_search_index_enabled", { enabled });
+    return;
+  }
+  mem.settings.searchIndexEnabled = enabled;
+}
+
+/** 设置页「索引」：已建 / 总数、待补建、文件大小与加密状态 */
+export async function searchIndexStatus(): Promise<SearchIndexStatus> {
+  if (isTauri) return invoke<SearchIndexStatus>("search_index_status");
+  const docs: TreeNode[] = [];
+  const walk = (node: TreeNode | null) => {
+    if (!node) return;
+    for (const child of node.children) {
+      if (child.isDir) walk(child);
+      else docs.push(child);
+    }
+  };
+  walk(buildTree());
+  const enabled = mem.settings.searchIndexEnabled !== false;
+  return {
+    enabled,
+    indexed: enabled ? docs.length : 0,
+    total: docs.length,
+    pending: enabled ? 0 : docs.length,
+    stale: 0,
+    building: false,
+    path: "",
+    bytes: 0,
+    encrypted: false,
+    updated: 0,
+  };
 }
 
 export async function writeDoc(path: string, content: string): Promise<void> {
