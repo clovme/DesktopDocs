@@ -269,6 +269,11 @@ a {
       left: 18px;
     }
   }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 }
 
 // ---------- 文本 / 工具类 ----------

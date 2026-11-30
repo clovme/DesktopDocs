@@ -865,6 +865,24 @@ export async function setToggleHotkey(accel: string): Promise<boolean> {
   return invoke<boolean>("set_toggle_hotkey", { accel });
 }
 
+/** 托盘图标显示 / 隐藏；浏览器演示里当成成功 */
+export async function setTrayIconVisible(visible: boolean): Promise<void> {
+  if (!isTauri) return;
+  await invoke("set_tray_icon_visible", { visible });
+}
+
+/** 本机是否已登记开机自启（Windows 注册表 Run 项） */
+export async function getAutostart(): Promise<boolean> {
+  if (!isTauri) return false;
+  return invoke<boolean>("autostart_enabled");
+}
+
+/** 打开 / 关闭开机自启，返回最终状态 */
+export async function setAutostart(enabled: boolean): Promise<boolean> {
+  if (!isTauri) return enabled;
+  return invoke<boolean>("set_autostart", { enabled });
+}
+
 /** docimg://@id → 可直接放进 <img src> 的地址；其它相对路径退回 asset 协议 */export async function resolveAsset(rel: string): Promise<string> {
   const m = /^docimg:\/\/@?([A-Za-z0-9_-]+)$/.exec(rel);
   if (m) return attachmentUrl(m[1]);

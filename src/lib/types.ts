@@ -161,6 +161,8 @@ export interface Settings {
   bgFit: "cover" | "contain" | "tile";
   /** 关窗时收进托盘（false 则直接退出） */
   closeToTray: boolean;
+  /** 隐藏系统托盘图标；窗口收在后台时靠快捷键或再次启动唤回 */
+  hideTrayIcon: boolean;
   /** 显示 / 隐藏主窗口的全局快捷键，空串表示不注册 */
   hotkeyToggle: string;
   /** 导航树里展开着的文件夹；null / 缺省 = 还没记过 */

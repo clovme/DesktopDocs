@@ -89,7 +89,9 @@ pub struct Settings {
     pub bg_fit: String,
     /// 是否常驻托盘：关窗只隐藏、不退出
     pub close_to_tray: bool,
-    /// 显示 / 隐藏主窗口的全局快捷键（空串表示不注册），如 "Alt+Shift+D"
+    /// 是否隐藏系统托盘图标（靠快捷键或再次启动唤回窗口）
+    pub hide_tray_icon: bool,
+    /// 显示 / 隐藏主窗口的全局快捷键（空串表示不注册），如 "Ctrl+Shift+D"
     pub hotkey_toggle: String,
     /// 导航树里展开着的文件夹（None = 还没记过，按默认展开第一层）
     #[serde(default)]
@@ -241,7 +243,8 @@ impl Default for Settings {
             bg_dim: 30.0,
             bg_fit: "cover".into(),
             close_to_tray: true,
-            hotkey_toggle: "Alt+Shift+D".into(),
+            hide_tray_icon: false,
+            hotkey_toggle: "Ctrl+Shift+D".into(),
             open_dirs: None,
             tree_sort: "name".into(),
             tree_order: std::collections::HashMap::new(),
@@ -2368,6 +2371,104 @@ fn set_toggle_hotkey(app: AppHandle, accel: String) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 托盘图标显示 / 隐藏：图标仍然存在，只是从通知区域收起来
+#[tauri::command]
+fn set_tray_icon_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id("deskdocs-tray") {
+        tray.set_visible(visible).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/* ------------------------------ 开机自启 ------------------------------ */
+
+#[cfg(windows)]
+const AUTOSTART_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_NAME: &str = "DesktopDocs";
+
+/// reg.exe 走无窗口模式，避免设置页点一下闪一个黑框
+#[cfg(windows)]
+fn reg_command() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("reg");
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
+
+#[cfg(windows)]
+fn autostart_exe() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("找不到程序路径：{e}"))?;
+    Ok(format!("\"{}\"", exe.display()))
+}
+
+/// 当前这台电脑是不是已经登记了开机自启（还要求登记的是现在这个 exe）
+#[tauri::command]
+fn autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        let Ok(out) = reg_command()
+            .args(["query", AUTOSTART_KEY, "/v", AUTOSTART_NAME])
+            .output()
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let Ok(exe) = autostart_exe() else {
+            return false;
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .to_lowercase()
+            .contains(&exe.to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        if enabled {
+            let exe = autostart_exe()?;
+            let out = reg_command()
+                .args([
+                    "add",
+                    AUTOSTART_KEY,
+                    "/v",
+                    AUTOSTART_NAME,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    exe.as_str(),
+                    "/f",
+                ])
+                .output()
+                .map_err(|e| format!("写注册表失败：{e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "写注册表失败：{}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        } else {
+            // 值不存在时 reg delete 会返回非 0，这里直接忽略：目标就是「没有这个启动项」
+            let _ = reg_command()
+                .args(["delete", AUTOSTART_KEY, "/v", AUTOSTART_NAME, "/f"])
+                .output();
+        }
+        Ok(enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("这个平台还没有接开机自启".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -2509,6 +2610,17 @@ pub fn run() {
             // 无边框窗口加系统阴影
             window_shadows_v2::set_shadows(app, true);
 
+            // 老默认键位 Alt+Shift+D 迁到 Ctrl+Shift+D；只动还是旧默认的那批设置，
+            // 用户自己另选过的组合保持原样。迁移后后端和前端读到的是同一个值。
+            let startup_settings = {
+                let mut s = read_settings(app.handle());
+                if s.hotkey_toggle.trim() == "Alt+Shift+D" {
+                    s.hotkey_toggle = "Ctrl+Shift+D".into();
+                    let _ = write_settings(app.handle(), &s);
+                }
+                s
+            };
+
             // 先恢复上次的位置和尺寸，再把窗口显示出来：
             // 窗口在配置里默认隐藏，避免“先看到居中的窗口、再跳去上次位置”。
             if let Some(win) = app.get_webview_window("main") {
@@ -2604,10 +2716,16 @@ pub fn run() {
                     tray = tray.icon(icon.clone());
                 }
                 tray.build(app)?;
+                // 设置里选了隐藏托盘图标：先建好再收起，后面切开关不用重建
+                if startup_settings.hide_tray_icon {
+                    if let Some(t) = app.tray_by_id("deskdocs-tray") {
+                        let _ = t.set_visible(false);
+                    }
+                }
             }
 
             // ---- 全局快捷键：读设置里的组合，启动即注册 ----
-            register_toggle_hotkey(app.handle(), &read_settings(app.handle()).hotkey_toggle);
+            register_toggle_hotkey(app.handle(), &startup_settings.hotkey_toggle);
 
             // ---- 全文索引开关：按设置决定后台是否建索引 ----
             db::set_search_index_enabled(read_settings(app.handle()).search_index_enabled);
@@ -2830,7 +2948,10 @@ pub fn run() {
             vault_stats,
             reveal_path,
             open_path,
-            set_toggle_hotkey
+            set_toggle_hotkey,
+            set_tray_icon_visible,
+            autostart_enabled,
+            set_autostart
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -28,7 +28,7 @@ import {
   updateLook,
   verifyAccess,
 } from "../lib/store";
-import { apiStatus, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setSearchIndexEnabled, setToggleHotkey, rebuildSearchIndex, verifyDbPassword } from "../lib/api";
+import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex, verifyDbPassword } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { APP_NAME } from "../lib/brand";
 import { fontLibrary, fontsOfKind, loadFonts } from "../lib/fonts";
@@ -371,6 +371,7 @@ onMounted(async () => {
   appVersion.value = await getVersion().catch(() => "0.1.0");
   await refreshApiState();
   await refreshGit();
+  await refreshAutostart();
 });
 
 async function openFontsDir() {
@@ -413,6 +414,45 @@ const closeToTray = computed({
     await saveSettings(app.settings);
   },
 });
+
+const hideTrayIcon = computed({
+  get: () => !!app.settings.hideTrayIcon,
+  set: async (v: boolean) => {
+    const prev = !!app.settings.hideTrayIcon;
+    app.settings.hideTrayIcon = v;
+    try {
+      await setTrayIconVisible(!v);
+      await saveSettings(app.settings);
+      toast(v ? "托盘图标已隐藏，窗口可用快捷键唤回" : "托盘图标已恢复到任务栏通知区");
+    } catch (e) {
+      app.settings.hideTrayIcon = prev;
+      toast("切换托盘图标失败：" + String(e instanceof Error ? e.message : e));
+    }
+  },
+});
+
+/* ---------- 开机自启 ---------- */
+
+const autostart = ref(false);
+const autostartBusy = ref(false);
+
+async function refreshAutostart() {
+  autostart.value = await getAutostart().catch(() => false);
+}
+
+async function toggleAutostart() {
+  if (autostartBusy.value) return;
+  autostartBusy.value = true;
+  try {
+    const next = !autostart.value;
+    autostart.value = await setAutostart(next);
+    toast(next ? "已开启开机自启 · 登录 Windows 后自动打开" : "已关闭开机自启");
+  } catch (e) {
+    toast("设置开机自启失败：" + String(e instanceof Error ? e.message : e));
+  } finally {
+    autostartBusy.value = false;
+  }
+}
 
 /* ---------- Git 备份（快照） ---------- */
 
@@ -1834,6 +1874,21 @@ async function openSub(path: string) {
                 </div>
               </div>
               <div class="set-row">
+                <div class="txt">
+                  <b>开机自启</b>
+                  <span>登录 Windows 后自动打开 {{ APP_NAME }}；只写当前用户的启动项，不需要管理员权限。</span>
+                </div>
+                <div class="ctl">
+                  <span class="chip">{{ autostart ? "已开启" : "未开启" }}</span>
+                  <button
+                    class="switch"
+                    :class="{ on: autostart }"
+                    :disabled="!isTauri || autostartBusy"
+                    @click="toggleAutostart"
+                  ></button>
+                </div>
+              </div>
+              <div class="set-row">
                 <div class="txt"><b>新建文档位置</b><span>新建的文档一律落在当前目录树的「笔记」根下，可在左侧目录里拖动归档。</span></div>
                 <div class="ctl"><span class="chip">笔记/</span></div>
               </div>
@@ -1843,13 +1898,24 @@ async function openSub(path: string) {
           <div class="set-card">
             <div class="t">
               <b>后台与快捷键</b>
-              <span class="tag">{{ closeToTray ? "常驻托盘" : "关窗即退出" }}</span>
+              <span class="tag">{{ hideTrayIcon ? "托盘已隐藏" : closeToTray ? "常驻托盘" : "关窗即退出" }}</span>
             </div>
             <div class="bd">
               <div class="set-row">
                 <div class="txt">
+                  <b>隐藏托盘图标</b>
+                  <span>从任务栏通知区收起图标和菜单；窗口退到后台后，用下面的快捷键或再次启动程序唤回。</span>
+                </div>
+                <div class="ctl">
+                  <span class="chip">{{ hideTrayIcon ? "已隐藏" : "显示中" }}</span>
+                  <button class="switch" :class="{ on: hideTrayIcon }" @click="hideTrayIcon = !hideTrayIcon"></button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="txt">
                   <b>关窗时收进托盘</b>
-                  <span>点右上角 × 不退出程序，缩到托盘继续待命；要真正结束得用托盘菜单里的「退出 {{ APP_NAME }}」。</span>
+                  <span v-if="hideTrayIcon">托盘图标已隐藏：点右上角 × 仍会退到后台，之后用显示 / 隐藏快捷键或再次启动程序唤回。</span>
+                  <span v-else>点右上角 × 不退出程序，缩到托盘继续待命；要真正结束得用托盘菜单里的「退出 {{ APP_NAME }}」。</span>
                 </div>
                 <div class="ctl">
                   <button class="switch" :class="{ on: closeToTray }" @click="closeToTray = !closeToTray"></button>
@@ -1875,7 +1941,7 @@ async function openSub(path: string) {
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                托盘图标：左键单击显示 / 隐藏窗口，右键出菜单（显示主窗口、隐藏到托盘、退出）。快捷键要求至少带一个修饰键，被别的程序占用时会提示换一个。
+                托盘图标：左键单击显示 / 隐藏窗口，右键出菜单（显示主窗口、隐藏到托盘、退出）。隐藏托盘图标后，这两条入口一并收起。快捷键要求至少带一个修饰键，被别的程序占用时会提示换一个。
               </div>
             </div>
           </div>
