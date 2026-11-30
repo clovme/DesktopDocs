@@ -62,6 +62,21 @@ const ptrDrag = reactive({
 });
 let dragScrollTimer = 0;
 let suppressClick = false;
+/** 移动等耗时操作的状态，显示在侧栏底部 */
+const opBusy = ref("");
+
+/** 跑一个可能较慢的操作；至少亮 0.5 秒，避免一闪而过看不清 */
+async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  opBusy.value = label;
+  try {
+    return await fn();
+  } finally {
+    const left = 500 - (performance.now() - started);
+    if (left > 0) await new Promise((r) => setTimeout(r, left));
+    opBusy.value = "";
+  }
+}
 
 onMounted(() => {
   window.addEventListener("pointerdown", onRowPointerDown, true);
@@ -297,15 +312,17 @@ function doMove(dir: string) {
   if (!moving.value) return;
   const list = [...moving.value];
   moving.value = null;
-  Promise.all(list.map((p) => move(p, dir))).then(() => {
-    selected.value = [];
-    toast(list.length > 1 ? `已移动 ${list.length} 项` : "已移动");
-  });
+  withBusy(list.length > 1 ? `正在移动 ${list.length} 项…` : "正在移动…", () => Promise.all(list.map((p) => move(p, dir))))
+    .then(() => {
+      selected.value = [];
+      toast(list.length > 1 ? `已移动 ${list.length} 项` : "已移动");
+    })
+    .catch((e) => toast(String(e).replace(/^Error: /, "")));
 }
 
 function dropMove(src: string, dest: string) {
   if (src === dest || dest.startsWith(`${src}/`)) return;
-  move(src, dest);
+  withBusy("正在移动…", () => move(src, dest)).catch((e) => toast(String(e).replace(/^Error: /, "")));
 }
 
 /* ---------- 指针拖动排序 ---------- */
@@ -1071,21 +1088,20 @@ function fmtSeen(t: number) {
         <div v-if="endDrop" class="drop-end-line"></div>
       </template>
       <div v-else class="tree-empty">
-        还没有文档。点下面的「新建文档」开始，文件会以 Markdown 形式保存在你的数据文件夹里。
+        还没有文档。点上方「+」新建文档，文件会以 Markdown 形式保存在你的数据文件夹里。
       </div>
     </div>
 
-    <div class="side-tip">右键重命名 / 移动 / 删除（F2 改名）· 右键空白处新建顶层 · 拖到行上下沿排序、拖进文件夹移动 · Ctrl 多选</div>
+    <div v-if="opBusy" class="side-busy" role="status" aria-live="polite">
+      <span class="side-spin" aria-hidden="true"></span>
+      <span>{{ opBusy }}</span>
+    </div>
 
     <div v-if="selected.length > 1" class="bulk">
       <span>已选 {{ selected.length }} 项</span>
       <button class="btn sm" @click="startMove(selected)">移动到…</button>
       <button class="btn sm danger" @click="removeMany(selected); selected = []">删除</button>
       <button class="icon-btn" title="取消选择" @click="selected = []"><Icon name="close" size="sm" /></button>
-    </div>
-
-    <div class="side-foot">
-      <button class="btn primary" @click="newDoc()"><Icon name="fileAdd" size="sm" />新建文档</button>
     </div>
 
     <!-- 右键菜单 -->
