@@ -8,6 +8,7 @@ import { history } from "@milkdown/kit/plugin/history";
 import { clipboard } from "@milkdown/kit/plugin/clipboard";
 import { cursor } from "@milkdown/kit/plugin/cursor";
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
+import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl } from "../lib/api";
 import { app, refreshAttachments, toast } from "../lib/store";
 import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
@@ -15,6 +16,7 @@ import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
 import { mermaidPlugins } from "../lib/mermaid";
 import { chartPlugins } from "../lib/chart";
+import { codeBlockOptions } from "../lib/codeblock";
 
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import "@milkdown/kit/prose/gapcursor/style/gapcursor.css";
@@ -49,6 +51,13 @@ const { loading, get } = useEditor((root) => {
   if (props.chart) for (const p of chartPlugins) editor.use(p as any);
 
   editor.use(commonmark).use(gfm).use(history).use(clipboard).use(cursor).use(ddTaskList).use(listener);
+
+  // 代码块换成 CodeMirror 视图：语法高亮、行号、复制按钮都交给这个节点视图，
+  // 仍然读写 commonmark 的 code_block，Markdown 源文件不受影响。
+  editor.use(codeBlockComponent);
+  editor.config((ctx) => {
+    ctx.update(codeBlockConfig.key, (prev) => ({ ...prev, ...codeBlockOptions }));
+  });
 
   // 公式是扩展插件：设置里开启才挂进编辑器，关掉就完全不参与解析
   if (props.math) for (const p of mathPlugins) editor.use(p as any);

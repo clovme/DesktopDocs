@@ -17,6 +17,10 @@
     "app:icon": "pnpm tauri icon ./app-icon.svg && node -e \"const fs=require('node:fs');['android','ios'].forEach(d=>fs.rmSync('src-tauri/icons/'+d,{recursive:true,force:true}))\""
   },
   "dependencies": {
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/view": "^6.44.2",
+    "@lezer/highlight": "^1.2.5",
     "@milkdown/kit": "^7.23.0",
     "@milkdown/vue": "^7.23.0",
     "@tauri-apps/api": "^2",
