@@ -1003,6 +1003,15 @@ export async function exportDocs(dest: string): Promise<{ docs: number; files: n
   return invoke<{ docs: number; files: number }>("export_docs", { dest });
 }
 
+/** 只导出一个文件夹；会新建 <dest>/<文件夹名>，附件放在该文件夹内 */
+export async function exportFolder(
+  path: string,
+  dest: string,
+): Promise<{ docs: number; files: number }> {
+  if (!isTauri) return { docs: 0, files: 0 };
+  return invoke<{ docs: number; files: number }>("export_folder", { path, dest });
+}
+
 export async function revealPath(path: string): Promise<void> {
   if (!isTauri) return;
   await invoke("reveal_path", { path });

@@ -1666,6 +1666,25 @@ fn export_docs(app: AppHandle, state: State<AppState>, dest: String) -> Result<S
     })
 }
 
+/// 只导出一个文件夹：<dest>/<文件夹名>/<文件夹内相对路径>.md，附件收在同一个文件夹里
+#[tauri::command]
+fn export_folder(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    dest: String,
+) -> Result<SyncReport, String> {
+    let dest = PathBuf::from(dest);
+    if dest.as_os_str().is_empty() {
+        return Err("没有选择导出目录".into());
+    }
+    let (docs, files) = with_lib(&app, &state, |l| l.export_folder(&path, &dest))?;
+    Ok(SyncReport {
+        docs: docs as u64,
+        files: files as u64,
+    })
+}
+
 /* ------------------------------- 草稿缓存 ------------------------------- */
 
 #[tauri::command]
@@ -2926,6 +2945,7 @@ pub fn run() {
             delete_attachment,
             open_attachment,
             export_docs,
+            export_folder,
             attachment_refs,
             attachment_docs,
             purge_orphan_attachments,

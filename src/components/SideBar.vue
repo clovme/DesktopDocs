@@ -12,6 +12,7 @@ import {
   exportDoc,
   exportDocAsHtml,
   exportDocAsPdf,
+  exportFolder,
   importDocs,
   move,
   newDoc,
@@ -1158,6 +1159,9 @@ function fmtSeen(t: number) {
       </button>
       <button v-if="ctx.node.isDir" class="it" @click="importInto(ctx.node!.path)">
         <Icon name="inbox" size="sm" />导入 Markdown…
+      </button>
+      <button v-if="ctx.node.isDir" class="it" @click="exportFolder(ctx.node!.path); closeCtx()">
+        <Icon name="export" size="sm" />导出文件夹…
       </button>
       <button v-else class="it" @click="openDoc(ctx.node!.path); closeCtx()">
         <Icon name="file" size="sm" />打开

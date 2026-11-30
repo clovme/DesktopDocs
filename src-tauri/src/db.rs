@@ -2667,6 +2667,108 @@ impl Library {
     /* ---- 与磁盘互转 ---- */
     /* ---- 导出为可读 Markdown ---- */
 
+    /// 把指定文件夹导出成一套独立 Markdown：<dest>/<文件夹名>/<原相对路径>.md
+    /// 附件只导出这个文件夹正文真正引用的部分，放在 <dest>/<文件夹名>/attachments/images/
+    pub fn export_folder(&self, folder: &str, dest: &Path) -> Result<(u32, u32), String> {
+        let prefix = folder.trim().trim_matches('/');
+        if prefix.is_empty() {
+            return Err("请选择要导出的文件夹".into());
+        }
+        if prefix.split(['/', '\\']).any(|p| p == "..") || prefix.contains(':') {
+            return Err("非法文件夹路径".into());
+        }
+        let name = prefix.rsplit('/').next().unwrap_or("导出");
+        let all_folders = self.folders();
+        let known = all_folders.iter().any(|f| f == prefix);
+        let docs: Vec<(DocRow, String)> = self
+            .docs()
+            .into_iter()
+            .filter(|d| d.path.starts_with(&format!("{prefix}/")))
+            .map(|d| {
+                let content = self.doc_content(&d.path).unwrap_or_default();
+                (d, content)
+            })
+            .collect();
+        if docs.is_empty() && !known {
+            return Err(format!("文件夹「{name}」不存在"));
+        }
+
+        let root = dest.join(name);
+        fs::create_dir_all(&root).map_err(|e| format!("创建导出目录失败：{e}"))?;
+        // 目录结构照搬，空文件夹也保留
+        for f in &all_folders {
+            if f == prefix {
+                continue;
+            }
+            if let Some(rel) = f.strip_prefix(&format!("{prefix}/")) {
+                fs::create_dir_all(join_rel(&root, rel)?)
+                    .map_err(|e| format!("创建子目录失败：{e}"))?;
+            }
+        }
+
+        let att_root = root.join("attachments").join("images");
+        let atts = self.attachments();
+        let mut files = 0u32;
+        let mut used: Vec<(&AttachRow, PathBuf)> = vec![];
+        for a in &atts {
+            let canon = format!("docimg://@{}", a.id);
+            let bare = format!("docimg://{}", a.id);
+            if !docs
+                .iter()
+                .any(|(_, c)| c.contains(&canon) || c.contains(&bare))
+            {
+                continue;
+            }
+            let Some(bytes) = self.attachment_bytes(&self.vault, &a.id) else {
+                continue;
+            };
+            let file_name = format!(
+                "{}{}",
+                a.id,
+                if a.ext.is_empty() {
+                    String::new()
+                } else {
+                    a.ext.clone()
+                }
+            );
+            let to = att_root.join(&file_name);
+            if let Some(p) = to.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            if fs::write(&to, bytes).is_ok() {
+                files += 1;
+                used.push((a, to));
+            }
+        }
+
+        let mut count = 0u32;
+        for (d, mut out) in docs {
+            let rel = d
+                .path
+                .strip_prefix(prefix)
+                .unwrap_or(&d.path)
+                .trim_start_matches('/');
+            let abs = join_rel(&root, rel)?;
+            let md_dir = abs.parent().unwrap_or(&root).to_path_buf();
+            for (a, to) in &used {
+                let canon = format!("docimg://@{}", a.id);
+                let bare = format!("docimg://{}", a.id);
+                if !out.contains(&canon) && !out.contains(&bare) {
+                    continue;
+                }
+                let link = rel_link(&md_dir, to);
+                out = out.replace(&canon, &link);
+                out = out.replace(&bare, &link);
+            }
+            if let Some(p) = abs.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            fs::write(&abs, out).map_err(|e| format!("写入 {} 失败：{e}", d.path))?;
+            count += 1;
+        }
+        Ok((count, files))
+    }
+
     /// 把整库导出成普通 Markdown：<dest>/<原路径>.md，附件解密成 <dest>/attachments/images/<id><扩展名>
     /// documents/ 现在是密文正文存储，想拿出去看/给别的编辑器用就走这里
     pub fn export_bundle(&self, dest: &Path) -> Result<(u32, u32), String> {

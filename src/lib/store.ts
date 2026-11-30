@@ -800,6 +800,36 @@ export async function exportDoc(path?: string) {  const t = path && path !== act
   toast(map.size ? `已导出 Markdown 与 ${map.size} 张图片` : "已导出 Markdown");
 }
 
+/** 把一个文件夹连同子目录、正文、引用到的附件一起导出；库里原件不动 */
+export async function exportFolder(path: string) {
+  const name = path.split("/").pop() || "文件夹";
+  const dest = await api.pickFolder(`导出「${name}」到哪个文件夹`);
+  if (!dest) return;
+
+  // 导出读的是数据库里的正文，先把还没落盘的编辑写回去
+  try {
+    if (app.active && app.tabs.some((t) => t.path === app.active && t.dirty)) {
+      await saveActive(true);
+    }
+    for (const t of app.tabs) {
+      if (!t.dirty || t.path === app.active) continue;
+      await api.writeDoc(t.path, t.content);
+      t.dirty = false;
+    }
+  } catch (e) {
+    toast(`导出前保存失败：${e instanceof Error ? e.message : e}`);
+    return;
+  }
+
+  try {
+    const r = await api.exportFolder(path, dest);
+    const extra = r.files ? `、${r.files} 个附件` : "";
+    toast(r.docs ? `已导出「${name}」· ${r.docs} 篇文档${extra}` : `已导出空文件夹「${name}」`);
+  } catch (e) {
+    toast(`导出「${name}」失败：${e instanceof Error ? e.message : e}`);
+  }
+}
+
 /** 当前（或指定）文档先落盘，再返回它可用的 path / title / 文件名 */
 async function prepareExport(path?: string) {
   const target = path ?? activeTab.value?.path;
