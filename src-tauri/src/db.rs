@@ -2583,6 +2583,44 @@ impl Library {
         }
     }
 
+    /// 分两步落盘前的第一步：只拿 id / 唯一名 / 相对路径，不读不加密，
+    /// 这样大文件的 AES 和写盘可以在库锁外面做，别把 list_attachments 堵十几秒。
+    pub fn reserve_attachment(&self, name: &str) -> (String, String, String) {
+        let id = self.unique_attach_id();
+        let name = self.unique_attach_name(name);
+        let rel = Self::attach_rel_path(&id);
+        (id, name, rel)
+    }
+
+    /// 密文已经写好后，再回来登记元信息
+    pub fn commit_attachment(
+        &self,
+        id: &str,
+        name: &str,
+        mime: &str,
+        size: i64,
+        salt: &[u8],
+        rel: &str,
+    ) -> AttachRow {
+        let ext = docfile::ext_of(name);
+        let now = now_secs();
+        let _ = self.conn.execute(
+            "INSERT INTO attachments(id, name, mime, ext, size, sha, salt, data, created, path)
+             VALUES(?1, ?2, ?3, ?4, ?5, '', ?6, NULL, ?7, ?8)",
+            params![id, name, mime, ext, size, salt, now, rel],
+        );
+        AttachRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            mime: mime.to_string(),
+            ext,
+            salt: salt.to_vec(),
+            size,
+            mtime: now,
+            path: rel.to_string(),
+        }
+    }
+
     /// 老布局：attachments/images/年/月/日 → attachments/年/月/日。
     /// 图片目录名是早期只存图片时留下的；现在附件有 PDF / Word 等，统一去掉 images。
     /// 只搬旧文件仍在、新文件还不存在的行，失败就保留原路径，读取照样按 path 走。

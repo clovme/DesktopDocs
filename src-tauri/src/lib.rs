@@ -1759,6 +1759,24 @@ fn purge_orphan_attachments(app: AppHandle, state: State<AppState>) -> Result<Ve
 
 /* ------------------------------- 附件 ------------------------------- */
 
+/// 附件密文落盘：加密与写文件都在库锁外面做，调用方通常已在 spawn_blocking 里。
+fn seal_attachment_file(
+    root: &Path,
+    rel: &str,
+    id: &str,
+    salt: &[u8],
+    data: &[u8],
+) -> Result<(), String> {
+    let abs = root.join(rel);
+    if let Some(p) = abs.parent() {
+        fs::create_dir_all(p).map_err(|e| format!("创建附件目录失败：{e}"))?;
+    }
+    let blob = docfile::seal(docfile::ATT_DOMAIN, salt, id, data)
+        .map_err(|e| format!("加密附件失败：{e}"))?;
+    docfile::write_atomic(&abs, &blob).map_err(|e| format!("写入附件失败：{e}"))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn list_attachments(app: AppHandle, state: State<AppState>) -> Result<Vec<Attachment>, String> {
     with_lib(&app, &state, |l| {
@@ -1796,10 +1814,23 @@ async fn import_attachments(app: AppHandle, paths: Vec<String>) -> Result<Vec<At
                 }
                 let data = fs::read(&from).map_err(|e| format!("读取 {name} 失败：{e}"))?;
                 let mime = db::mime_of(&name);
-                with_lib(&task_app, &state, |l| {
-                    added.push(to_attachment(l.add_attachment(&root, &name, mime, &data)));
-                    Ok(())
+                // 只拿 id / 唯一名 / 路径，随后在锁外加密写盘；
+                // 否则 30MB 附件的 AES 会把 list_attachments 一起堵十几秒。
+                let (id, uname, rel) =
+                    with_lib(&task_app, &state, |l| Ok(l.reserve_attachment(&name)))?;
+                let salt = docfile::new_salt();
+                seal_attachment_file(&root, &rel, &id, &salt, &data)?;
+                let row = with_lib(&task_app, &state, |l| {
+                    Ok(l.commit_attachment(
+                        &id,
+                        &uname,
+                        mime,
+                        data.len() as i64,
+                        &salt,
+                        &rel,
+                    ))
                 })?;
+                added.push(to_attachment(row));
                 emit_transfer(&task_app, "import", "读取并加密", i + 1, total, &name);
             }
             Ok(added)
@@ -1836,9 +1867,21 @@ async fn import_attachment_bytes(
         let result: Result<Attachment, String> = (|| {
             let root = vault_root(&task_app, &state)?;
             let mime = db::mime_of(&task_name);
-            with_lib(&task_app, &state, |l| {
-                Ok(to_attachment(l.add_attachment(&root, &task_name, mime, &data)))
-            })
+            let (id, uname, rel) =
+                with_lib(&task_app, &state, |l| Ok(l.reserve_attachment(&task_name)))?;
+            let salt = docfile::new_salt();
+            seal_attachment_file(&root, &rel, &id, &salt, &data)?;
+            let row = with_lib(&task_app, &state, |l| {
+                Ok(l.commit_attachment(
+                    &id,
+                    &uname,
+                    mime,
+                    data.len() as i64,
+                    &salt,
+                    &rel,
+                ))
+            })?;
+            Ok(to_attachment(row))
         })();
         emit_transfer(&task_app, "import", "完成", total, total, "");
         result
