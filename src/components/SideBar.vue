@@ -47,6 +47,8 @@ const ctxBox = ref<HTMLElement | null>(null);
 /** 右键空白处的「顶层新建」菜单 */
 const rootMenu = ref(false);
 const root = reactive({ x: 0, y: 0 });
+/** 拖到树末尾的空白处时，显示一条末尾插入线 */
+const endDrop = ref(false);
 
 onMounted(() => {
   window.addEventListener("pointerdown", onAway, true);
@@ -281,8 +283,43 @@ function dropMove(src: string, dest: string) {
 }
 
 function dropRoot(ev: DragEvent) {
+  endDrop.value = false;
   const src = ev.dataTransfer?.getData("text/plain");
-  if (src) dropMove(src, "");
+  if (!src) return;
+  // 树末尾的空白不当作「移到根目录」，而是排到当前这一层的最后：
+  // 用户把条目拖到列表底部时，预期就是「放到最后」，而不是悄悄挪出文件夹
+  const parent = parentOf(src);
+  const parentNode = parent ? findNode(treeSorted.value ?? app.tree!, parent) : treeSorted.value ?? app.tree;
+  const kids = parentNode?.children ?? [];
+  const last = kids[kids.length - 1];
+  if (last && last.path !== src) {
+    reorder(src, last.path, false);
+    return;
+  }
+  if (!kids.length) dropMove(src, "");
+}
+
+/** 拖到树的空白处（不在任何行上）才显示末尾插入线 */
+function onTreeDragOver(ev: DragEvent) {
+  ev.preventDefault();
+  const t = ev.target as HTMLElement | null;
+  if (t?.closest(".tree-row")) {
+    endDrop.value = false;
+    return;
+  }
+  endDrop.value = true;
+}
+
+function onTreeDragEnter(ev: DragEvent) {
+  const t = ev.target as HTMLElement | null;
+  if (t?.closest(".tree-row")) endDrop.value = false;
+}
+
+function onTreeDragLeave(ev: DragEvent) {
+  const tree = ev.currentTarget as HTMLElement;
+  const to = ev.relatedTarget as Node | null;
+  if (to && tree.contains(to)) return;
+  endDrop.value = false;
 }
 
 function collapseAll() {
@@ -737,7 +774,9 @@ function fmtSeen(t: number) {
 
     <div
       class="tree"
-      @dragover.prevent
+      @dragover="onTreeDragOver"
+      @dragenter="onTreeDragEnter"
+      @dragleave="onTreeDragLeave"
       @drop="dropRoot"
       @click.self="clearSel"
       @contextmenu.self.prevent="openRootCtx"
@@ -875,6 +914,7 @@ function fmtSeen(t: number) {
           @renamecommit="(p, v) => commitRename(p, v)"
           @renamecancel="cancelRename"
         />
+        <div v-if="endDrop" class="drop-end-line"></div>
       </template>
       <div v-else class="tree-empty">
         还没有文档。点下面的「新建文档」开始，文件会以 Markdown 形式保存在你的数据文件夹里。

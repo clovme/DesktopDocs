@@ -84,6 +84,21 @@ function clearDrop() {
   dropEdge.value = "";
 }
 
+/** 根据指针在行内的纵向位置判断：插到前面 / 后面 / 文件夹中间（拖进去） */
+function edgeAt(ev: DragEvent, row: HTMLElement): "" | "before" | "after" {
+  const rect = row.getBoundingClientRect();
+  const y = ev.clientY - rect.top;
+
+  // 文件夹中段还是「拖进去」；上下沿改成排序插槽，文件则整行都按上下沿排序
+  // 文件夹的插槽放宽到上下各 34%，减少「想排序却误拖进文件夹」的情况
+  if (isDir.value) {
+    if (y < rect.height * 0.34) return "before";
+    if (y > rect.height * 0.66) return "after";
+    return "";
+  }
+  return y < rect.height / 2 ? "before" : "after";
+}
+
 function onDragOver(ev: DragEvent) {
   if (editing.value) return;
   ev.preventDefault();
@@ -91,28 +106,16 @@ function onDragOver(ev: DragEvent) {
   if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
 
   const row = ev.currentTarget as HTMLElement;
-  const rect = row.getBoundingClientRect();
-  const y = ev.clientY - rect.top;
-
-  // 文件夹中段还是「拖进去」；上下沿改成排序插槽，文件则整行都按上下沿排序
-  if (isDir.value) {
-    if (y < rect.height * 0.28) {
-      dropEdge.value = "before";
-      over.value = false;
-    } else if (y > rect.height * 0.72) {
-      dropEdge.value = "after";
-      over.value = false;
-    } else {
-      dropEdge.value = "";
-      over.value = true;
-    }
-  } else {
-    dropEdge.value = y < rect.height / 2 ? "before" : "after";
-    over.value = false;
-  }
+  const edge = edgeAt(ev, row);
+  dropEdge.value = edge;
+  over.value = isDir.value && edge === "";
 }
 
-function onDragLeave() {
+function onDragLeave(ev: DragEvent) {
+  const row = ev.currentTarget as HTMLElement;
+  const to = ev.relatedTarget as Node | null;
+  // 指针只是在行的子元素之间移动时，不能把插入线清掉；真正离开整行才清
+  if (to && row.contains(to)) return;
   clearDrop();
 }
 
@@ -120,7 +123,10 @@ function onDrop(ev: DragEvent) {
   ev.preventDefault();
   ev.stopPropagation();
   const src = ev.dataTransfer?.getData("text/plain");
-  const edge = dropEdge.value;
+  const row = ev.currentTarget as HTMLElement;
+  // 不依赖 dragover 留下的状态：落点就在这一行，按落点重新算一次，
+  // 避免 dragleave 已经把上下沿状态清掉时排序失效
+  const edge = edgeAt(ev, row);
   clearDrop();
   if (!src || src === props.node.path) return;
   if (edge === "before" || edge === "after") {
@@ -137,6 +143,7 @@ function onDrop(ev: DragEvent) {
       class="tree-row"
       :class="{ selected: isSelected, folder: isDir, file: !isDir, dragover: over, editing, 'drop-before': dropEdge === 'before', 'drop-after': dropEdge === 'after' }"
       :draggable="!editing"
+      :data-path="node.path"
       @click="onClick"
       @contextmenu="openCtxMenu"
       @dragstart="onDragStart"
