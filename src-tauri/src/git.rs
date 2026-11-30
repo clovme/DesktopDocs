@@ -442,9 +442,10 @@ pub fn state(dir: &Path) -> GitRepoState {
 
 /* ------------------------------- 克隆 ------------------------------- */
 
-/// 首次配置还没完成时，程序可能留下空骨架（`.desktopdocs/cache/window-state.json` 等）。
-/// Git 只肯克隆到空文件夹，所以克隆前把这种「只有空目录 / 只有窗口状态」的骨架清掉；
-/// 一旦发现真正的库、设置或用户文件，就原样不动，让 clone 照常报「已经有东西了」。
+/// 首次配置还没完成时，程序可能留下空骨架（`.desktopdocs/cache/window-state.json`、
+/// 没有主库时生成的引导设置等）。Git 只肯克隆到空文件夹，所以克隆前把这种「只有空目录 /
+/// 只有窗口状态 / 只有引导设置」的骨架清掉；一旦发现真正的库或用户文件，就原样不动，
+/// 让 clone 照常报「已经有东西了」。
 pub fn clear_onboarding_scaffold(target: &Path) -> Result<(), String> {
     if !target.is_dir() {
         return Ok(());
@@ -496,9 +497,14 @@ pub fn clear_onboarding_scaffold(target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `.desktopdocs` 里除了窗口状态之外没有别的东西，才算可以丢弃的空骨架。
+/// `.desktopdocs` 里除了窗口状态、以及没有库时的引导设置之外没有别的东西，才算可以丢弃的空骨架。
 fn desktopdocs_is_scaffold(meta: &Path) -> Result<bool, String> {
-    let allowed = Path::new("cache").join("window-state.json");
+    // 有主库就说明这里是真的文档库，任何文件都不能删
+    if meta.join("library.db").exists() {
+        return Ok(false);
+    }
+    let window_state = Path::new("cache").join("window-state.json");
+    let onboarding_cfg = Path::new("desktopdocs.cfg");
     let mut stack = vec![meta.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for e in std::fs::read_dir(&dir).map_err(|e| format!("读取 {} 失败：{e}", dir.display()))? {
@@ -508,7 +514,7 @@ fn desktopdocs_is_scaffold(meta: &Path) -> Result<bool, String> {
                 stack.push(e.path());
             } else {
                 let rel = e.path().strip_prefix(meta).unwrap_or(&e.path()).to_path_buf();
-                if rel != allowed {
+                if rel != window_state && rel != onboarding_cfg {
                     return Ok(false);
                 }
             }
@@ -1207,6 +1213,12 @@ mod git_local_tests {
         assert!(!target.join(".desktopdocs").exists(), "空骨架应当被清掉");
         assert!(!target.join("documents").exists(), "空正文目录应当被清掉");
         assert!(!target.join("attachments").exists(), "空附件目录应当被清掉");
+
+        // 只有引导设置、没有主库：也算空骨架，可以清掉
+        fs::create_dir_all(target.join(".desktopdocs")).unwrap();
+        fs::write(target.join(".desktopdocs").join("desktopdocs.cfg"), b"onboarding-only").unwrap();
+        clear_onboarding_scaffold(&target).unwrap();
+        assert!(!target.join(".desktopdocs").exists(), "只有引导设置也应当能清掉");
 
         // 有真正的库：一点都不能动
         fs::create_dir_all(target.join(".desktopdocs").join("cache")).unwrap();
