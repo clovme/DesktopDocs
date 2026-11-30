@@ -189,6 +189,58 @@ let saveTimer: number | undefined;
 let draftTimer: number | undefined;
 let toastTimer: number | undefined;
 
+/* ---------------- 目录排序：设置文件之外再留一份本机副本 ----------------
+ * 设置文件会在重新引导 / 重装时被重置，排序却只是「看起来」的偏好，不该跟着丢。
+ * 这里把 treeSort 和手动顺序同步到 localStorage：启动时优先恢复它，
+ * 没有这份副本才回到默认「名称」。 */
+const TREE_PREF_KEY = "dd.treePref.v1";
+const TREE_SORTS: TreeSort[] = ["name", "mtime", "usage", "manual"];
+let treeSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function isTreeSort(v: unknown): v is TreeSort {
+  return typeof v === "string" && TREE_SORTS.includes(v as TreeSort);
+}
+
+function readTreePref(): { sort?: TreeSort; order?: Record<string, string[]> } | null {
+  try {
+    const raw = localStorage.getItem(TREE_PREF_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { sort?: unknown; order?: unknown };
+    const out: { sort?: TreeSort; order?: Record<string, string[]> } = {};
+    if (isTreeSort(v.sort)) out.sort = v.sort;
+    if (v.order && typeof v.order === "object" && !Array.isArray(v.order)) {
+      const order: Record<string, string[]> = {};
+      for (const [k, list] of Object.entries(v.order as Record<string, unknown>)) {
+        if (Array.isArray(list) && list.every((x) => typeof x === "string")) order[k] = list as string[];
+      }
+      out.order = order;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function writeTreePref() {
+  try {
+    localStorage.setItem(
+      TREE_PREF_KEY,
+      JSON.stringify({ sort: app.settings.treeSort, order: app.settings.treeOrder })
+    );
+  } catch {
+    /* localStorage 不可用时只靠设置文件 */
+  }
+}
+
+function persistTreePref() {
+  writeTreePref();
+  if (treeSaveTimer) clearTimeout(treeSaveTimer);
+  treeSaveTimer = setTimeout(() => {
+    treeSaveTimer = null;
+    api.saveSettings(app.settings).catch(() => {});
+  }, 400);
+}
+
 export function toast(msg: string) {
   app.toast = msg;
   window.clearTimeout(toastTimer);
@@ -200,6 +252,16 @@ export function toast(msg: string) {
 export async function boot() {
   const s = await api.loadSettings();
   app.settings = { ...app.settings, ...s };
+  // 设置文件可能被重新引导 / 重装重置；排序偏好优先认本机副本，没有才用默认「名称」
+  if (!isTreeSort(app.settings.treeSort)) app.settings.treeSort = "name";
+  const pref = readTreePref();
+  if (pref) {
+    if (pref.sort) app.settings.treeSort = pref.sort;
+    if (pref.order) app.settings.treeOrder = pref.order;
+    api.saveSettings(app.settings).catch(() => {});
+  } else {
+    writeTreePref();
+  }
   // 字体库要在应用外观之前注册好 @font-face
   await loadFonts();
   applyTheme(app.settings.theme);
@@ -408,11 +470,7 @@ export function rememberTree(patch: {
   treeOrder?: Record<string, string[]>;
 }) {
   Object.assign(app.settings, patch);
-  if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
-  settingsSaveTimer = setTimeout(() => {
-    settingsSaveTimer = null;
-    api.saveSettings(app.settings).catch(() => {});
-  }, 400);
+  persistTreePref();
 }
 
 export async function toggleTheme() {
