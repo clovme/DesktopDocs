@@ -118,6 +118,7 @@ function fmtClock(sec: number) {
 type AudioDeck = {
   readonly duration: number;
   currentTime: number;
+  volume: number;
   readonly ended: boolean;
   readonly playing: boolean;
   play: () => Promise<void>;
@@ -135,6 +136,12 @@ function nativeAudioDeck(audio: HTMLAudioElement): AudioDeck {
     },
     set currentTime(v: number) {
       audio.currentTime = v;
+    },
+    get volume() {
+      return audio.volume;
+    },
+    set volume(v: number) {
+      audio.volume = Math.min(1, Math.max(0, v));
     },
     get ended() {
       return audio.ended;
@@ -158,11 +165,15 @@ function bufferAudioDeck(ctx: AudioContext, buffer: AudioBuffer, notify: () => v
   let playing = false;
   let ended = false;
   let source: AudioBufferSourceNode | null = null;
+  let level = 1;
+  const gain = ctx.createGain();
+  gain.gain.value = level;
+  gain.connect(ctx.destination);
 
   const startSource = () => {
     const s = ctx.createBufferSource();
     s.buffer = buffer;
-    s.connect(ctx.destination);
+    s.connect(gain);
     source = s;
     startedAt = ctx.currentTime;
     playing = true;
@@ -193,6 +204,13 @@ function bufferAudioDeck(ctx: AudioContext, buffer: AudioBuffer, notify: () => v
       ended = offset >= buffer.duration;
       if (wasPlaying && !ended) void deck.play();
       notify();
+    },
+    get volume() {
+      return level;
+    },
+    set volume(v: number) {
+      level = Math.min(1, Math.max(0, v));
+      gain.gain.value = level;
     },
     get ended() {
       return ended;
@@ -375,6 +393,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   let activeTs: { destroy: () => void } | null = null;
   let activeDeck: AudioDeck | null = null;
   let audioPlaying = false;
+  let audioVolume = 1;
   let audioStatus: HTMLElement | null = null;
   let audioRaf = 0;
 
@@ -585,7 +604,32 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
         bar.title = "点击进度条跳转";
         const fill = document.createElement("i");
         bar.appendChild(fill);
-        wrap.append(cur, bar, total);
+        const volBox = document.createElement("div");
+        volBox.className = "md-att-audio-vol";
+        const volIcon = document.createElement("span");
+        volIcon.className = "md-att-audio-vol-icon";
+        volIcon.setAttribute("aria-hidden", "true");
+        volIcon.innerHTML =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18V6l-4.5 3.5H4Z"/><path d="M15.5 8.5c1 .9 1.6 2.1 1.6 3.5s-.6 2.6-1.6 3.5"/><path d="M18.5 6c1.6 1.5 2.5 3.6 2.5 6s-.9 4.5-2.5 6"/></svg>';
+        const vol = document.createElement("input");
+        vol.type = "range";
+        vol.min = "0";
+        vol.max = "1";
+        vol.step = "0.01";
+        vol.value = String(audioVolume);
+        vol.title = "音量";
+        vol.setAttribute("aria-label", "音量");
+        const paintVolume = () => {
+          vol.style.setProperty("--vol", `${Math.round(audioVolume * 100)}%`);
+        };
+        paintVolume();
+        vol.addEventListener("input", () => {
+          audioVolume = Math.min(1, Math.max(0, Number(vol.value)));
+          if (activeDeck) activeDeck.volume = audioVolume;
+          paintVolume();
+        });
+        volBox.append(volIcon, vol);
+        wrap.append(cur, bar, total, volBox);
         panel.appendChild(wrap);
         audioStatus = state;
 
@@ -643,6 +687,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
               if (deck.playing && !audioRaf) audioRaf = requestAnimationFrame(tick);
             });
             activeDeck = deck;
+            deck.volume = audioVolume;
             state.remove();
             paint();
             playAudio();
@@ -662,6 +707,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
         audio.src = attachmentUrl(id);
         const deck = nativeAudioDeck(audio);
         activeDeck = deck;
+        deck.volume = audioVolume;
 
         audio.addEventListener("loadedmetadata", () => {
           state.remove();
