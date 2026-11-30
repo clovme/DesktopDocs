@@ -410,11 +410,16 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   actions.className = "md-att-acts";
   const previewBtn = document.createElement("button");
   previewBtn.type = "button";
+  const collapseBtn = document.createElement("button");
+  collapseBtn.type = "button";
+  collapseBtn.textContent = "收起";
+  collapseBtn.title = "收起音频播放器";
+  collapseBtn.hidden = true;
   const saveBtn = document.createElement("button");
   saveBtn.type = "button";
   saveBtn.textContent = "另存为";
   saveBtn.title = "把附件解密后另存到电脑上";
-  actions.append(previewBtn, saveBtn);
+  actions.append(previewBtn, collapseBtn, saveBtn);
   const grip = document.createElement("div");
   grip.className = "md-att-grip";
   grip.title = "拖动调整附件顺序";
@@ -443,6 +448,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
             ? "无法预览"
             : "预览";
     previewBtn.disabled = pm === "none";
+    collapseBtn.hidden = !(pm === "audio" && previewOpen);
     previewBtn.title =
       pm === "none"
         ? "这种格式暂时不能在编辑器里预览，可以点“另存为”保存原文件"
@@ -883,6 +889,12 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     fillMeta();
     if (previewOpen) void renderPreview();
     else collapsePreview();
+  });
+
+  collapseBtn.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    collapsePreview();
   });
 
   saveBtn.addEventListener("click", async (ev) => {
