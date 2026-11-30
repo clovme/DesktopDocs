@@ -852,6 +852,13 @@ export function attachmentUrl(id: string): string {
   return `http://docimg.localhost/att/${id}`;
 }
 
+/** 从 docimg 协议读取附件明文（供 Word 预览等前端解析器使用） */
+export async function fetchAttachmentBlob(id: string): Promise<Blob> {
+  const res = await fetch(attachmentUrl(id));
+  if (!res.ok) throw new Error(`附件读取失败（${res.status}）`);
+  return res.blob();
+}
+
 /** 文档 / 文件夹在镜像目录里的绝对路径 */
 export async function absPathOf(rel: string): Promise<string> {
   if (!isTauri) return "";

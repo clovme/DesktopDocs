@@ -9,13 +9,14 @@ import { clipboard } from "@milkdown/kit/plugin/clipboard";
 import { cursor } from "@milkdown/kit/plugin/cursor";
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
-import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl } from "../lib/api";
+import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, openAttachment } from "../lib/api";
 import { app, refreshAttachments, toast } from "../lib/store";
 import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
 import { mermaidPlugins } from "../lib/mermaid";
 import { chartPlugins } from "../lib/chart";
+import { attachmentPlugins } from "../lib/attachment";
 import { codeBlockOptions } from "../lib/codeblock";
 
 import "@milkdown/kit/prose/view/style/prosemirror.css";
@@ -49,6 +50,10 @@ const { loading, get } = useEditor((root) => {
   // 否则 ```mermaid / ```chart 会先被当成普通代码块
   if (props.mermaid) for (const p of mermaidPlugins) editor.use(p as any);
   if (props.chart) for (const p of chartPlugins) editor.use(p as any);
+
+  // 文件附件卡片要在 commonmark 之前注册：解析器按 schema 节点顺序找第一个匹配的规则，
+  // 段落节点的优先级很高，后注册就轮不到附件卡去认领“独占一段的 docimg 链接”。
+  for (const p of attachmentPlugins) editor.use(p as any);
 
   editor.use(commonmark).use(gfm).use(history).use(clipboard).use(cursor).use(ddTaskList).use(listener);
 
@@ -164,9 +169,16 @@ function onLinkClick(ev: MouseEvent) {
   const a = (ev.target as HTMLElement | null)?.closest("a[href]") as HTMLAnchorElement | null;
   if (!a) return;
   const href = a.getAttribute("href") || "";
-  if (!/^(https?:|mailto:)/i.test(href)) return;
   const plain = app.mode !== "edit" || ev.ctrlKey || ev.metaKey;
   if (!plain) return;
+  const att = href.match(/^(?:docimg:\/\/@?|https?:\/\/docimg\.localhost\/att\/)([A-Za-z0-9_-]+)$/i);
+  if (att) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    openAttachment(`docimg://@${att[1]}`).catch(() => toast("这个附件打不开"));
+    return;
+  }
+  if (!/^(https?:|mailto:)/i.test(href)) return;
   ev.preventDefault();
   ev.stopPropagation();
   openUrl(href).catch(() => toast("这个链接打不开"));

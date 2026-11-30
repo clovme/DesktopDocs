@@ -250,6 +250,11 @@ export function insertMathBlock(latex = ""): boolean {
   return insertBlockNode("math_block", { value: latex });
 }
 
+/** 在光标处插入一个文件附件卡片（图片仍走 insertImage） */
+export function insertAttachmentBlock(id: string, name: string): boolean {
+  return insertBlockNode("attachment", { id, name });
+}
+
 export function insertMermaidBlock(code = ""): boolean {
   return insertBlockNode("mermaid_block", { value: code });
 }

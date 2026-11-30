@@ -888,3 +888,167 @@
     }
   }
 }
+
+/* ---------------- 正文里的文件附件卡片 ---------------- */
+.md-attachment-card {
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+
+  &:hover {
+    border-color: var(--line-2);
+    box-shadow: var(--shadow-1);
+  }
+
+  &.ProseMirror-selectednode {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px var(--brand-ring);
+  }
+}
+
+.md-att-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  min-height: 54px;
+}
+
+.md-att-ic {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 16px;
+  line-height: 1;
+
+  svg {
+    width: 19px;
+    height: 19px;
+    display: block;
+  }
+}
+
+.md-att-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+
+  b {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  span {
+    font-size: 10.5px;
+    color: var(--text-3);
+    letter-spacing: 0.02em;
+  }
+}
+
+.md-att-acts {
+  display: flex;
+  gap: 5px;
+  flex: none;
+
+  button {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--win);
+    color: var(--text-2);
+    font-size: 11px;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      border-color: var(--brand);
+      color: var(--brand);
+    }
+
+    &.on {
+      background: var(--brand-soft);
+      border-color: var(--brand-ring);
+      color: var(--brand);
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 0.55;
+    }
+  }
+}
+
+.md-att-preview {
+  display: none;
+  border-top: 1px solid var(--line);
+  background: var(--canvas-2);
+
+  &.open {
+    display: block;
+  }
+}
+
+.md-att-preview-state {
+  padding: 22px 14px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-align: center;
+
+  &.error {
+    color: var(--danger);
+  }
+}
+
+.md-att-pdf {
+  display: block;
+  width: 100%;
+  height: 480px;
+  border: 0;
+  background: var(--win);
+}
+
+.md-att-text-preview {
+  margin: 0;
+  padding: 14px 16px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+  background: var(--win);
+}
+
+.md-att-docx {
+  padding: 10px;
+  max-height: 480px;
+  overflow: auto;
+  background: var(--canvas-2);
+
+  .dd-docx-wrapper {
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: var(--win) !important;
+    box-shadow: var(--shadow-1);
+  }
+
+  .dd-docx {
+    margin: 0 !important;
+  }
+}

@@ -28,6 +28,7 @@
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-opener": "^2",
     "chart.js": "^4.6.2",
+    "docx-preview": "0.4.1",
     "katex": "^0.19.1",
     "mermaid": "^12.4.0",
     "remark-math": "6.0.0",

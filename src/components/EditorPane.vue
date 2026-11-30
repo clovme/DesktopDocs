@@ -258,6 +258,36 @@ async function insertImageFromDisk() {
   }
 }
 
+async function insertFilesFromDisk() {
+  if (!ensureEdit()) return;
+  const picked = await api.pickFiles();
+  if (!picked.length) return;
+  try {
+    const added = await api.importAttachments(picked);
+    await refreshAttachments();
+    let images = 0;
+    let files = 0;
+    for (const a of added) {
+      if (!a.id) continue;
+      const ok =
+        a.kind === "image"
+          ? el.insertImage(api.attachmentUrl(a.id), a.name)
+          : el.insertAttachmentBlock(a.id, a.name);
+      if (!ok) continue;
+      if (a.kind === "image") images++;
+      else files++;
+    }
+    if (images || files) {
+      const parts = [files ? `${files} 个文件` : "", images ? `${images} 张图片` : ""].filter(Boolean);
+      toast(`已插入${parts.join("、")}`);
+    } else {
+      toast("插入失败：编辑器未就绪");
+    }
+  } catch (e: any) {
+    toast(`插入附件失败：${e?.message ?? e}`);
+  }
+}
+
 /* 插入图片：先问一句「从哪来」——本机文件，还是附件库里已经有的那张 */
 const imgPop = reactive({ open: false, from: "" as "" | "disk" | "lib", q: "" });
 const imgThumbs = ref<Record<string, string>>({});
@@ -900,6 +930,9 @@ onBeforeUnmount(() => {
           @click="openImgPop($event)"
         >
           <Icon name="img" size="sm" />
+        </button>
+        <button class="icon-btn" title="插入文件附件（PDF / Word / 文本等）" @click="insertFilesFromDisk">
+          <Icon name="clip" size="sm" />
         </button>
         <button class="icon-btn" title="插入分隔线" @click="cmd(insertHrCommand)">
           <Icon name="hr" size="sm" />

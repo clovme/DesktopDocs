@@ -4,7 +4,9 @@ import Icon from "../components/Icon.vue";
 import {
   app,
   activeAttachment,
+  activeTab,
   askConfirm,
+  insertAttachmentIntoActiveDoc,
   openDoc,
   refreshAttachments,
   toast,
@@ -285,6 +287,16 @@ async function copyPath() {
   toast("引用已复制");
 }
 
+async function insertToDoc() {
+  const a = activeAttachment.value;
+  if (!a) return;
+  const ok = await insertAttachmentIntoActiveDoc(a);
+  if (!ok) return;
+  await refreshAttachments();
+  await loadGroups();
+  app.view = "workspace";
+}
+
 async function del() {
   const a = activeAttachment.value;
   if (!a) return;
@@ -547,6 +559,16 @@ async function purgeOrphans() {
         </div>
 
         <div class="att-acts">
+          <button
+            class="primary"
+            :disabled="!activeTab"
+            title="插到当前文档光标处；编辑器不在时接到文末"
+            @click="insertToDoc"
+          >
+            <Icon name="clip" size="sm" />
+            <b>插入当前文档</b>
+            <span>{{ activeTab ? `《${activeTab.title}》` : "先打开一篇文档" }}</span>
+          </button>
           <button @click="openAttachment(activeAttachment.rel)">
             <Icon name="eye" size="sm" />
             <b>打开原文件</b>
@@ -567,8 +589,9 @@ async function purgeOrphans() {
           <Icon name="info" size="sm" />
           <span>
             图片以 <b style="font-family: var(--mono)">&lt;id&gt;</b> 为名存放在数据文件夹的
-            <b style="font-family: var(--mono)">attachments/images/年/月/日</b> 下，库里只存路径；文档写作
-            <b style="font-family: var(--mono)">docimg://@id</b>，移动或改名都不会断链。删除文档时，只被它引用的附件会被一并清掉。
+            <b style="font-family: var(--mono)">attachments/images/年/月/日</b> 下，库里只存路径；正文里图片写
+            <b style="font-family: var(--mono)">![说明](docimg://@id)</b>，其他文件写
+            <b style="font-family: var(--mono)">[文件名](docimg://@id)</b>。图片按图片显示，其他文件显示成附件卡片。移动或改名都不会断链；删除文档时，只被它引用的附件会被一并清掉。
           </span>
         </div>
       </div>
