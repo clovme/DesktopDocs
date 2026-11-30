@@ -602,6 +602,41 @@ fn is_markdown(name: &str) -> bool {
     lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
+/// 解析单段 HTTP Range，返回闭区间 [start, end]。
+/// 只支持最常见的 bytes=start-end / start- / -suffix；多段 Range 不处理。
+fn parse_byte_range(raw: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(list) = raw.trim().strip_prefix("bytes=") else {
+        return Ok(None);
+    };
+    let Some(first) = list.split(',').next().map(str::trim) else {
+        return Err(());
+    };
+    let Some((a, b)) = first.split_once('-') else {
+        return Err(());
+    };
+    if a.is_empty() {
+        let n: u64 = b.parse().map_err(|_| ())?;
+        if n == 0 || total == 0 {
+            return Err(());
+        }
+        let start = total.saturating_sub(n);
+        return Ok(Some((start, total - 1)));
+    }
+    let start: u64 = a.parse().map_err(|_| ())?;
+    if start >= total {
+        return Err(());
+    }
+    let end = if b.is_empty() {
+        total - 1
+    } else {
+        b.parse::<u64>().map_err(|_| ())?.min(total - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok(Some((start, end)))
+}
+
 fn to_attachment(a: db::AttachRow) -> Attachment {
     to_attachment_refs(a, 0)
 }
@@ -2647,7 +2682,21 @@ pub fn run() {
             }
         })
         // 图片直连：docimg://@<id> 在 WebView 里走 http://docimg.localhost/att/<id>
+        // 视频播放器要边下边播 / 拖动进度，必须支持 HTTP Range（206），
+        // 否则 WebView 会倾向整段下载，卡住首帧和 seek。
         .register_uri_scheme_protocol("docimg", |ctx, req| {
+            // fetch/XHR 带 Range 头会先发 OPTIONS 预检；视频元素本身不预检，
+            // 但 mpegts.js 等脚本播放器走 XHR，需要这里放行 Range。
+            if req.method() == tauri::http::Method::OPTIONS {
+                return tauri::http::Response::builder()
+                    .status(204)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                    .header("Access-Control-Allow-Headers", "Range, Content-Type")
+                    .header("Access-Control-Max-Age", "86400")
+                    .body(Vec::new())
+                    .unwrap();
+            }
             let path = req.uri().path().trim_start_matches('/').to_string();
             let id = path
                 .rsplit('/')
@@ -2665,12 +2714,59 @@ pub fn run() {
                 })
             });
             match found {
-                Some((mime, bytes)) => tauri::http::Response::builder()
-                    .header("Content-Type", mime)
-                    .header("Access-Control-Allow-Origin", "*")
-                    .header("Cache-Control", "max-age=86400")
-                    .body(bytes)
-                    .unwrap(),
+                Some((mime, bytes)) => {
+                    let total = bytes.len() as u64;
+                    let method = req.method().clone();
+                    let range_header = req
+                        .headers()
+                        .get("range")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    let mut status = 200u16;
+                    let mut content_range: Option<String> = None;
+                    let mut body = bytes;
+
+                    if method != tauri::http::Method::HEAD {
+                        if let Some(raw) = range_header.as_deref() {
+                            match parse_byte_range(raw, total) {
+                                Ok(Some((s, e))) => {
+                                    status = 206;
+                                    content_range =
+                                        Some(format!("bytes {s}-{e}/{total}"));
+                                    body = body[s as usize..=e as usize].to_vec();
+                                }
+                                _ => {
+                                    status = 416;
+                                    content_range = Some(format!("bytes */{total}"));
+                                    body = Vec::new();
+                                }
+                            }
+                        }
+                    }
+
+                    let mut builder = tauri::http::Response::builder()
+                        .status(status)
+                        .header("Content-Type", mime)
+                        .header("Accept-Ranges", "bytes")
+                        .header("Access-Control-Allow-Origin", "*")
+                        .header(
+                            "Access-Control-Expose-Headers",
+                            "Content-Range, Content-Length, Accept-Ranges",
+                        )
+                        .header("Cache-Control", "max-age=86400")
+                        .header(
+                            "Content-Length",
+                            if method == tauri::http::Method::HEAD {
+                                total.to_string()
+                            } else {
+                                body.len().to_string()
+                            },
+                        );
+                    if let Some(cr) = content_range {
+                        builder = builder.header("Content-Range", cr);
+                    }
+                    builder.body(body).unwrap()
+                }
                 None => tauri::http::Response::builder()
                     .status(404)
                     .header("Content-Type", "text/plain; charset=utf-8")

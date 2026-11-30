@@ -4,6 +4,10 @@ import { languages } from "@codemirror/language-data";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 
+/** design/svg/向下.svg：代码块语言按钮的展开箭头 */
+const DOWN_ICON =
+  '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" aria-hidden="true"><path d="M17.418 6.109c0.272-0.268 0.709-0.268 0.979 0s0.271 0.701 0 0.969l-7.908 7.83c-0.27 0.268-0.707 0.268-0.979 0l-7.908-7.83c-0.27-0.268-0.27-0.701 0-0.969s0.709-0.268 0.979 0l7.419 7.141 7.418-7.141z"></path></svg>';
+
 /**
  * 代码块配色：整体沿用应用自带的深色代码卡，只把语法色提亮。
  * 目标不是复刻某个编辑器主题，而是让 Rust / TS / Python 这类常见代码
@@ -84,4 +88,7 @@ export const codeBlockOptions = {
   ],
   copyText: "复制代码",
   copyIcon: "",
+  expandIcon: DOWN_ICON,
+  searchPlaceholder: "搜索或输入语言，回车使用",
+  noResultText: "没有匹配项，回车直接使用输入值",
 };

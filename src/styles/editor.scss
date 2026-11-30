@@ -187,6 +187,28 @@
         outline-offset: 2px;
       }
 
+      /* 语言面板比代码块高时会被卡片的 overflow:hidden 切掉：
+         打开面板期间放开裁剪，并把上下圆角补回头部和代码区 */
+      &:has(.language-picker .list-wrapper) {
+        z-index: 5;
+        overflow: visible;
+
+        .language-picker {
+          /* Milkdown 把浮层定位到按钮左缘，靠近右侧栏时会被编辑区裁掉：
+             改为贴代码块右侧，整块面板留在可视区域内 */
+          left: auto !important;
+          right: 10px;
+        }
+
+        .tools {
+          border-radius: 11px 11px 0 0;
+        }
+
+        .codemirror-host {
+          border-radius: 0 0 11px 11px;
+        }
+      }
+
       .tools {
         position: relative;
         display: flex;
@@ -260,14 +282,16 @@
         transition: transform 0.16s ease;
 
         .milkdown-icon {
-          display: none;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
         }
 
-        &::after {
-          content: "⌄";
-          color: #7f7b91;
-          font-size: 11px;
-          line-height: 1;
+        svg {
+          display: block;
+          width: 11px;
+          height: 11px;
+          fill: currentColor;
         }
       }
 
@@ -358,6 +382,10 @@
           color: #e8e6f0;
           font-family: var(--mono);
           font-size: 11px;
+
+          &::placeholder {
+            color: #7c788e;
+          }
         }
 
         .clear-icon {
@@ -1019,6 +1047,55 @@
   height: 480px;
   border: 0;
   background: var(--win);
+}
+
+.md-att-html {
+  height: 420px;
+  background: #fff;
+}
+
+.md-att-video {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 190px;
+  padding: 10px;
+  background: #0d0c12;
+
+  video {
+    display: block;
+    width: 100%;
+    max-height: 440px;
+    border-radius: 8px;
+    background: #000;
+    object-fit: contain;
+    outline: none;
+    color-scheme: dark;
+  }
+
+  .md-att-video-error {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    color: #f0a0a8;
+    background: rgba(13, 12, 18, 0.92);
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .md-att-preview-state:not(.md-att-video-error) {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #9d99ad;
+    pointer-events: none;
+  }
 }
 
 .md-att-text-preview {

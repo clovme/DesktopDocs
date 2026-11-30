@@ -7,12 +7,46 @@
  *   [项目说明.pdf](docimg://@附件id)
  *
  * 这样导出的 Markdown 仍然是可读的链接，编辑器则把它识别成卡片。
- * 卡片支持预览（PDF / DOCX / TXT / Markdown）和“另存为”。
+ * 卡片支持预览（PDF / DOCX / TXT / Markdown / HTML）和“另存为”。
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import { app, toast } from "./store";
 import { attachmentUrl, fetchAttachmentBlob, saveAttachmentAs } from "./api";
+
+/** design/svg/document-file-html.svg：HTML 附件的 32×32 文件图标 */
+const HTML_ICON =
+  '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M19 13h10.006c1.654 0 2.994 1.343 2.994 2.999v7.002c0 1.657-1.341 2.999-2.994 2.999h-10.006v2.009c0 1.093-0.894 1.991-1.997 1.991h-15.005c-1.107 0-1.997-0.899-1.997-2.007v-22.985c0-1.109 0.897-2.007 2.003-2.007h10.997l6 7v3zM18 26h-12.006c-1.654 0-2.994-1.343-2.994-2.999v-7.002c0-1.657 1.341-2.999 2.994-2.999h12.006v-2h-4.002c-1.103 0-1.998-0.887-1.998-2.006v-4.994h-10.004c-0.55 0-0.996 0.455-0.996 0.995v23.009c0 0.55 0.455 0.995 1 0.995h15c0.552 0 1-0.445 1-0.993v-2.007zM13 4.5v4.491c0 0.557 0.451 1.009 0.997 1.009h3.703l-4.7-5.5zM6.007 14c-1.109 0-2.007 0.9-2.007 1.992v7.016c0 1.1 0.898 1.992 2.007 1.992h22.985c1.109 0 2.007-0.9 2.007-1.992v-7.016c0-1.1-0.898-1.992-2.007-1.992h-22.985zM29 22v1h-5v-7h1v6h4zM14 17v6h1v-6h2v-1h-5v1h2zM10 19v-3h1v7h-1v-3h-3v3h-1v-7h1v3h3zM20.5 19l-1.5-3h-1v7h1v-5l1 2h1l1-2v5h1v-7h-1l-1.5 3z"></path></svg>';
+
+/** 预览页白底，滚动条按应用自身 10px 细条样式来，去掉 Windows 原生箭头按钮 */
+const HTML_PREVIEW_CSS = `<style data-dd-preview-scrollbar>
+:root { color-scheme: light; }
+html, body {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, .26) transparent;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, .24);
+  border-radius: 8px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, .38);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-corner { background: transparent; }
+</style>`;
+
+function injectPreviewCss(html: string) {
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${HTML_PREVIEW_CSS}</head>`);
+  const doctype = html.match(/<!doctype[^>]*>/i);
+  if (doctype) return html.replace(doctype[0], `${doctype[0]}${HTML_PREVIEW_CSS}`);
+  return HTML_PREVIEW_CSS + html;
+}
 
 const EXT_KIND: Record<string, string> = {
   png: "image",
@@ -27,6 +61,8 @@ const EXT_KIND: Record<string, string> = {
   pdf: "pdf",
   doc: "doc",
   docx: "doc",
+  html: "html",
+  htm: "html",
   md: "doc",
   markdown: "doc",
   txt: "doc",
@@ -66,6 +102,7 @@ function fmtSize(n: number) {
 
 function labelOf(kind: string, name: string) {
   if (kind === "pdf") return "PDF";
+  if (kind === "html") return "HTML";
   if (kind === "doc") return extOf(name).toUpperCase() || "DOCUMENT";
   if (kind === "video") return "VIDEO";
   if (kind === "audio") return "AUDIO";
@@ -76,17 +113,20 @@ function labelOf(kind: string, name: string) {
 function iconName(kind: string) {
   if (kind === "image") return "img";
   if (kind === "video" || kind === "audio") return "film";
+  if (kind === "html") return "html";
   if (kind === "pdf" || kind === "doc") return "file";
   return "inbox";
 }
 
-type PreviewMode = "pdf" | "docx" | "text" | "none";
+type PreviewMode = "pdf" | "docx" | "text" | "html" | "video" | "none";
 
 function previewMode(name: string): PreviewMode {
   const ext = extOf(name);
   if (ext === "pdf") return "pdf";
   if (ext === "docx") return "docx";
+  if (ext === "html" || ext === "htm") return "html";
   if (ext === "txt" || ext === "md" || ext === "markdown") return "text";
+  if (kindOf(name) === "video") return "video";
   return "none";
 }
 
@@ -171,6 +211,11 @@ function iconEl(name: string) {
   const span = document.createElement("span");
   span.className = "md-att-ic";
   span.setAttribute("aria-hidden", "true");
+  if (name === "html") {
+    // 图标本身是 32×32 的 IcoMoon SVG，保留它自己的 viewBox
+    span.innerHTML = HTML_ICON;
+    return span;
+  }
   const paths = ICON_PATHS[name] ?? ICON_PATHS.inbox;
   span.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
   return span;
@@ -186,6 +231,7 @@ const view: NodeViewConstructor = (node, editorView) => {
   let previewOpen = false;
   let destroyed = false;
   let rendered = false;
+  let activeVideo: HTMLVideoElement | null = null;
 
   const head = document.createElement("div");
   head.className = "md-att-head";
@@ -219,7 +265,13 @@ const view: NodeViewConstructor = (node, editorView) => {
     previewBtn.textContent = previewOpen ? "收起" : pm === "none" ? "无法预览" : "预览";
     previewBtn.disabled = pm === "none";
     previewBtn.title =
-      pm === "none" ? "这种格式暂时不能在编辑器里预览，可以点“另存为”保存原文件" : "在编辑器里预览";
+      pm === "none"
+        ? "这种格式暂时不能在编辑器里预览，可以点“另存为”保存原文件"
+        : pm === "html"
+          ? "在编辑器里静态预览 HTML，脚本不会运行"
+          : pm === "video"
+            ? "在编辑器里边下边播，拖动进度只取需要的片段"
+            : "在编辑器里预览";
     previewBtn.classList.toggle("on", previewOpen);
   }
 
@@ -232,15 +284,59 @@ const view: NodeViewConstructor = (node, editorView) => {
     panel.classList.add("open");
     const state = document.createElement("div");
     state.className = "md-att-preview-state";
-    state.textContent = pm === "docx" ? "正在排版 Word 文档…" : "正在加载预览…";
+    state.textContent =
+      pm === "docx" ? "正在排版 Word 文档…" : pm === "video" ? "正在加载视频…" : "正在加载预览…";
     panel.appendChild(state);
 
     try {
+      if (pm === "video") {
+        // 交给 WebView 自己的媒体栈：preload=metadata 只先取头部，
+        // docimg 协议支持 Range 后，播放/拖动才会按需取后面的片段。
+        const wrap = document.createElement("div");
+        wrap.className = "md-att-video";
+        const video = document.createElement("video");
+        video.controls = true;
+        video.preload = "metadata";
+        video.playsInline = true;
+        video.setAttribute("aria-label", name);
+        const reveal = () => {
+          if (state.isConnected) state.remove();
+        };
+        video.addEventListener("loadedmetadata", reveal);
+        video.addEventListener("loadeddata", reveal);
+        video.addEventListener("error", () => {
+          if (destroyed) return;
+          state.className = "md-att-preview-state error md-att-video-error";
+          state.textContent = "这个视频的编码当前 WebView 播不了，可以点“另存为”用本地播放器打开";
+          if (!state.isConnected) wrap.appendChild(state);
+        });
+        video.src = attachmentUrl(id);
+        activeVideo = video;
+        wrap.append(video, state);
+        panel.appendChild(wrap);
+        video.load();
+        return;
+      }
       if (pm === "pdf") {
         const frame = document.createElement("iframe");
         frame.className = "md-att-pdf";
         frame.src = attachmentUrl(id);
         frame.title = name;
+        state.remove();
+        panel.appendChild(frame);
+        return;
+      }
+      if (pm === "html") {
+        // 附件库里 HTML 的 MIME 可能是 application/octet-stream，直接给 iframe URL 会被当成下载。
+        // 读到明文后用 srcdoc 交给沙箱 iframe，静态样式照常渲染，脚本不会执行。
+        const html = await (await fetch(attachmentUrl(id))).text();
+        if (destroyed) return;
+        const frame = document.createElement("iframe");
+        frame.className = "md-att-pdf md-att-html";
+        frame.title = name;
+        frame.setAttribute("sandbox", "");
+        frame.referrerPolicy = "no-referrer";
+        frame.srcdoc = injectPreviewCss(html);
         state.remove();
         panel.appendChild(frame);
         return;
@@ -283,9 +379,22 @@ const view: NodeViewConstructor = (node, editorView) => {
     }
   }
 
+  function stopActiveVideo() {
+    if (!activeVideo) return;
+    try {
+      activeVideo.pause();
+      activeVideo.removeAttribute("src");
+      activeVideo.load();
+    } catch {
+      /* 已经卸载的节点，忽略 */
+    }
+    activeVideo = null;
+  }
+
   function collapsePreview() {
     previewOpen = false;
     rendered = false;
+    stopActiveVideo();
     panel.innerHTML = "";
     panel.classList.remove("open");
     fillMeta();
@@ -343,6 +452,7 @@ const view: NodeViewConstructor = (node, editorView) => {
     ignoreMutation: () => true,
     destroy: () => {
       destroyed = true;
+      stopActiveVideo();
       dom.remove();
     },
   };

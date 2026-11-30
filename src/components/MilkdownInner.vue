@@ -11,7 +11,7 @@ import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, saveAttachmentAs } from "../lib/api";
 import { app, askConfirm, refreshAttachments, toast } from "../lib/store";
-import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
+import { setEditor, clearEditor, applyEditable, insertImage, getView } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
 import { mermaidPlugins } from "../lib/mermaid";
@@ -93,6 +93,7 @@ function onReady() {
   fixImages();
   bindPaste();
   bindLinks();
+  bindCodeLanguageInput();
 }
 
 /** 设置里的拼写检查落到 ProseMirror 的 contenteditable 上 */
@@ -206,6 +207,91 @@ function bindLinks() {
   linkBound = true;
 }
 
+/**
+ * 代码块语言：下拉列表里的搜索框同时当输入框用。
+ * 输入列表里没有的语言后按回车，直接把当前块的 language 属性改掉；
+ * 这样仍然沿用 Milkdown 自带的高亮和语言别名，不用自己维护一份语言表。
+ */
+let codeLanguageBound = false;
+
+function bindCodeLanguageInput() {
+  if (codeLanguageBound || !rootEl) return;
+  rootEl.addEventListener("keydown", onCodeLanguageKeydown, true);
+  codeLanguageBound = true;
+}
+
+function onCodeLanguageKeydown(e: KeyboardEvent) {
+  if (e.key !== "Enter" || e.isComposing) return;
+  const target = e.target as HTMLElement | null;
+  const input = target?.closest?.(".search-input") as HTMLInputElement | null;
+  if (!input) return;
+  const raw = (input.value ?? "").trim();
+  if (!raw) return;
+  const block = input.closest(".milkdown-code-block") as HTMLElement | null;
+  if (!block) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (setCodeBlockLanguage(block, raw)) {
+    setTimeout(() => {
+      const btn = block.querySelector<HTMLElement>(".language-button");
+      if (btn?.dataset.expanded === "true") btn.click();
+      else input.blur();
+    }, 0);
+  }
+}
+
+function setCodeBlockLanguage(block: HTMLElement, raw: string): boolean {
+  const view = getView();
+  if (!view || !view.editable) return false;
+  const cleaned = raw.replace(/[`\s]+/g, "").slice(0, 32);
+  if (!cleaned) return false;
+  // 这几个写法在界面上本来就显示成“Text”，落盘时也保持无语言标记
+  const language = /^(text|plaintext|plain|无)$/i.test(cleaned) ? "" : cleaned;
+
+  let pos = -1;
+  try {
+    pos = view.posAtDOM(block, 0);
+  } catch {
+    return false;
+  }
+
+  const nodeAt = (at: number) => {
+    try {
+      return view.state.doc.nodeAt(at);
+    } catch {
+      return null;
+    }
+  };
+
+  let start = -1;
+  let node: any = null;
+  if (nodeAt(pos)?.type?.name === "code_block") {
+    start = pos;
+    node = nodeAt(pos);
+  } else {
+    const $pos = view.state.doc.resolve(pos);
+    for (let d = $pos.depth; d > 0; d--) {
+      if ($pos.node(d).type.name === "code_block") {
+        start = $pos.before(d);
+        node = $pos.node(d);
+        break;
+      }
+    }
+  }
+  if (start < 0 || !node) return false;
+  if ((node.attrs.language ?? "") === language) return true;
+
+  try {
+    view.dispatch(
+      view.state.tr.setNodeMarkup(start, undefined, { ...node.attrs, language })
+    );
+    return true;
+  } catch (err) {
+    console.warn("[editor] set code language failed", err);
+    return false;
+  }
+}
+
 // 阅读/编辑切换时实时同步（不依赖外层事件）
 watch(
   () => app.mode,
@@ -216,9 +302,11 @@ onBeforeUnmount(() => {
   if (rootEl) {
     rootEl.removeEventListener("paste", onPaste, true);
     rootEl.removeEventListener("click", onLinkClick, true);
+    rootEl.removeEventListener("keydown", onCodeLanguageKeydown, true);
   }
   pasteBound = false;
   linkBound = false;
+  codeLanguageBound = false;
   if (lastEditor) clearEditor(lastEditor);
 });
 
