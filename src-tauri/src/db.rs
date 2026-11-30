@@ -32,7 +32,7 @@ const WELCOME_DOC: &str = r##"# 使用文档
 - `documents/`：正文。每篇文档按内部编号存成加密文件，不直接以 `.md` 明文落盘。
 - `attachments/`：附件原件，同样加密保存。
 - `.desktopdocs/`：数据库、搜索索引和设置。设置只有 `desktopdocs.cfg` 这一份。
-- `.desktopdocs/` 要等首次配置完成才会创建；配置前文件夹保持空的，Git 才能直接克隆进来。
+- `.desktopdocs/` 要等 Git 这一步选好数据文件夹之后才会创建；刚启动、还没选文件夹时保持空的，Git 才能直接克隆进来。
 - `README.md`：数据文件夹的说明文件。
 
 换电脑时，把整个数据文件夹复制走即可。不要只复制 `library.db`，正文和附件也要一起带上。
