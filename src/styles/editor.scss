@@ -55,6 +55,17 @@
       }
     }
 
+    /* Milkdown 把 Markdown 的单换行解析成 inline hardbreak（span 包一个空格），
+       这里把它变成一条零高度的块，才能真的断行；空行仍由段落间距表达 */
+    span[data-type="hardbreak"] {
+      display: block;
+      height: 0;
+      margin: 0;
+      padding: 0;
+      font-size: 0;
+      line-height: 0;
+    }
+
     strong {
       font-weight: 600;
     }
