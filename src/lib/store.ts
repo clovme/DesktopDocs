@@ -739,14 +739,6 @@ export async function switchVault(path: string) {
   }
 }
 
-/** 重新扫描目录与附件 */
-export async function rescanVault() {
-  await refreshTree();
-  app.stats = await api.vaultStats();
-  await refreshAttachments();
-  toast("已重新扫描");
-}
-
 /** 在资源管理器中打开 documents 文件夹 */
 export async function revealVault() {
   await api.openExternal("");

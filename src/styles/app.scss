@@ -209,21 +209,11 @@ textarea,
   }
 }
 
-.tb-vault-wrap {
-  position: relative;
-}
-
-.tb-vault {
-  .chev {
-    transform: rotate(90deg);
-    opacity: 0.5;
-  }
-
-  &.open {
-    border-color: var(--brand);
-    background: var(--brand-soft);
-    color: var(--brand);
-  }
+.tb-vault-only {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
 }
 
 .tb-menu {
