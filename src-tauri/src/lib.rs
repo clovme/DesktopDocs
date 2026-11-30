@@ -419,40 +419,19 @@ fn config_dir(app: &AppHandle) -> PathBuf {
 }
 
 fn settings_file(app: &AppHandle) -> PathBuf {
-    config_dir(app).join(settings_store::file_name())
+    // 设置只存数据文件夹一份：`.desktopdocs/desktopdocs.cfg`
+    // 数据位置固定是「文档/DesktopDocs」，不再往 AppData/Roaming 写第二份。
+    documents_dir(app)
+        .join(".desktopdocs")
+        .join(settings_store::file_name())
 }
 
-fn old_settings_files(app: &AppHandle) -> Vec<PathBuf> {
+/// 旧版放在 AppData/Roaming/DesktopDocs 的设置文件；升级时读一次、迁走后就删掉
+fn legacy_settings_files(app: &AppHandle) -> Vec<PathBuf> {
     let dir = config_dir(app);
-    settings_store::old_file_names()
-        .iter()
-        .map(|name| dir.join(name))
-        .collect()
-}
-
-/// 设置同时往数据文件夹里放一份：`.desktopdocs/desktopdocs.cfg`
-/// 换机器 / 整体拷走数据文件夹时，外观与扩展开关能跟着走。
-fn vault_settings_file(s: &Settings) -> Option<PathBuf> {
-    let root = s.vault_path.trim();
-    if root.is_empty() {
-        return None;
-    }
-    Some(
-        Path::new(root)
-            .join(".desktopdocs")
-            .join(settings_store::file_name()),
-    )
-}
-
-fn old_vault_settings_files(s: &Settings) -> Vec<PathBuf> {
-    let root = s.vault_path.trim();
-    if root.is_empty() {
-        return Vec::new();
-    }
-    settings_store::old_file_names()
-        .iter()
-        .map(|name| Path::new(root).join(".desktopdocs").join(name))
-        .collect()
+    let mut out = vec![dir.join(settings_store::file_name())];
+    out.extend(settings_store::old_file_names().iter().map(|name| dir.join(name)));
+    out
 }
 
 /// 新格式解不开时尝试旧 JSON；都不行就返回 None
@@ -472,8 +451,8 @@ fn read_settings(app: &AppHandle) -> Settings {
         }
     }
 
-    // 老版本留下的设置文件：读出来后立刻转成 desktopdocs.cfg 并删掉旧文件
-    for old in old_settings_files(app) {
+    // 旧版 AppData 设置：读出来后立刻迁到数据文件夹，并删掉旧文件
+    for old in legacy_settings_files(app) {
         if let Ok(bytes) = fs::read(&old) {
             if let Some(s) = decode_settings(&bytes) {
                 let _ = write_settings(app, &s);
@@ -493,29 +472,28 @@ fn remove_legacy_settings(file: &Path) {
     }
 }
 
+fn cleanup_legacy_config_dir(app: &AppHandle) {
+    let dir = config_dir(app);
+    if dir == Path::new(".") {
+        return;
+    }
+    if let Ok(mut entries) = fs::read_dir(&dir) {
+        if entries.next().is_none() {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+}
+
 fn write_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
     let plain = Zeroizing::new(serde_json::to_vec(s).map_err(|e| e.to_string())?);
     let body = settings_store::seal(&plain)?;
 
     docfile::write_atomic(&settings_file(app), &body)?;
-    for old in old_settings_files(app) {
+    // 升级后只保留数据文件夹这一份，AppData 里的旧设置清掉
+    for old in legacy_settings_files(app) {
         remove_legacy_settings(&old);
     }
-
-    // 数据文件夹里也留一份；这里失败不阻断主设置保存
-    if let Some(file) = vault_settings_file(s) {
-        if let Some(parent) = file.parent() {
-            if fs::create_dir_all(parent).is_ok() {
-                if let Err(e) = docfile::write_atomic(&file, &body) {
-                    eprintln!("写入数据文件夹设置失败：{e}");
-                } else {
-                    for old in old_vault_settings_files(s) {
-                        remove_legacy_settings(&old);
-                    }
-                }
-            }
-        }
-    }
+    cleanup_legacy_config_dir(app);
     Ok(())
 }
 
