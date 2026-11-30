@@ -489,6 +489,7 @@ pub fn mime_of(name: &str) -> &'static str {
         "m4a" => "audio/mp4",
         "flac" => "audio/flac",
         "ogg" => "audio/ogg",
+        "aac" => "audio/aac",
         "pdf" => "application/pdf",
         "txt" | "md" | "markdown" => "text/plain; charset=utf-8",
         "doc" => "application/msword",

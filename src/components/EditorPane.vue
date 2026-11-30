@@ -366,7 +366,8 @@ function extLabel(name: string) {
 
 function fileIcon(kind: string, name = "") {
   if (name.toLowerCase().endsWith(".docx")) return "word";
-  if (kind === "video" || kind === "audio") return "film";
+  if (kind === "audio") return "music";
+  if (kind === "video") return "film";
   if (kind === "pdf" || kind === "doc") return "file";
   return "clip";
 }

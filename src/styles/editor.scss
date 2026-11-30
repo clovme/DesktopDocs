@@ -1104,6 +1104,50 @@ body.dd-att-dragging {
   }
 }
 
+.md-att-audio {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px 15px;
+
+  .md-att-audio-time {
+    min-width: 38px;
+    color: var(--text-3);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  .md-att-audio-bar {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    height: 18px;
+    cursor: pointer;
+
+    &::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--line);
+    }
+
+    i {
+      position: relative;
+      display: block;
+      width: 0;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--brand);
+      transition: width 0.1s linear;
+    }
+  }
+}
+
 .md-att-pdf {
   display: block;
   width: 100%;

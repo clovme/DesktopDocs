@@ -103,6 +103,134 @@ function fmtSize(n: number) {
   return `${n} B`;
 }
 
+function fmtClock(sec: number) {
+  if (!Number.isFinite(sec) || sec <= 0) return "0:00";
+  const s = Math.floor(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+/** 音频播放器：mp3/m4a/wav 等直接交给 <audio>；裸 AAC（ADTS）WebView 不认，
+ * 但 Web Audio 能解码，用 AudioBufferSourceNode 模拟同一套播放接口。 */
+type AudioDeck = {
+  readonly duration: number;
+  currentTime: number;
+  readonly ended: boolean;
+  readonly playing: boolean;
+  play: () => Promise<void>;
+  pause: () => void;
+  destroy: () => void;
+};
+
+function nativeAudioDeck(audio: HTMLAudioElement): AudioDeck {
+  return {
+    get duration() {
+      return audio.duration;
+    },
+    get currentTime() {
+      return audio.currentTime;
+    },
+    set currentTime(v: number) {
+      audio.currentTime = v;
+    },
+    get ended() {
+      return audio.ended;
+    },
+    get playing() {
+      return !audio.paused && !audio.ended;
+    },
+    play: () => audio.play(),
+    pause: () => audio.pause(),
+    destroy: () => {
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    },
+  };
+}
+
+function bufferAudioDeck(ctx: AudioContext, buffer: AudioBuffer, notify: () => void): AudioDeck {
+  let offset = 0;
+  let startedAt = 0;
+  let playing = false;
+  let ended = false;
+  let source: AudioBufferSourceNode | null = null;
+
+  const startSource = () => {
+    const s = ctx.createBufferSource();
+    s.buffer = buffer;
+    s.connect(ctx.destination);
+    source = s;
+    startedAt = ctx.currentTime;
+    playing = true;
+    s.onended = () => {
+      if (s !== source) return;
+      source = null;
+      playing = false;
+      ended = true;
+      offset = buffer.duration;
+      notify();
+    };
+    s.start(0, Math.max(0, offset));
+  };
+
+  const deck: AudioDeck = {
+    get duration() {
+      return buffer.duration;
+    },
+    get currentTime() {
+      if (ended) return buffer.duration;
+      const live = playing ? offset + (ctx.currentTime - startedAt) : offset;
+      return Math.min(buffer.duration, Math.max(0, live));
+    },
+    set currentTime(v: number) {
+      const wasPlaying = playing;
+      if (wasPlaying) deck.pause();
+      offset = Math.min(buffer.duration, Math.max(0, v));
+      ended = offset >= buffer.duration;
+      if (wasPlaying && !ended) void deck.play();
+      notify();
+    },
+    get ended() {
+      return ended;
+    },
+    get playing() {
+      return playing;
+    },
+    async play() {
+      if (playing) return;
+      if (ended || offset >= buffer.duration) {
+        offset = 0;
+        ended = false;
+      }
+      await ctx.resume();
+      startSource();
+      notify();
+    },
+    pause() {
+      if (!playing) return;
+      offset = deck.currentTime;
+      playing = false;
+      const s = source;
+      source = null;
+      try {
+        s?.stop();
+      } catch {
+        /* 已经停止 */
+      }
+      notify();
+    },
+    destroy() {
+      deck.pause();
+      void ctx.close();
+    },
+  };
+  return deck;
+}
+
 function labelOf(kind: string, name: string) {
   if (kind === "pdf") return "PDF";
   if (kind === "html") return "HTML";
@@ -116,13 +244,14 @@ function labelOf(kind: string, name: string) {
 function iconName(kind: string, name = "") {
   if (extOf(name) === "docx") return "docx";
   if (kind === "image") return "img";
-  if (kind === "video" || kind === "audio") return "film";
+  if (kind === "audio") return "music";
+  if (kind === "video") return "film";
   if (kind === "html") return "html";
   if (kind === "pdf" || kind === "doc") return "file";
   return "inbox";
 }
 
-type PreviewMode = "pdf" | "docx" | "text" | "html" | "video" | "none";
+type PreviewMode = "pdf" | "docx" | "text" | "html" | "video" | "audio" | "none";
 
 function previewMode(name: string): PreviewMode {
   const ext = extOf(name);
@@ -131,6 +260,7 @@ function previewMode(name: string): PreviewMode {
   if (ext === "html" || ext === "htm") return "html";
   if (ext === "txt" || ext === "md" || ext === "markdown") return "text";
   if (kindOf(name) === "video") return "video";
+  if (kindOf(name) === "audio") return "audio";
   return "none";
 }
 
@@ -210,6 +340,8 @@ const ICON_PATHS: Record<string, string> = {
     '<path d="M6.5 3.5h8l4.5 4.5v12.5a1 1 0 0 1-1 1H6.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M14.5 3.5v4.5H19"/><path d="M8.6 11.2l1.8 5.4 1.9-3.6 1.9 3.6 1.8-5.4"/>',
   film:
     '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M10 9.2l4.6 2.8-4.6 2.8Z"/><path d="M8 2.8v2.2M16 2.8v2.2"/>',
+  music:
+    '<path d="M9 19.4V7.2l11-2.1v10.8"/><circle cx="6.4" cy="19.6" r="2.7" fill="currentColor" stroke="none"/><circle cx="17.4" cy="15.8" r="2.7" fill="currentColor" stroke="none"/>',
   inbox:
     '<path d="M4 8.5l2.2-4h11.6L20 8.5v8a1.5 1.5 0 0 1-1.5 1.5H5.5A1.5 1.5 0 0 1 4 16.5z"/><path d="M4 12.5h4l1.5 2.5h5l1.5-2.5H20"/>',
 };
@@ -241,6 +373,10 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   let renderSeq = 0;
   let activeVideo: HTMLVideoElement | null = null;
   let activeTs: { destroy: () => void } | null = null;
+  let activeDeck: AudioDeck | null = null;
+  let audioPlaying = false;
+  let audioStatus: HTMLElement | null = null;
+  let audioRaf = 0;
 
   const head = document.createElement("div");
   head.className = "md-att-head";
@@ -277,7 +413,16 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     const kind = a?.kind ?? kindOf(name);
     meta.textContent = `${labelOf(kind, name)}${a ? ` · ${fmtSize(a.size)}` : ""}`;
     const pm = previewMode(name);
-    previewBtn.textContent = previewOpen ? "收起" : pm === "none" ? "无法预览" : "预览";
+    previewBtn.textContent =
+      pm === "audio"
+        ? audioPlaying
+          ? "暂停"
+          : "播放"
+        : previewOpen
+          ? "收起"
+          : pm === "none"
+            ? "无法预览"
+            : "预览";
     previewBtn.disabled = pm === "none";
     previewBtn.title =
       pm === "none"
@@ -286,8 +431,40 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
           ? "在编辑器里静态预览 HTML，脚本不会运行"
           : pm === "video"
             ? "在编辑器里边下边播，拖动进度只取需要的片段"
-            : "在编辑器里预览";
-    previewBtn.classList.toggle("on", previewOpen);
+            : pm === "audio"
+              ? audioPlaying
+                ? "暂停音频"
+                : "播放音频"
+              : "在编辑器里预览";
+    previewBtn.classList.toggle("on", pm === "audio" ? audioPlaying : previewOpen);
+  }
+
+  function playAudio() {
+    const a = activeDeck;
+    if (!a) return;
+    if (a.ended || (Number.isFinite(a.duration) && a.currentTime >= a.duration - 0.05)) {
+      a.currentTime = 0;
+    }
+    audioPlaying = true;
+    fillMeta();
+    a.play()
+      .then(() => {
+        if (destroyed || a !== activeDeck) return;
+        audioStatus?.remove();
+      })
+      .catch((e: any) => {
+        if (destroyed || a !== activeDeck) return;
+        audioPlaying = false;
+        fillMeta();
+        const st = audioStatus;
+        if (!st) return;
+        st.className = "md-att-preview-state error";
+        st.textContent =
+          e?.name === "NotAllowedError"
+            ? "浏览器拦了自动播放，请再点一次“播放”"
+            : `音频播放失败：${e?.message ?? e}`;
+        if (!st.isConnected) panel.prepend(st);
+      });
   }
 
   async function renderPreview() {
@@ -301,7 +478,13 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     const state = document.createElement("div");
     state.className = "md-att-preview-state";
     state.textContent =
-      pm === "docx" ? "正在排版 Word 文档…" : pm === "video" ? "正在加载视频…" : "正在加载预览…";
+      pm === "docx"
+        ? "正在排版 Word 文档…"
+        : pm === "video"
+          ? "正在加载视频…"
+          : pm === "audio"
+            ? "正在加载音频…"
+            : "正在加载预览…";
     panel.appendChild(state);
 
     // 先把附件在后台线程解密进缓存。docimg 协议只负责内存切片，
@@ -388,6 +571,137 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
         video.load();
         return;
       }
+      if (pm === "audio") {
+        const wrap = document.createElement("div");
+        wrap.className = "md-att-audio";
+        const cur = document.createElement("span");
+        cur.className = "md-att-audio-time";
+        cur.textContent = "0:00";
+        const total = document.createElement("span");
+        total.className = "md-att-audio-time";
+        total.textContent = "0:00";
+        const bar = document.createElement("div");
+        bar.className = "md-att-audio-bar";
+        bar.title = "点击进度条跳转";
+        const fill = document.createElement("i");
+        bar.appendChild(fill);
+        wrap.append(cur, bar, total);
+        panel.appendChild(wrap);
+        audioStatus = state;
+
+        const paint = () => {
+          const deck = activeDeck;
+          if (!deck || destroyed) return;
+          const dur = Number.isFinite(deck.duration) ? deck.duration : 0;
+          const pos = Math.min(deck.currentTime, dur || deck.currentTime);
+          cur.textContent = fmtClock(pos);
+          total.textContent = fmtClock(dur);
+          fill.style.width = `${dur > 0 ? Math.min(100, (pos / dur) * 100) : 0}%`;
+        };
+
+        bar.addEventListener("pointerdown", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const deck = activeDeck;
+          if (!deck || !Number.isFinite(deck.duration) || deck.duration <= 0) return;
+          const rect = bar.getBoundingClientRect();
+          const ratio = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+          deck.currentTime = ratio * deck.duration;
+          paint();
+        });
+
+        const ext = extOf(name);
+        if (ext === "aac") {
+          // WebView 的 <audio> 不认裸 AAC(ADTS)，Web Audio 能解码。
+          try {
+            const bytes = await (await fetch(attachmentUrl(id))).arrayBuffer();
+            if (destroyed || !previewOpen || seq !== renderSeq) return;
+            const ctx = new AudioContext();
+            let decoded: AudioBuffer;
+            try {
+              decoded = await ctx.decodeAudioData(bytes);
+            } catch (e) {
+              await ctx.close();
+              throw e;
+            }
+            if (destroyed || !previewOpen || seq !== renderSeq) {
+              await ctx.close();
+              return;
+            }
+            let deck: AudioDeck;
+            const tick = () => {
+              audioRaf = 0;
+              if (destroyed || deck !== activeDeck) return;
+              paint();
+              if (deck.playing) audioRaf = requestAnimationFrame(tick);
+            };
+            deck = bufferAudioDeck(ctx, decoded, () => {
+              if (destroyed || deck !== activeDeck) return;
+              audioPlaying = deck.playing;
+              paint();
+              fillMeta();
+              if (deck.playing && !audioRaf) audioRaf = requestAnimationFrame(tick);
+            });
+            activeDeck = deck;
+            state.remove();
+            paint();
+            playAudio();
+          } catch (e: any) {
+            if (destroyed || !previewOpen || seq !== renderSeq) return;
+            audioPlaying = false;
+            fillMeta();
+            state.className = "md-att-preview-state error";
+            state.textContent = `AAC 录音解码失败：${e?.message ?? e}`;
+            if (!state.isConnected) panel.prepend(state);
+          }
+          return;
+        }
+
+        const audio = new Audio();
+        audio.preload = "metadata";
+        audio.src = attachmentUrl(id);
+        const deck = nativeAudioDeck(audio);
+        activeDeck = deck;
+
+        audio.addEventListener("loadedmetadata", () => {
+          state.remove();
+          paint();
+        });
+        audio.addEventListener("durationchange", paint);
+        audio.addEventListener("timeupdate", paint);
+        audio.addEventListener("canplay", () => {
+          state.remove();
+          paint();
+        });
+        audio.addEventListener("play", () => {
+          if (activeDeck !== deck) return;
+          audioPlaying = true;
+          state.remove();
+          fillMeta();
+        });
+        audio.addEventListener("pause", () => {
+          if (activeDeck !== deck) return;
+          audioPlaying = false;
+          fillMeta();
+        });
+        audio.addEventListener("ended", () => {
+          if (activeDeck !== deck) return;
+          audioPlaying = false;
+          paint();
+          fillMeta();
+        });
+        audio.addEventListener("error", () => {
+          if (destroyed || activeDeck !== deck) return;
+          audioPlaying = false;
+          fillMeta();
+          state.className = "md-att-preview-state error";
+          state.textContent = "音频加载失败，可能是编码不被 WebView 支持";
+          if (!state.isConnected) panel.prepend(state);
+        });
+        audio.load();
+        playAudio();
+        return;
+      }
       if (pm === "pdf") {
         const frame = document.createElement("iframe");
         frame.className = "md-att-pdf";
@@ -470,11 +784,29 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     activeVideo = null;
   }
 
+  function stopActiveAudio() {
+    const a = activeDeck;
+    activeDeck = null;
+    audioPlaying = false;
+    audioStatus = null;
+    if (audioRaf) {
+      cancelAnimationFrame(audioRaf);
+      audioRaf = 0;
+    }
+    if (!a) return;
+    try {
+      a.destroy();
+    } catch {
+      /* 已经卸载的音频，忽略 */
+    }
+  }
+
   function collapsePreview() {
     previewOpen = false;
     rendered = false;
     renderSeq++;
     stopActiveVideo();
+    stopActiveAudio();
     panel.innerHTML = "";
     panel.classList.remove("open");
     fillMeta();
@@ -483,7 +815,24 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   previewBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    if (previewMode(name) === "none") return;
+    const pm = previewMode(name);
+    if (pm === "none") return;
+    if (pm === "audio") {
+      if (!activeDeck) {
+        previewOpen = true;
+        fillMeta();
+        void renderPreview();
+        return;
+      }
+      if (audioPlaying) {
+        audioPlaying = false;
+        activeDeck.pause();
+        fillMeta();
+      } else {
+        playAudio();
+      }
+      return;
+    }
     previewOpen = !previewOpen;
     fillMeta();
     if (previewOpen) void renderPreview();
@@ -675,6 +1024,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
       destroyed = true;
       cleanupDrag();
       stopActiveVideo();
+      stopActiveAudio();
       dom.remove();
     },
   };
