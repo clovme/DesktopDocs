@@ -627,12 +627,44 @@ fn ensure_search_key(conn: &Connection) -> Result<Vec<u8>, String> {
     Ok(key)
 }
 
-/// 独立索引库放在数据文件夹的专用目录里；只存哈希词与文档指纹
-fn open_search_index(vault: &Path) -> Result<Connection, String> {
-    let dir = vault.join(".desktopdocs").join("index");
-    fs::create_dir_all(&dir).map_err(|e| format!("创建索引目录失败：{e}"))?;
-    let path = dir.join("search.db");
-    let conn = Connection::open(&path).map_err(|e| format!("打开索引库失败：{e}"))?;
+/// 索引文件是可重建缓存，换密钥或明文/密文格式不兼容时直接丢掉重来
+fn remove_index_files(path: &Path) {
+    let _ = fs::remove_file(path);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = fs::remove_file(format!("{}{suffix}", path.to_string_lossy()));
+    }
+}
+
+/// 索引库自己的 32 字节随机密钥，存在主库 meta 里：
+/// 主库加密后它跟着受 SQLCipher 保护，索引文件单独拷走打不开。
+#[cfg(feature = "sqlcipher")]
+fn ensure_index_db_key(conn: &Connection) -> Result<Zeroizing<String>, String> {
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT v FROM meta WHERE k = 'search_index_db_key'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("读取索引库密钥失败：{e}"))?;
+    if let Some(hex) = saved {
+        if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(Zeroizing::new(hex.to_ascii_lowercase()));
+        }
+    }
+    let key = [docfile::new_salt(), docfile::new_salt()].concat();
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    conn.execute(
+        "INSERT INTO meta(k, v) VALUES('search_index_db_key', ?1)
+         ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        params![hex],
+    )
+    .map_err(|e| format!("保存索引库密钥失败：{e}"))?;
+    Ok(Zeroizing::new(hex))
+}
+
+/// 设置索引库连接参数并建表；密钥不对时这里会失败
+fn prepare_search_index(conn: Connection) -> Result<Connection, String> {
     let _: String = conn
         .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
         .unwrap_or_default();
@@ -649,6 +681,50 @@ fn open_search_index(vault: &Path) -> Result<Connection, String> {
         );
     }
     Ok(conn)
+}
+
+/// 独立索引库放在主库旁边的 index 目录里；只存哈希词与文档指纹
+fn open_search_index(index_dir: &Path, meta: &Connection) -> Result<Connection, String> {
+    fs::create_dir_all(index_dir).map_err(|e| format!("创建索引目录失败：{e}"))?;
+    let path = index_dir.join("search.db");
+
+    #[cfg(feature = "sqlcipher")]
+    {
+        let key = ensure_index_db_key(meta)?;
+        // 旧版留下的明文索引：直接丢掉，让后台按指纹重建为密文索引
+        if path.exists() && is_plain_db(&path) {
+            remove_index_files(&path);
+        }
+        let pragma_key = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", key.as_str()));
+        let mut last_err = String::new();
+        // 索引是可重建缓存：密钥对不上（比如手工换过 key）就删掉，用当前密钥重建
+        for _ in 0..2 {
+            let conn = Connection::open(&path).map_err(|e| format!("打开索引库失败：{e}"))?;
+            if let Err(e) = conn.execute_batch(&pragma_key) {
+                last_err = format!("设置索引库密钥失败：{e}");
+                drop(conn);
+                remove_index_files(&path);
+                continue;
+            }
+            match prepare_search_index(conn) {
+                Ok(conn) => return Ok(conn),
+                Err(e) => last_err = e,
+            }
+            remove_index_files(&path);
+        }
+        return Err(last_err);
+    }
+
+    #[cfg(not(feature = "sqlcipher"))]
+    {
+        let _ = meta;
+        // 加密构建留下的密文索引在普通构建里打不开；索引可重建，直接换回明文
+        if std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) && !is_plain_db(&path) {
+            remove_index_files(&path);
+        }
+        let conn = Connection::open(&path).map_err(|e| format!("打开索引库失败：{e}"))?;
+        prepare_search_index(conn)
+    }
 }
 
 impl Library {
@@ -885,7 +961,11 @@ impl Library {
             let _ = conn.execute("ALTER TABLE attachments ADD COLUMN ext TEXT NOT NULL DEFAULT ''", []);
         }
         let search_key = ensure_search_key(&conn)?;
-        let index = open_search_index(&vault)?;
+        let index_dir = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("index");
+        let index = open_search_index(&index_dir, &conn)?;
         let lib = Self {
             conn,
             index,
@@ -2524,7 +2604,7 @@ mod crypto_tests {
         let dir = std::env::temp_dir().join(format!("dd-crypto-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("library.db");
+        let p = dir.join("vault").join(".desktopdocs").join("library.db");
 
         // 1) 先造一个明文库
         {
@@ -2550,6 +2630,55 @@ mod crypto_tests {
         // 5) 正确密钥可以再次打开
         let lib = Library::open_with_pass(&p, KEY).unwrap();
         assert_eq!(lib.doc_count(), 1);
+        assert_eq!(
+            lib.search_docs("明文", 10).unwrap().hits.len(),
+            1,
+            "主库转成密文后，独立索引仍应能用库内密钥打开"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_survives_main_db_rekey_and_decrypt() {
+        let dir = std::env::temp_dir().join(format!("dd-idx-rekey-{}", now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("vault").join(".desktopdocs").join("library.db");
+        let index_path = dir
+            .join("vault")
+            .join(".desktopdocs")
+            .join("index")
+            .join("search.db");
+
+        {
+            let lib = Library::open(&p).unwrap();
+            lib.put_doc("a.md", "# 混沌\n\n索引要跟着主库换密码").unwrap();
+            assert_eq!(lib.search_docs("混沌", 10).unwrap().hits.len(), 1);
+            assert!(!is_plain_db(&index_path), "加密构建下索引库本身也要是密文");
+        }
+
+        // 主库加密
+        {
+            let lib = Library::open_with_pass(&p, KEY).unwrap();
+            assert_eq!(lib.search_docs("混沌", 10).unwrap().hits.len(), 1);
+        }
+        convert_file(&p, Some(KEY), Some(WRONG)).unwrap();
+        {
+            let lib = Library::open_with_pass(&p, WRONG).unwrap();
+            assert_eq!(
+                lib.search_docs("混沌", 10).unwrap().hits.len(),
+                1,
+                "主库换密码后索引不该失效"
+            );
+        }
+
+        // 主库转回明文：索引仍保持密文，靠主库 meta 里的独立密钥打开
+        convert_file(&p, Some(WRONG), None).unwrap();
+        {
+            let lib = Library::open(&p).unwrap();
+            assert_eq!(lib.search_docs("混沌", 10).unwrap().hits.len(), 1);
+            assert!(!is_plain_db(&index_path), "清了主库密码也不该把索引转回明文");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2829,6 +2958,17 @@ mod search_tests {
             !raw.windows("混沌".len()).any(|w| w == "混沌".as_bytes()),
             "索引文件里不应出现正文原词"
         );
+        #[cfg(feature = "sqlcipher")]
+        {
+            assert!(!is_plain_db(&index_file), "索引库文件头应已加密");
+            let plain = Connection::open(&index_file).unwrap();
+            assert!(
+                plain
+                    .query_row("SELECT count(*) FROM indexed_docs", [], |r| r.get::<_, i64>(0))
+                    .is_err(),
+                "不带密钥不应能打开索引库"
+            );
+        }
         let main_fts: i64 = lib
             .conn
             .query_row(

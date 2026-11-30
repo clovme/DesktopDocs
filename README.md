@@ -63,7 +63,7 @@ pnpm tauri:dev:secure   # 加密版开发运行（编译 SQLCipher + OpenSSL，�
 <数据文件夹>/
   .desktopdocs/
     library.db      SQLite：目录树、文档元信息（id / salt / 大小 / 标签 / 正文指纹）、附件元信息（id / salt / 扩展名 / 路径）、草稿缓存、安全记录（数据库密码开启后为 SQLCipher 密文）
-    index/search.db 全文倒排索引（独立索引库；只存每库密钥 HMAC 后的词与位置、doc id 和指纹，不含正文/标题/路径原文）
+    index/search.db 全文倒排索引（独立索引库；加密构建下整库 SQLCipher 加密，密钥存在主库 meta；词项另做 HMAC，不含正文/标题/路径原文）
     cache/          打开附件时导出的临时副本
   documents/<文件夹>/<文档id>.dd       正文密文，一篇一个文件，文件名就是 16 位 NanoID
   attachments/images/YYYY/MM/DD/<附件id>   附件密文，文件名是附件 id，按入库日期分目录
@@ -73,7 +73,7 @@ pnpm tauri:dev:secure   # 加密版开发运行（编译 SQLCipher + OpenSSL，�
 
 - 密钥与数据库密码完全解耦：换数据库密码只换库，一个正文文件都不用重写；反过来，文件改名、文件夹搬家、文档标题改动都不影响解密，因为 id 和 salt 只存在库里
 - 库里 `docs.content` 永远是空串，老库首次打开自动把正文搬成 `.dd`，搬完 `VACUUM` 把空页还给文件系统（这台机器 9 篇老文档，`library.db` 连同 `-wal` 从 1.4 MB 降到 52 KB）
-- 正文不再是能用外部编辑器直接改的明文 md；要可读的 Markdown 就走导出。每次保存写整文件（先写 `.tmp` 再 rename，断电不会留半截）。**搜索不扫全库正文**：全文索引放在独立文件 `.desktopdocs/index/search.db`，词项用主库里保存的随机密钥做 HMAC，先出候选，再只解密命中的几篇正文拼摘要
+- 正文不再是能用外部编辑器直接改的明文 md；要可读的 Markdown 就走导出。每次保存写整文件（先写 `.tmp` 再 rename，断电不会留半截）。**搜索不扫全库正文**：全文索引放在独立文件 `.desktopdocs/index/search.db`，加密构建下整个索引库再套一层 SQLCipher（独立随机密钥存在主库 `meta`，主库加密后随主库受保护），词项另外用 HMAC 哈希；先出候选，再只解密命中的几篇正文拼摘要
 
 附件同理：`attachments.salt` 派生密钥，域换成 `att`，文件内容同样是 `nonce ‖ 密文 + tag`；`attachments.ext` 记扩展名（如 `.png`），导出时据此还原正确文件名。库里只存 `id / 名称 / MIME / 扩展名 / 大小 / 相对路径`。
 
