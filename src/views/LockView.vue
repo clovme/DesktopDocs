@@ -202,7 +202,7 @@ async function doForgot() {
             autofocus
             @keyup.enter="doDb"
           />
-          <button class="eye" @click="showDb = !showDb">
+          <button type="button" tabindex="-1" class="eye" @click="showDb = !showDb">
             <Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" />
           </button>
         </div>
@@ -234,7 +234,7 @@ async function doForgot() {
           autofocus
           @keyup.enter="doUnlock"
         />
-        <button class="eye" @click="show = !show">
+        <button type="button" tabindex="-1" class="eye" @click="show = !show">
           <Icon :name="show ? 'eyeOff' : 'eye'" size="sm" />
         </button>
       </div>
@@ -265,7 +265,7 @@ async function doForgot() {
           placeholder="新的访问密码（至少 8 位）"
           @keyup.enter="doForgot"
         />
-        <button class="eye" @click="showNew = !showNew">
+        <button type="button" tabindex="-1" class="eye" @click="showNew = !showNew">
           <Icon :name="showNew ? 'eyeOff' : 'eye'" size="sm" />
         </button>
       </div>
@@ -291,18 +291,18 @@ async function doForgot() {
       </p>
       <div class="lfield">
         <input v-model="pwd" :type="show ? 'text' : 'password'" placeholder="访问密码（至少 8 位）" @keyup.enter="doSetup" />
-        <button class="eye" @click="show = !show"><Icon :name="show ? 'eyeOff' : 'eye'" size="sm" /></button>
+        <button type="button" tabindex="-1" class="eye" @click="show = !show"><Icon :name="show ? 'eyeOff' : 'eye'" size="sm" /></button>
       </div>
       <div class="lfield">
         <input v-model="pwd2" :type="show2 ? 'text' : 'password'" placeholder="再输入一次" @keyup.enter="doSetup" />
-        <button class="eye" @click="show2 = !show2"><Icon :name="show2 ? 'eyeOff' : 'eye'" size="sm" /></button>
+        <button type="button" tabindex="-1" class="eye" @click="show2 = !show2"><Icon :name="show2 ? 'eyeOff' : 'eye'" size="sm" /></button>
       </div>
       <div class="strength"><i v-for="n in 4" :key="n" :class="{ on: n <= strength }"></i></div>
       <div class="strength-lbl">强度：{{ strengthLabel }}</div>
 
       <div v-if="app.secure && !app.hasDbKey" class="lfield gap">
         <input v-model="dbPwd" :type="showDb ? 'text' : 'password'" placeholder="顺便加密这个库的数据库密码（可选）" @keyup.enter="doSetup" />
-        <button class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
+        <button type="button" tabindex="-1" class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
       </div>
 
       <button class="lbtn ghost small" @click="wantRecovery = !wantRecovery">

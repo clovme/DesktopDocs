@@ -528,7 +528,7 @@ async function finish() {
                 autofocus
                 @keyup.enter="openDb"
               />
-              <button class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
+              <button type="button" tabindex="-1" class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
             </div>
             <button class="w-btn primary full" :disabled="busy" @click="openDb">
               <Icon name="database" />{{ busy ? "打开中…" : "核对并打开文档库" }}
@@ -587,7 +587,7 @@ async function finish() {
               autofocus
               @keyup.enter="next"
             />
-            <button class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
+            <button type="button" tabindex="-1" class="eye" @click="showDb = !showDb"><Icon :name="showDb ? 'eyeOff' : 'eye'" size="sm" /></button>
           </div>
           <div v-if="dbPwd" class="lfield">
             <input
@@ -596,7 +596,7 @@ async function finish() {
               placeholder="再输一次确认"
               @keyup.enter="next"
             />
-            <button class="eye" @click="showDb2 = !showDb2"><Icon :name="showDb2 ? 'eyeOff' : 'eye'" size="sm" /></button>
+            <button type="button" tabindex="-1" class="eye" @click="showDb2 = !showDb2"><Icon :name="showDb2 ? 'eyeOff' : 'eye'" size="sm" /></button>
           </div>
           <div class="strength" v-if="dbPwd"><i v-for="n in 4" :key="n" :class="{ on: n <= dbStrength }"></i></div>
           <div class="strength-lbl" v-if="dbPwd">强度：{{ dbStrengthLabel }}</div>
@@ -625,13 +625,13 @@ async function finish() {
             :placeholder="app.hasKey ? '已有访问密码，输一次确认' : '访问密码（至少 8 位，留空就跳过）'"
             @keyup.enter="next"
           />
-          <button class="eye" @click="show = !show"><Icon :name="show ? 'eyeOff' : 'eye'" size="sm" /></button>
+          <button type="button" tabindex="-1" class="eye" @click="show = !show"><Icon :name="show ? 'eyeOff' : 'eye'" size="sm" /></button>
         </div>
 
         <template v-if="!app.hasKey">
           <div class="lfield">
             <input v-model="pwd2" :type="show2 ? 'text' : 'password'" placeholder="再输入一次确认" @keyup.enter="next" />
-            <button class="eye" @click="show2 = !show2"><Icon :name="show2 ? 'eyeOff' : 'eye'" size="sm" /></button>
+            <button type="button" tabindex="-1" class="eye" @click="show2 = !show2"><Icon :name="show2 ? 'eyeOff' : 'eye'" size="sm" /></button>
           </div>
           <div class="strength" v-if="pwd"><i v-for="n in 4" :key="n" :class="{ on: n <= strength }"></i></div>
           <div class="strength-lbl" v-if="pwd">强度：{{ strengthLabel }}</div>
