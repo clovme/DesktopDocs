@@ -244,7 +244,7 @@ export async function boot() {
 /**
  * 按「这个库本身的状态」决定怎么进：
  * 密文库 → 先数据库密码（凭据里有就直接开），再（库里有访问密码才）问访问密码；
- * 明文库 / 新库 → 直接开，有访问密码就问。
+ * 明文库 / 新库 → 不再直接打开，统一回到引导第 2 步，必须先建 / 加密成密文库。
  */
 async function enterVault() {
   app.blocked = "";
@@ -284,28 +284,14 @@ async function enterVault() {
     return;
   }
 
-  // 明文库 / 还没建库：直接打开
-  try {
-    await loadVault();
-  } catch (e) {
-    console.warn("vault open failed", e);
-    app.view = "welcome";
-    return;
-  }
-  await refreshSecurity();
-  if (app.hasKey) {
-    app.locked = true;
-    app.view = "lock";
-    return;
-  }
+  // 明文库 / 还没建库：一律不进工作区，回到引导把库加密出来
+  app.blocked = probe.dbState === "plain" ? "这个文档库还是明文，必须先加密才能继续使用。" : "";
   app.locked = false;
-  app.view = "workspace";
-  if (app.settings.lastDoc && fileExists(app.settings.lastDoc)) {
-    await openDoc(app.settings.lastDoc, false);
-  }
+  app.dbReady = false;
+  app.view = "welcome";
 }
 
-/** 打开库并装载目录 / 附件（明文库、以及加密版解锁后都走这里） */
+/** 打开已解锁的加密库并装载目录 / 附件 */
 async function loadVault() {
   await api.initVault(app.settings.vaultPath);
   await refreshTree();
@@ -733,8 +719,8 @@ export async function switchVault(path: string) {
   await enterVault();
   if (app.dbState === "encrypted" && app.view === "lock") {
     toast("已切换文档库 · 这个库是加密的，先输数据库密码");
-  } else if (app.dbState === "plain" && app.hasKey) {
-    toast("已切换文档库 · 这个库有访问密码");
+  } else if (app.dbState === "plain") {
+    toast("这个库还是明文，必须先加密才能使用");
   } else if (app.view === "workspace") {
     toast("已切换文档库");
   }
@@ -1249,18 +1235,8 @@ export async function refreshKeyState(): Promise<VaultProbe | null> {
   app.dbState = probe.dbState as any;
   app.hasDbKey = probe.dbState === "encrypted";
   app.credSaved = probe.dbState === "encrypted" ? !!(await api.credGet().catch(() => null)) : false;
-  if (probe.dbState === "plain" && app.settings.vaultPath) {
-    // 明文库可以现在就打开读门锁
-    try {
-      await loadVault();
-      await refreshSecurity();
-    } catch (e) {
-      console.warn("read security failed", e);
-    }
-  }
-  if (probe.dbState !== "encrypted") {
-    app.hasKey = probe.dbState === "plain" ? app.hasKey : false;
-  }
+  // 明文库不能打开读门锁了：数据库必须加密，等引导里加密完再读 security
+  if (probe.dbState !== "encrypted") app.hasKey = false;
   return probe;
 }
 
@@ -1430,18 +1406,6 @@ export async function changeDbPassword(oldPwd: string, newPwd: string, remember 
   }
   await reloadVault();
   toast("数据库密码已更换 · 整库已重新加密");
-}
-
-/** 清除数据库密码 = 把库转回明文（调用方先验原密码 + 手打 y） */
-export async function clearDbPassword(oldPwd: string) {
-  await api.decryptDb(oldPwd);
-  dbPassword = null;
-  await api.credClear().catch(() => {});
-  app.credSaved = false;
-  app.hasDbKey = false;
-  app.dbState = "plain";
-  await reloadVault();
-  toast("数据库密码已清除 · 库已转回明文，任何人拿到文件都能直接打开");
 }
 
 /** 输对数据库密码才开库；开库后读库里的门锁，有访问密码就交给锁屏那一关 */

@@ -8,7 +8,6 @@ import {
   askTypedConfirm,
   changeDbPassword,
   clearAccessPassword,
-  clearDbPassword,
   clearRecovery,
   exportDocAsHtml,
   exportDocAsPdf,
@@ -28,7 +27,7 @@ import {
   updateLook,
   verifyAccess,
 } from "../lib/store";
-import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex, verifyDbPassword } from "../lib/api";
+import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { APP_NAME } from "../lib/brand";
 import { fontLibrary, fontsOfKind, loadFonts } from "../lib/fonts";
@@ -143,13 +142,13 @@ async function saveKey() {
 
 /* ---------- 清除密码：先验原密码，再输 y 才真清 ---------- */
 
-const clearKind = ref<"" | "access" | "db">("");
+const clearKind = ref<"" | "access">("");
 const clearPwd = ref("");
 const clearBusy = ref(false);
 const clearEl = ref<HTMLInputElement | null>(null);
 
-async function openClear(kind: "access" | "db") {
-  clearKind.value = kind;
+async function openClear() {
+  clearKind.value = "access";
   clearPwd.value = "";
   await nextTick();
   clearEl.value?.focus();
@@ -162,35 +161,31 @@ function closeClear() {
 
 async function doClear() {
   if (clearBusy.value) return;
-  const kind = clearKind.value;
-  if (!kind) return;
+  if (!clearKind.value) return;
   const p = clearPwd.value.trim();
   if (!p) {
-    toast("先输原来的密码");
+    toast("先输原来的访问密码");
     return;
   }
   clearBusy.value = true;
   try {
-    // 第一步：考验原始密码
-    const ok = kind === "access" ? await verifyAccess(p) : await verifyDbPassword(p);
+    // 第一步：考验原始访问密码
+    const ok = await verifyAccess(p);
     if (!ok) {
-      toast(kind === "access" ? "原访问密码不对" : "原数据库密码不对");
+      toast("原访问密码不对");
       return;
     }
     // 第二步：必须手打 y
     const go = await askTypedConfirm({
-      title: kind === "access" ? "清除访问密码？" : "清除数据库密码？",
+      title: "清除访问密码？",
       message:
-        kind === "access"
-          ? "访问密码只是一把门锁：清除后启动、锁定、唤醒都不再需要它；数据库密码、库里的文档与密保之外的东西一个字都不会变（密保一起收掉）。"
-          : "清除会把整库转回明文：文件头变回 SQLite，任何人拿到这个文件夹都能直接打开看文档。要先验原密码、再手打 y。",
+        "访问密码只是一把门锁：清除后启动、锁定、唤醒都不再需要它；数据库密码、库里的文档与密保之外的东西一个字都不会变（密保一起收掉）。",
       expect: "y",
-      ok: kind === "access" ? "清除访问密码" : "清除数据库密码",
+      ok: "清除访问密码",
       placeholder: "输入 y 确认",
     });
     if (!go) return;
-    if (kind === "access") await clearAccessPassword();
-    else await clearDbPassword(p);
+    await clearAccessPassword();
     closeClear();
   } catch (e) {
     toast(String(e instanceof Error ? e.message : e));
@@ -1595,7 +1590,7 @@ async function openSub(path: string) {
                 </div>
                 <div class="ctl">
                   <button class="btn" @click="openKey">{{ app.hasKey ? "修改" : "设置" }}</button>
-                  <button class="btn" :disabled="!app.hasKey" @click="openClear('access')">清除</button>
+                  <button class="btn" :disabled="!app.hasKey" @click="openClear">清除</button>
                 </div>
               </div>
               <div v-if="keyEdit" class="set-row">
@@ -1695,7 +1690,6 @@ async function openSub(path: string) {
                 </div>
                 <div class="ctl">
                   <button class="btn" :disabled="!app.secure" @click="openDbPwd">{{ app.hasDbKey ? "更换" : "设置" }}</button>
-                  <button class="btn" :disabled="!app.hasDbKey" @click="openClear('db')">清除</button>
                 </div>
               </div>
               <div v-if="dbEdit" class="set-row">
@@ -1732,36 +1726,14 @@ async function openSub(path: string) {
                   </div>
                 </div>
               </div>
-              <div v-if="clearKind === 'db'" class="set-row">
-                <div class="txt">
-                  <b>先验原密码，再输 y</b>
-                  <span>清除等于把整库转回明文：文件头变回普通 SQLite，谁拿到这个文件夹都能直接打开。</span>
-                </div>
-                <div class="ctl">
-                  <input
-                    ref="clearEl"
-                    v-model="clearPwd"
-                    class="db-input"
-                    type="password"
-                    placeholder="原数据库密码"
-                    autocomplete="off"
-                    @keydown.enter.prevent="doClear"
-                    @keydown.esc.prevent="closeClear"
-                  />
-                  <button class="btn" @click="closeClear">取消</button>
-                  <button class="btn danger" :disabled="clearBusy" @click="doClear">
-                    {{ clearBusy ? "校验中…" : "验证并清除" }}
-                  </button>
-                </div>
-              </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
                 {{
                   !app.secure
-                    ? "当前版本不带数据库加密，这个开关不可用（正式版才启用）。"
+                    ? "当前构建不带 SQLCipher，无法满足“数据库必须加密”的要求（正式版才启用）。"
                     : app.hasDbKey
-                      ? "库已加密：打开前先输数据库密码；这台电脑记过的话会自动带上。"
-                      : "库现在是明文：任何人拿到这个文件夹都能直接看文档。"
+                      ? "库已加密：打开前先输数据库密码；这台电脑记过的话会自动带上。数据库密码只能更换，不能清除回明文。"
+                      : "这个库还没加密。正式版要求数据库必须加密，请先设置数据库密码把它就地加密。"
                 }}
               </div>
             </div>

@@ -8,12 +8,9 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
+    "tauri:dev": "tauri dev --features sqlcipher",
+    "tauri:build": "tauri build --features sqlcipher",
     "tauri:release": "tauri build --features sqlcipher",
-    "tauri:dev:secure": "tauri dev --features sqlcipher",
-    "dev:secure": "tauri dev --features sqlcipher",
-    "build:secure": "tauri build --features sqlcipher",
     "app:icon": "pnpm tauri icon ./app-icon.svg && node -e \"const fs=require('node:fs');['android','ios'].forEach(d=>fs.rmSync('src-tauri/icons/'+d,{recursive:true,force:true}))\""
   },
   "dependencies": {

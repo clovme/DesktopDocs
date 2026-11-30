@@ -578,9 +578,8 @@ fn with_lib<T>(
             let pass = state.db_pwd.lock().map_err(|e| e.to_string())?.clone();
             match pass {
                 Some(p) if !p.is_empty() => Library::open_with_pass(&db_path, &p)?,
-                // 没有口令但库是明文 / 还没建：直接按明文打开（比如刚清掉数据库密码）
-                _ if db::is_plain_db(&db_path) || !db_path.exists() => Library::open(&db_path)?,
-                _ => return Err("文档库已加密，请先输入数据库密码".to_string()),
+                // 正式版数据库必须加密：没有口令时绝不按明文打开，也不顺手建明文库
+                _ => return Err("文档库必须加密，请先设置数据库密码".to_string()),
             }
         };
         #[cfg(not(feature = "sqlcipher"))]
@@ -1947,32 +1946,6 @@ fn change_db_password(
     }
 }
 
-/// 清除数据库密码 = 把整库转回明文（必须先验原密码 + 手打 y）
-#[tauri::command]
-fn decrypt_db(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
-    #[cfg(not(feature = "sqlcipher"))]
-    {
-        let _ = (app, state, password);
-        return Err("当前版本不带数据库加密（SQLCipher）".into());
-    }
-    #[cfg(feature = "sqlcipher")]
-    {
-        if password.is_empty() {
-            return Err("先填原数据库密码".into());
-        }
-        let root = vault_root(&app, &state)?;
-        let db = root.join(".desktopdocs").join("library.db");
-        if db::is_plain_db(&db) {
-            return Err("当前库本来就是明文，没有数据库密码要清".into());
-        }
-        *state.lib.lock().map_err(|e| e.to_string())? = None;
-        *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
-        db::convert_file(&db, Some(&password), None)?;
-        with_lib(&app, &state, |_| Ok(()))?;
-        Ok(())
-    }
-}
-
 /// 锁定：关掉连接。有访问密码时口令留在内存（解锁那关要读门锁），
 /// 没有访问密码才连口令一起清掉。真正需要重输数据库密码的只有「重启应用」或「换机器」。
 #[tauri::command]
@@ -3037,7 +3010,6 @@ pub fn run() {
             verify_db_password,
             encrypt_db,
             change_db_password,
-            decrypt_db,
             lock_db,
             cred_get,
             cred_set,

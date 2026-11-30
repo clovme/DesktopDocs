@@ -1009,12 +1009,6 @@ export async function changeDbPassword(oldPwd: string, newPwd: string): Promise<
   await invoke("change_db_password", { old: oldPwd, new: newPwd });
 }
 
-/** 密文库 → 明文库（清除数据库密码） */
-export async function decryptDb(password: string): Promise<void> {
-  if (!isTauri) return;
-  await invoke("decrypt_db", { password });
-}
-
 export async function lockDb(keepKey = false): Promise<void> {
   if (!isTauri) return;
   await invoke("lock_db", { keepKey });
