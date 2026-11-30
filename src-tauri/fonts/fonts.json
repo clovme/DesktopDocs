@@ -77,7 +77,7 @@
   },
   {
     "id": "ms-yahei",
-    "name": "微软雅黑",
+    "name": "Microsoft YaHei UI",
     "kind": "sans",
     "desc": "Windows 自带 · 界面行高更紧凑，不随安装包分发，没装雅黑 UI 的机器自动回落",
     "files": [],

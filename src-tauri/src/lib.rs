@@ -218,7 +218,7 @@ impl Default for Settings {
             lock_on_start: false,
             hello_enabled: true,
             onboarded: false,
-            ui_font: "noto-sans-sc".into(),
+            ui_font: "ms-yahei".into(),
             ui_size: 13.0,
             accent: "blue".into(),
             editor_font: "noto-sans-sc".into(),

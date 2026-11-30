@@ -140,7 +140,7 @@ pnpm tauri:dev:secure   # 加密版开发运行（编译 SQLCipher + OpenSSL，�
 
 自带字体库不依赖用户系统里装了什么字体：
 
-- 界面默认字体是「微软雅黑」，实际引用系统里的 `Microsoft YaHei UI`（Windows 8 及以上自带）；字体不随安装包分发，没装时回落到思源黑体
+- 界面默认字体是 `Microsoft YaHei UI`（Windows 8 及以上自带），选择里显示英文族名；字体不随安装包分发，没装时回落到思源黑体
 - 字体放在 `src-tauri/fonts/`（安装后位于可执行程序同级的 `fonts/`），`fonts.json` 列清单，Rust 的 `fonts_dir()` 先找 exe 同级、再回落 `src-tauri/fonts`、最后找资源目录
 - 前端通过 `appfont://` 协议（WebView 里是 `http://appfont.localhost/<file>`）按需取 woff2，注册成 `dd-<id>` 家族，界面与正文各自按设置里的 id 取用
 - 内置 11 族（含鸿蒙黑体、Ubuntu、雅黑/宋体/楷体本地引用等），随包字体共 **26 MB**；鸿蒙两个字重按「CJK 全块 + 拉丁 + 常用符号」子集化成 woff2（7.9 MB → 3.0 MB），缺字逐字回退系统字体
