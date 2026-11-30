@@ -1253,6 +1253,41 @@ body.dd-att-dragging {
   }
 }
 
+.md-att-code {
+  max-height: 420px;
+  overflow: hidden;
+  background: #17161f;
+
+  .md-att-code-body {
+    max-height: 420px;
+    overflow: hidden;
+  }
+
+  .cm-editor {
+    max-height: 420px;
+    outline: none;
+  }
+
+  .cm-scroller {
+    max-height: 420px;
+    overflow: auto !important;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+  }
+
+  .cm-gutters {
+    border-right: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .md-att-code-note {
+    padding: 6px 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    color: #8f8b9f;
+    font-size: 11px;
+    font-family: var(--sans);
+  }
+}
+
 .md-att-text-preview {
   margin: 0;
   padding: 14px 16px;

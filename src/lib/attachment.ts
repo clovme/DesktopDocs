@@ -11,7 +11,12 @@
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
+import { EditorState } from "@codemirror/state";
+import { EditorView, lineNumbers } from "@codemirror/view";
+import { LanguageDescription, syntaxHighlighting } from "@codemirror/language";
+import { languages as codeLanguages } from "@codemirror/language-data";
 import { app, toast } from "./store";
+import { codeHighlight, codeTheme } from "./codeblock";
 import { attachmentUrl, fetchAttachmentBlob, prepareAttachment, saveAttachmentAs } from "./api";
 
 /** design/svg/document-file-html.svg：HTML 附件的 32×32 文件图标 */
@@ -92,6 +97,50 @@ function extOf(name: string) {
   const i = name.lastIndexOf(".");
   return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
 }
+
+/** 代码附件：按扩展名走只读 CodeMirror，语法高亮和行号直接复用代码块的配置 */
+const CODE_EXT = new Set([
+  "css", "scss", "sass", "less", "styl", "stylus",
+  "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts",
+  "vue", "svelte", "astro",
+  "json", "json5", "jsonc", "jsonl",
+  "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties",
+  "xml", "xsl", "xslt", "plist",
+  "sql", "graphql", "gql", "prisma", "proto",
+  "sh", "bash", "zsh", "fish", "ksh", "ps1", "psm1", "bat", "cmd",
+  "py", "pyw", "rb", "go", "rs", "java", "kt", "kts",
+  "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "php", "swift", "dart",
+  "lua", "r", "rmd", "scala", "groovy", "gradle", "pl", "pm",
+  "ex", "exs", "erl", "hrl", "hs", "lhs", "clj", "cljs", "cljc", "edn",
+  "fs", "fsi", "fsx", "vb", "zig", "nim", "cr", "v", "sol", "move",
+  "asm", "s", "dockerfile", "makefile", "mk", "cmake", "tf", "hcl",
+  "nginx", "gitignore", "dockerignore", "editorconfig",
+]);
+
+const CODE_FILE_NAMES = new Set([
+  "dockerfile", "makefile", "cmakelists.txt", "jenkinsfile", "rakefile",
+  "gemfile", "procfile", ".gitignore", ".dockerignore", ".editorconfig", ".env",
+]);
+
+function isCodeFile(name: string) {
+  const base = (name.split(/[\\/]/).pop() || "").toLowerCase();
+  if (CODE_FILE_NAMES.has(base)) return true;
+  return CODE_EXT.has(extOf(name));
+}
+
+/** .ts/.m2ts 既可能是 TypeScript，也可能是 MPEG-TS 视频：读头部看是不是纯文本 */
+function looksLikeText(buf: ArrayBuffer) {
+  const bytes = new Uint8Array(buf);
+  if (!bytes.length) return true;
+  let bad = 0;
+  for (const b of bytes) {
+    if (b === 0) return false;
+    if (b < 9 || (b > 13 && b < 32)) bad++;
+  }
+  return bad < bytes.length * 0.02;
+}
+
+const CODE_PREVIEW_LIMIT = 512 * 1024;
 
 function kindOf(name: string) {
   return EXT_KIND[extOf(name)] ?? "other";
@@ -266,16 +315,20 @@ function iconName(kind: string, name = "") {
   if (kind === "video") return "film";
   if (kind === "html") return "html";
   if (kind === "pdf" || kind === "doc") return "file";
+  if (isCodeFile(name)) return "codeBlock";
   return "inbox";
 }
 
-type PreviewMode = "pdf" | "docx" | "text" | "html" | "video" | "audio" | "none";
+type PreviewMode = "pdf" | "docx" | "text" | "code" | "html" | "video" | "audio" | "none";
 
 function previewMode(name: string): PreviewMode {
   const ext = extOf(name);
   if (ext === "pdf") return "pdf";
   if (ext === "docx") return "docx";
   if (ext === "html" || ext === "htm") return "html";
+  // .ts / .m2ts 先按视频处理，真正打开前再读头部判断是不是 TypeScript 源码
+  if (ext === "ts" || ext === "m2ts" || ext === "mts") return "video";
+  if (isCodeFile(name)) return "code";
   if (ext === "txt" || ext === "md" || ext === "markdown") return "text";
   if (kindOf(name) === "video") return "video";
   if (kindOf(name) === "audio") return "audio";
@@ -360,6 +413,8 @@ const ICON_PATHS: Record<string, string> = {
     '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M10 9.2l4.6 2.8-4.6 2.8Z"/><path d="M8 2.8v2.2M16 2.8v2.2"/>',
   music:
     '<path d="M9 19.4V7.2l11-2.1v10.8"/><circle cx="6.4" cy="19.6" r="2.7" fill="currentColor" stroke="none"/><circle cx="17.4" cy="15.8" r="2.7" fill="currentColor" stroke="none"/>',
+  codeBlock:
+    '<path d="M9.2 7.2 4.8 12l4.4 4.8"/><path d="M14.8 7.2 19.2 12l-4.4 4.8"/><path d="M13.2 5.2 10.8 18.8"/>',
   inbox:
     '<path d="M4 8.5l2.2-4h11.6L20 8.5v8a1.5 1.5 0 0 1-1.5 1.5H5.5A1.5 1.5 0 0 1 4 16.5z"/><path d="M4 12.5h4l1.5 2.5h5l1.5-2.5H20"/>',
 };
@@ -398,6 +453,9 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   let audioVolume = 1;
   let audioStatus: HTMLElement | null = null;
   let audioRaf = 0;
+  let codeView: EditorView | null = null;
+  /** .ts 之类的歧义扩展名：第一次读头部确认是代码后固定走代码预览 */
+  let forceCode = false;
 
   const head = document.createElement("div");
   head.className = "md-att-head";
@@ -436,9 +494,9 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
 
   function fillMeta() {
     const a = app.attachments.find((x) => x.id === id);
-    const kind = a?.kind ?? kindOf(name);
+    const kind = forceCode ? "other" : a?.kind ?? kindOf(name);
     meta.textContent = `${labelOf(kind, name)}${a ? ` · ${fmtSize(a.size)}` : ""}`;
-    const pm = previewMode(name);
+    const pm = forceCode ? "code" : previewMode(name);
     previewBtn.textContent =
       pm === "audio"
         ? audioPlaying
@@ -462,7 +520,9 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
               ? audioPlaying
                 ? "暂停音频"
                 : "播放音频"
-              : "在编辑器里预览";
+              : pm === "code"
+                ? "在编辑器里查看代码，带语法高亮和行号"
+                : "在编辑器里预览";
     previewBtn.classList.toggle("on", pm === "audio" ? audioPlaying : previewOpen);
   }
 
@@ -494,24 +554,29 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
       });
   }
 
+  function disposeCodePreview() {
+    const v = codeView;
+    codeView = null;
+    if (!v) return;
+    try {
+      v.destroy();
+    } catch {
+      /* 卸载时节点可能已经被面板一起移除 */
+    }
+  }
+
   async function renderPreview() {
     if (!previewOpen || rendered || destroyed) return;
-    const pm = previewMode(name);
+    let pm = forceCode ? "code" : previewMode(name);
     if (pm === "none") return;
     rendered = true;
     const seq = ++renderSeq;
+    disposeCodePreview();
     panel.innerHTML = "";
     panel.classList.add("open");
     const state = document.createElement("div");
     state.className = "md-att-preview-state";
-    state.textContent =
-      pm === "docx"
-        ? "正在排版 Word 文档…"
-        : pm === "video"
-          ? "正在加载视频…"
-          : pm === "audio"
-            ? "正在加载音频…"
-            : "正在加载预览…";
+    state.textContent = "正在读取附件…";
     panel.appendChild(state);
 
     // 先把附件在后台线程解密进缓存。docimg 协议只负责内存切片，
@@ -522,6 +587,34 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
       /* 附件缺失 / 解不开时，下面的分支各自给错误提示 */
     }
     if (destroyed || !previewOpen || seq !== renderSeq) return;
+
+    // .ts 可能是 TypeScript 源码，也可能是 MPEG-TS 视频：读前 8 KB 判一次。
+    // 只有纯文本才改走代码预览，真正的 TS 视频还走 mpegts.js。
+    if (pm === "video" && ["ts", "m2ts", "mts"].includes(extOf(name))) {
+      try {
+        const head = await (await fetchAttachmentBlob(id)).slice(0, 8192).arrayBuffer();
+        if (looksLikeText(head)) {
+          forceCode = true;
+          pm = "code";
+          ic.innerHTML = iconEl("codeBlock").innerHTML;
+          fillMeta();
+        }
+      } catch {
+        /* 读不到头部就按视频处理，让视频分支给具体错误 */
+      }
+      if (destroyed || !previewOpen || seq !== renderSeq) return;
+    }
+
+    state.textContent =
+      pm === "docx"
+        ? "正在排版 Word 文档…"
+        : pm === "video"
+          ? "正在加载视频…"
+          : pm === "audio"
+            ? "正在加载音频…"
+            : pm === "code"
+              ? "正在加载代码…"
+              : "正在加载预览…";
 
     try {
       if (pm === "video") {
@@ -780,6 +873,56 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
         panel.appendChild(frame);
         return;
       }
+      if (pm === "code") {
+        const blob = await fetchAttachmentBlob(id);
+        const truncated = blob.size > CODE_PREVIEW_LIMIT;
+        const text = await (truncated ? blob.slice(0, CODE_PREVIEW_LIMIT) : blob).text();
+        if (destroyed || !previewOpen || seq !== renderSeq) return;
+        state.remove();
+        const wrap = document.createElement("div");
+        wrap.className = "md-att-code";
+        const body = document.createElement("div");
+        body.className = "md-att-code-body";
+        wrap.appendChild(body);
+        panel.appendChild(wrap);
+
+        let language: any = null;
+        try {
+          const desc = LanguageDescription.matchFilename(codeLanguages, name);
+          if (desc) language = await desc.load();
+        } catch {
+          /* 语言包没加载出来就退化成带行号的纯文本 */
+        }
+        if (destroyed || !previewOpen || seq !== renderSeq) {
+          wrap.remove();
+          return;
+        }
+
+        const extensions: any[] = [
+          lineNumbers(),
+          EditorState.readOnly.of(true),
+          EditorView.editable.of(false),
+          syntaxHighlighting(codeHighlight),
+          codeTheme,
+          EditorState.tabSize.of(2),
+          EditorView.contentAttributes.of({
+            spellcheck: "false",
+            "aria-label": `代码预览：${name}`,
+          }),
+        ];
+        if (language) extensions.push(language);
+        codeView = new EditorView({
+          state: EditorState.create({ doc: text, extensions }),
+          parent: body,
+        });
+        if (truncated) {
+          const note = document.createElement("div");
+          note.className = "md-att-code-note";
+          note.textContent = `文件较大，只显示前 ${Math.round(CODE_PREVIEW_LIMIT / 1024)} KB`;
+          wrap.appendChild(note);
+        }
+        return;
+      }
       if (pm === "text") {
         const text = await (await fetch(attachmentUrl(id))).text();
         if (destroyed) return;
@@ -861,6 +1004,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     renderSeq++;
     stopActiveVideo();
     stopActiveAudio();
+    disposeCodePreview();
     panel.innerHTML = "";
     panel.classList.remove("open");
     fillMeta();
@@ -1073,6 +1217,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
       if (nextId !== id || nextName !== name) {
         id = nextId;
         name = nextName;
+        forceCode = false;
         dom.dataset.docAttachment = id;
         dom.dataset.name = name;
         title.textContent = name;
@@ -1088,6 +1233,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
       cleanupDrag();
       stopActiveVideo();
       stopActiveAudio();
+      disposeCodePreview();
       dom.remove();
     },
   };

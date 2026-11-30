@@ -25,6 +25,8 @@ const attachmentId = ref("");
 const attachmentName = ref("");
 const attachmentPos = ref(-1);
 let attachmentDom: HTMLElement | null = null;
+const codeBlockActive = ref(false);
+let codeBlockDom: HTMLElement | null = null;
 
 const editable = computed(() => app.mode === "edit");
 const hasDoc = computed(() => !!activeTab.value);
@@ -49,6 +51,9 @@ function onContext(e: MouseEvent) {
       /* DOM 已经换掉时退回按 id 查找 */
     }
   }
+  const code = t.closest(".milkdown-code-block") as HTMLElement | null;
+  codeBlockDom = code;
+  codeBlockActive.value = !!code;
   hasSelection.value = !el.selectionInfo().empty;
   open.value = true;
   x.value = e.clientX;
@@ -158,6 +163,11 @@ async function act(kind: string) {
         toast("没找到这个附件，可能已经被删掉了");
       }
       break;
+    case "deleteCodeBlock":
+      if (!editable.value || !codeBlockDom) return;
+      if (el.deleteCodeBlockDom(codeBlockDom)) toast("已删除代码块");
+      else toast("没找到这个代码块，可能已经被删掉了");
+      break;
     case "toEdit":
       app.mode = "edit";
       el.applyEditable("edit");
@@ -207,6 +217,12 @@ async function act(kind: string) {
         <div class="sep"></div>
         <button class="mi danger" @click="act('deleteAttachment')">
           <span>删除附件</span>
+        </button>
+      </template>
+      <template v-else-if="codeBlockActive">
+        <div class="sep"></div>
+        <button class="mi danger" @click="act('deleteCodeBlock')">
+          <span>删除代码块</span>
         </button>
       </template>
     </template>

@@ -11,7 +11,7 @@ import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, saveAttachmentAs } from "../lib/api";
 import { app, askConfirm, refreshAttachments, toast } from "../lib/store";
-import { setEditor, clearEditor, applyEditable, insertImage, getView } from "../lib/editor";
+import { setEditor, clearEditor, applyEditable, insertImage, getView, deleteCodeBlockDom } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
 import { mermaidPlugins } from "../lib/mermaid";
@@ -217,7 +217,23 @@ let codeLanguageBound = false;
 function bindCodeLanguageInput() {
   if (codeLanguageBound || !rootEl) return;
   rootEl.addEventListener("keydown", onCodeLanguageKeydown, true);
+  rootEl.addEventListener("keydown", onEmptyCodeBlockKey, true);
   codeLanguageBound = true;
+}
+
+/** 空代码块里的退格会被 CodeMirror 自己吃掉，直接在捕获阶段把整块删掉 */
+function onEmptyCodeBlockKey(e: KeyboardEvent) {
+  if (app.mode !== "edit" || e.isComposing) return;
+  if (e.key !== "Backspace" && e.key !== "Delete") return;
+  const target = e.target as HTMLElement | null;
+  if (!target?.closest?.(".cm-content")) return;
+  const block = target.closest(".milkdown-code-block") as HTMLElement | null;
+  if (!block) return;
+  const content = block.querySelector(".cm-content") as HTMLElement | null;
+  if (!content || content.textContent?.trim()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  deleteCodeBlockDom(block);
 }
 
 function onCodeLanguageKeydown(e: KeyboardEvent) {

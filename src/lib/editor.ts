@@ -272,6 +272,37 @@ export function deleteAttachmentDom(dom: HTMLElement | null): boolean {
   });
   if (pos < 0) return false;
   const tr = v.state.tr.delete(pos, pos + size);
+  if (tr.doc.childCount === 0) {
+    const p = v.state.schema.nodes.paragraph?.create();
+    if (p) tr.insert(0, p);
+  }
+  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
+  v.dispatch(tr);
+  v.focus();
+  return true;
+}
+
+/** 从正文删除右键点到的代码块（按 DOM 实例匹配） */
+export function deleteCodeBlockDom(dom: HTMLElement | null): boolean {
+  const v = view();
+  if (!v || !v.editable || !dom) return false;
+  let pos = -1;
+  let size = 1;
+  v.state.doc.descendants((node: any, at: number) => {
+    if (pos >= 0) return false;
+    if (node.type.name === "code_block" && v.nodeDOM(at) === dom) {
+      pos = at;
+      size = node.nodeSize;
+      return false;
+    }
+    return true;
+  });
+  if (pos < 0) return false;
+  const tr = v.state.tr.delete(pos, pos + size);
+  if (tr.doc.childCount === 0) {
+    const p = v.state.schema.nodes.paragraph?.create();
+    if (p) tr.insert(0, p);
+  }
   tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
   v.dispatch(tr);
   v.focus();
@@ -305,6 +336,10 @@ export function deleteAttachmentNode(id: string, knownPos = -1): boolean {
   }
   if (pos < 0) return false;
   const tr = v.state.tr.delete(pos, pos + size);
+  if (tr.doc.childCount === 0) {
+    const p = v.state.schema.nodes.paragraph?.create();
+    if (p) tr.insert(0, p);
+  }
   tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
   v.dispatch(tr);
   v.focus();

@@ -13,7 +13,7 @@ const DOWN_ICON =
  * 目标不是复刻某个编辑器主题，而是让 Rust / TS / Python 这类常见代码
  * 在读和写的时候都能一眼分清关键字、函数、字符串、注释和数字。
  */
-const codeHighlight = HighlightStyle.define([
+export const codeHighlight = HighlightStyle.define([
   { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.operatorKeyword], color: "#ff9d76" },
   {
     tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.function(tags.definition(tags.variableName))],
@@ -30,7 +30,7 @@ const codeHighlight = HighlightStyle.define([
   { tag: [tags.invalid], color: "#ff6b81" },
 ]);
 
-const codeTheme = EditorView.theme(
+export const codeTheme = EditorView.theme(
   {
     "&": {
       backgroundColor: "transparent",
