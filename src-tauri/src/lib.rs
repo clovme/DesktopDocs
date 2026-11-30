@@ -487,6 +487,12 @@ fn cleanup_legacy_config_dir(app: &AppHandle) {
 }
 
 fn write_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
+    // 首次配置还没走完时不要在数据文件夹里提前创建 `.desktopdocs`：
+    // 那会让「用 Git 备份」克隆到一个非空文件夹，直接失败。
+    // 引导过程中改的东西先留在内存里，等 completeOnboarding 落盘。
+    if !s.onboarded {
+        return Ok(());
+    }
     let plain = Zeroizing::new(serde_json::to_vec(s).map_err(|e| e.to_string())?);
     let body = settings_store::seal(&plain)?;
 
@@ -743,6 +749,11 @@ fn read_window_state(app: &AppHandle) -> Option<WindowStateFile> {
 }
 
 fn save_window_state(app: &AppHandle) {
+    // 首次配置完成前不写：窗口状态会顺手建出 `.desktopdocs/cache`，
+    // 导致随后的 Git 克隆因为目标文件夹非空而失败。
+    if !read_settings(app).onboarded {
+        return;
+    }
     let Some(win) = app.get_webview_window("main") else {
         return;
     };

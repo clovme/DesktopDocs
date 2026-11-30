@@ -442,7 +442,83 @@ pub fn state(dir: &Path) -> GitRepoState {
 
 /* ------------------------------- 克隆 ------------------------------- */
 
+/// 首次配置还没完成时，程序可能留下空骨架（`.desktopdocs/cache/window-state.json` 等）。
+/// Git 只肯克隆到空文件夹，所以克隆前把这种「只有空目录 / 只有窗口状态」的骨架清掉；
+/// 一旦发现真正的库、设置或用户文件，就原样不动，让 clone 照常报「已经有东西了」。
+pub fn clear_onboarding_scaffold(target: &Path) -> Result<(), String> {
+    if !target.is_dir() {
+        return Ok(());
+    }
+    let names: Vec<String> = std::fs::read_dir(target)
+        .map_err(|e| format!("读取目标文件夹失败：{e}"))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let known = [".desktopdocs", "documents", "attachments"];
+    if names.iter().any(|n| !known.contains(&n.as_str())) {
+        return Ok(());
+    }
+
+    let dir_empty_or_absent = |p: &Path| -> Result<bool, String> {
+        if !p.exists() {
+            return Ok(true);
+        }
+        if !p.is_dir() {
+            return Ok(false);
+        }
+        let mut it = std::fs::read_dir(p).map_err(|e| format!("读取 {} 失败：{e}", p.display()))?;
+        Ok(it.next().is_none())
+    };
+    let docs_empty = dir_empty_or_absent(&target.join("documents"))?;
+    let atts_empty = dir_empty_or_absent(&target.join("attachments"))?;
+    let meta = target.join(".desktopdocs");
+    let meta_scaffold = if !meta.exists() {
+        true
+    } else if !meta.is_dir() {
+        false
+    } else {
+        desktopdocs_is_scaffold(&meta)?
+    };
+    if !docs_empty || !atts_empty || !meta_scaffold {
+        return Ok(());
+    }
+
+    for sub in ["documents", "attachments"] {
+        let p = target.join(sub);
+        if p.is_dir() {
+            std::fs::remove_dir(&p).map_err(|e| format!("清理空目录 {} 失败：{e}", p.display()))?;
+        }
+    }
+    if meta.is_dir() {
+        std::fs::remove_dir_all(&meta)
+            .map_err(|e| format!("清理临时元数据目录失败：{e}"))?;
+    }
+    Ok(())
+}
+
+/// `.desktopdocs` 里除了窗口状态之外没有别的东西，才算可以丢弃的空骨架。
+fn desktopdocs_is_scaffold(meta: &Path) -> Result<bool, String> {
+    let allowed = Path::new("cache").join("window-state.json");
+    let mut stack = vec![meta.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).map_err(|e| format!("读取 {} 失败：{e}", dir.display()))? {
+            let e = e.map_err(|e| format!("读取 {} 失败：{e}", dir.display()))?;
+            let ft = e.file_type().map_err(|e| format!("读取文件类型失败：{e}"))?;
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else {
+                let rel = e.path().strip_prefix(meta).unwrap_or(&e.path()).to_path_buf();
+                if rel != allowed {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 pub fn clone(url: &str, target: &Path) -> Result<(), String> {
+    clear_onboarding_scaffold(target)?;
     if target.exists() {
         let empty = std::fs::read_dir(target)
             .map(|mut d| d.next().is_none())
@@ -1110,6 +1186,38 @@ mod git_local_tests {
         assert_eq!(push_latest(&work, 5).unwrap(), Some(c.tag.clone()));
         assert_eq!(state(&work).pushed_tag, c.tag);
         assert_eq!(push_latest(&work, 5).unwrap(), None, "推过的标签不该再推");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clone_clears_only_onboarding_scaffold() {
+        let root = scratch("scaffold");
+        let target = root.join("vault");
+        fs::create_dir_all(target.join(".desktopdocs").join("cache")).unwrap();
+        fs::write(
+            target.join(".desktopdocs").join("cache").join("window-state.json"),
+            br#"{"x":0,"y":0,"width":800,"height":600}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(target.join("documents")).unwrap();
+        fs::create_dir_all(target.join("attachments")).unwrap();
+
+        clear_onboarding_scaffold(&target).unwrap();
+        assert!(!target.join(".desktopdocs").exists(), "空骨架应当被清掉");
+        assert!(!target.join("documents").exists(), "空正文目录应当被清掉");
+        assert!(!target.join("attachments").exists(), "空附件目录应当被清掉");
+
+        // 有真正的库：一点都不能动
+        fs::create_dir_all(target.join(".desktopdocs").join("cache")).unwrap();
+        fs::write(target.join(".desktopdocs").join("library.db"), b"real-db").unwrap();
+        fs::write(target.join(".desktopdocs").join("cache").join("window-state.json"), b"{}").unwrap();
+        clear_onboarding_scaffold(&target).unwrap();
+        assert!(target.join(".desktopdocs").join("library.db").exists(), "真库不能被清理");
+        assert!(
+            target.join(".desktopdocs").join("cache").join("window-state.json").exists(),
+            "真库旁边的窗口状态也不该动"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
