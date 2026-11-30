@@ -10,6 +10,13 @@ body {
   user-select: none;
 }
 
+body.tree-dragging,
+body.tree-dragging * {
+  cursor: grabbing !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
 input,
 textarea,
 .milkdown-wrap,
@@ -577,6 +584,7 @@ textarea,
 
 .tree-node {
   position: relative;
+  width: 100%;
 }
 
 /* 拖到列表末尾空白处的插入线 */
@@ -598,6 +606,8 @@ textarea,
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
+  box-sizing: border-box;
   height: 28px;
   padding: 0 6px 0 4px;
   border-radius: t.$r-sm;
@@ -632,6 +642,7 @@ textarea,
 
   .name {
     flex: 1;
+    min-width: 0;
     @include m.ellipsis;
   }
 
@@ -657,18 +668,27 @@ textarea,
   }
 
   .count {
+    margin-left: auto;
+    min-width: 18px;
+    text-align: right;
     font-size: 11px;
     color: var(--text-3);
     font-family: var(--mono);
+    flex: none;
   }
 
   .row-more {
     opacity: 0;
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
     width: 20px;
     height: 20px;
     border-radius: 4px;
     @include m.center;
     color: var(--text-3);
+    background: var(--panel-2);
 
     &:hover {
       background: var(--win);
@@ -678,6 +698,10 @@ textarea,
 
   &:hover .row-more {
     opacity: 1;
+  }
+
+  &.dragging {
+    opacity: 0.45;
   }
 
   &.dragover {

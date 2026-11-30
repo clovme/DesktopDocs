@@ -49,16 +49,42 @@ const rootMenu = ref(false);
 const root = reactive({ x: 0, y: 0 });
 /** 拖到树末尾的空白处时，显示一条末尾插入线 */
 const endDrop = ref(false);
+/** 指针拖拽排序：不依赖浏览器原生 HTML5 drag，WebView 里更稳 */
+const ptrDrag = reactive({
+  src: "",
+  startX: 0,
+  startY: 0,
+  x: 0,
+  y: 0,
+  active: false,
+  mode: "" as "" | "before" | "after" | "move" | "end",
+  target: "",
+});
+let dragScrollTimer = 0;
+let suppressClick = false;
 
 onMounted(() => {
+  window.addEventListener("pointerdown", onRowPointerDown, true);
+  window.addEventListener("pointermove", onRowPointerMove, true);
+  window.addEventListener("pointerup", onRowPointerUp, true);
+  window.addEventListener("pointercancel", onPtrCancel, true);
+  window.addEventListener("click", onDragClick, true);
+  window.addEventListener("blur", onPtrCancel);
   window.addEventListener("pointerdown", onAway, true);
   window.addEventListener("contextmenu", onAway, true);
   window.addEventListener("keydown", onKey, true);
 });
 onBeforeUnmount(() => {
+  window.removeEventListener("pointerdown", onRowPointerDown, true);
+  window.removeEventListener("pointermove", onRowPointerMove, true);
+  window.removeEventListener("pointerup", onRowPointerUp, true);
+  window.removeEventListener("pointercancel", onPtrCancel, true);
+  window.removeEventListener("click", onDragClick, true);
+  window.removeEventListener("blur", onPtrCancel);
   window.removeEventListener("pointerdown", onAway, true);
   window.removeEventListener("contextmenu", onAway, true);
   window.removeEventListener("keydown", onKey, true);
+  stopDragScroll();
 });
 
 /** 点到菜单以外的任何地方（左键、右键、滚轮按下）都收起菜单 */
@@ -282,44 +308,178 @@ function dropMove(src: string, dest: string) {
   move(src, dest);
 }
 
-function dropRoot(ev: DragEvent) {
+/* ---------- 指针拖动排序 ---------- */
+/* WebView 里原生 HTML5 drag 有时起不来，这里直接用 pointer 事件做拖拽：
+   pointerdown 记源，移动超过 5px 进入拖拽，pointerup 按落点排序或移动。 */
+
+function treeEl(): HTMLElement | null {
+  return document.querySelector(".tree") as HTMLElement | null;
+}
+
+function rowByPath(path: string): HTMLElement | null {
+  return (
+    (Array.from(document.querySelectorAll(".tree-row")) as HTMLElement[]).find((r) => r.dataset.path === path) ?? null
+  );
+}
+
+function clearTargetVisuals() {
+  document
+    .querySelectorAll(".tree-row.dragover, .tree-row.drop-before, .tree-row.drop-after")
+    .forEach((r) => r.classList.remove("dragover", "drop-before", "drop-after"));
   endDrop.value = false;
-  const src = ev.dataTransfer?.getData("text/plain");
-  if (!src) return;
-  // 树末尾的空白不当作「移到根目录」，而是排到当前这一层的最后：
-  // 用户把条目拖到列表底部时，预期就是「放到最后」，而不是悄悄挪出文件夹
+}
+
+function dropEdgeAt(row: HTMLElement, y: number): "" | "before" | "after" | "move" {
+  const rect = row.getBoundingClientRect();
+  const ratio = (y - rect.top) / Math.max(1, rect.height);
+  if (row.classList.contains("folder")) {
+    if (ratio < 0.34) return "before";
+    if (ratio > 0.66) return "after";
+    return "move";
+  }
+  return ratio < 0.5 ? "before" : "after";
+}
+
+function updateDropTarget() {
+  clearTargetVisuals();
+  const tree = treeEl();
+  if (!tree) return;
+  const el = document.elementFromPoint(ptrDrag.x, ptrDrag.y) as HTMLElement | null;
+  if (!el) return;
+  const row = el.closest(".tree-row") as HTMLElement | null;
+  if (row && tree.contains(row) && row.dataset.path) {
+    const p = row.dataset.path;
+    if (p === ptrDrag.src || p.startsWith(`${ptrDrag.src}/`)) return;
+    const mode = dropEdgeAt(row, ptrDrag.y);
+    if (!mode) return;
+    ptrDrag.mode = mode;
+    ptrDrag.target = p;
+    if (mode === "move") row.classList.add("dragover");
+    else row.classList.add(mode === "before" ? "drop-before" : "drop-after");
+    return;
+  }
+  const rect = tree.getBoundingClientRect();
+  if (ptrDrag.x >= rect.left && ptrDrag.x <= rect.right && ptrDrag.y >= rect.top && ptrDrag.y <= rect.bottom) {
+    ptrDrag.mode = "end";
+    endDrop.value = true;
+  }
+}
+
+function startDragScroll() {
+  stopDragScroll();
+  dragScrollTimer = window.setInterval(() => {
+    if (!ptrDrag.active) return;
+    const tree = treeEl();
+    if (!tree) return;
+    const r = tree.getBoundingClientRect();
+    if (ptrDrag.x < r.left || ptrDrag.x > r.right) return;
+    let d = 0;
+    if (ptrDrag.y < r.top + 26) d = -10;
+    else if (ptrDrag.y > r.bottom - 26) d = 10;
+    if (d) {
+      tree.scrollTop += d;
+      updateDropTarget();
+    }
+  }, 40);
+}
+
+function stopDragScroll() {
+  if (dragScrollTimer) {
+    window.clearInterval(dragScrollTimer);
+    dragScrollTimer = 0;
+  }
+}
+
+function finishPointerDrag() {
+  stopDragScroll();
+  clearTargetVisuals();
+  const row = rowByPath(ptrDrag.src);
+  row?.classList.remove("dragging");
+  document.body.classList.remove("tree-dragging");
+  ptrDrag.active = false;
+  ptrDrag.src = "";
+  ptrDrag.mode = "";
+  ptrDrag.target = "";
+}
+
+function onRowPointerDown(ev: PointerEvent) {
+  if (ev.button !== 0) return;
+  const t = ev.target as HTMLElement | null;
+  if (!t || t.closest("button, input, textarea, select, .row-more")) return;
+  const row = t.closest(".tree-row") as HTMLElement | null;
+  if (!row || !row.closest(".tree") || !row.dataset.path) return;
+  ptrDrag.src = row.dataset.path;
+  ptrDrag.startX = ev.clientX;
+  ptrDrag.startY = ev.clientY;
+  ptrDrag.x = ev.clientX;
+  ptrDrag.y = ev.clientY;
+  ptrDrag.active = false;
+  ptrDrag.mode = "";
+  ptrDrag.target = "";
+  suppressClick = false;
+  try {
+    row.setPointerCapture(ev.pointerId);
+  } catch {
+    // 某些 WebView 不支持指针捕获，窗口级监听仍然能收到移动
+  }
+}
+
+function onRowPointerMove(ev: PointerEvent) {
+  if (!ptrDrag.src) return;
+  if (!ptrDrag.active) {
+    if (ev.buttons !== 1) {
+      finishPointerDrag();
+      return;
+    }
+    if (Math.hypot(ev.clientX - ptrDrag.startX, ev.clientY - ptrDrag.startY) < 5) return;
+    ptrDrag.active = true;
+    suppressClick = true;
+    rowByPath(ptrDrag.src)?.classList.add("dragging");
+    document.body.classList.add("tree-dragging");
+    startDragScroll();
+  }
+  ev.preventDefault();
+  ptrDrag.x = ev.clientX;
+  ptrDrag.y = ev.clientY;
+  updateDropTarget();
+}
+
+function onRowPointerUp() {
+  if (!ptrDrag.src) return;
+  if (!ptrDrag.active) {
+    finishPointerDrag();
+    return;
+  }
+  const src = ptrDrag.src;
+  const mode = ptrDrag.mode;
+  const target = ptrDrag.target;
+  finishPointerDrag();
+  window.setTimeout(() => {
+    suppressClick = false;
+  }, 0);
+  if (mode === "before" || mode === "after") reorder(src, target, mode === "before");
+  else if (mode === "move") dropMove(src, target);
+  else if (mode === "end") appendToParent(src);
+}
+
+function onPtrCancel() {
+  if (ptrDrag.src) finishPointerDrag();
+}
+
+function onDragClick(ev: MouseEvent) {
+  if (!suppressClick) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  suppressClick = false;
+}
+
+/** 拖到树尾空白：排到当前这一层的最后，而不是移出文件夹 */
+function appendToParent(src: string) {
   const parent = parentOf(src);
   const parentNode = parent ? findNode(treeSorted.value ?? app.tree!, parent) : treeSorted.value ?? app.tree;
   const kids = parentNode?.children ?? [];
   const last = kids[kids.length - 1];
-  if (last && last.path !== src) {
-    reorder(src, last.path, false);
-    return;
-  }
-  if (!kids.length) dropMove(src, "");
-}
-
-/** 拖到树的空白处（不在任何行上）才显示末尾插入线 */
-function onTreeDragOver(ev: DragEvent) {
-  ev.preventDefault();
-  const t = ev.target as HTMLElement | null;
-  if (t?.closest(".tree-row")) {
-    endDrop.value = false;
-    return;
-  }
-  endDrop.value = true;
-}
-
-function onTreeDragEnter(ev: DragEvent) {
-  const t = ev.target as HTMLElement | null;
-  if (t?.closest(".tree-row")) endDrop.value = false;
-}
-
-function onTreeDragLeave(ev: DragEvent) {
-  const tree = ev.currentTarget as HTMLElement;
-  const to = ev.relatedTarget as Node | null;
-  if (to && tree.contains(to)) return;
-  endDrop.value = false;
+  if (last && last.path !== src) reorder(src, last.path, false);
 }
 
 function collapseAll() {
@@ -774,10 +934,6 @@ function fmtSeen(t: number) {
 
     <div
       class="tree"
-      @dragover="onTreeDragOver"
-      @dragenter="onTreeDragEnter"
-      @dragleave="onTreeDragLeave"
-      @drop="dropRoot"
       @click.self="clearSel"
       @contextmenu.self.prevent="openRootCtx"
     >
@@ -909,8 +1065,6 @@ function fmtSeen(t: number) {
           @toggle="toggle"
           @ctx="openCtx"
           @pick="pick"
-          @dropmove="dropMove"
-          @reorder="reorder"
           @renamecommit="(p, v) => commitRename(p, v)"
           @renamecancel="cancelRename"
         />
