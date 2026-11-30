@@ -27,7 +27,7 @@ export const app = reactive({
     lockOnStart: false,
     helloEnabled: true,
     onboarded: false,
-    uiFont: "noto-sans-sc",
+    uiFont: "ms-yahei",
     uiSize: 13,
     accent: "blue",
     editorFont: "noto-sans-sc",

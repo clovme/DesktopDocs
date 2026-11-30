@@ -79,9 +79,9 @@
     "id": "ms-yahei",
     "name": "微软雅黑",
     "kind": "sans",
-    "desc": "Windows 自带 · 不随安装包分发，没装雅黑的机器自动回落",
+    "desc": "Windows 自带 · 界面行高更紧凑，不随安装包分发，没装雅黑 UI 的机器自动回落",
     "files": [],
-    "local": "Microsoft YaHei"
+    "local": "Microsoft YaHei UI"
   },
   {
     "id": "ubuntu",

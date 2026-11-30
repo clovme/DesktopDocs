@@ -1023,7 +1023,7 @@ async function openSub(path: string) {
       <template v-else-if="nav === 'appearance'">
         <div class="hd">
           <h2>外观</h2>
-          <p>配色、界面字体与字号。界面字体用程序自带的字体库，不依赖系统里装了什么。改动即时生效，也会立刻写进设置。</p>
+          <p>配色、界面字体与字号。界面默认用本机的微软雅黑 UI，也可换成随包分发的思源黑体、鸿蒙黑体等。改动即时生效，也会立刻写进设置。</p>
         </div>
         <div class="stack">
           <div class="set-card">
@@ -1166,7 +1166,7 @@ async function openSub(path: string) {
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                字体随安装包一起分发，安装在程序目录的 fonts 里：思源黑体、思源宋体、霞鹜文楷、JetBrains Mono（OFL 开源）；鸿蒙黑体（华为免费商用协议，原样分发）；Ubuntu 与 Ubuntu Mono（OFL）。微软雅黑不随包分发，直接用这台电脑已装的。
+                字体随安装包一起分发，安装在程序目录的 fonts 里：思源黑体、思源宋体、霞鹜文楷、JetBrains Mono（OFL 开源）；鸿蒙黑体（华为免费商用协议，原样分发）；Ubuntu 与 Ubuntu Mono（OFL）。微软雅黑（Microsoft YaHei UI）不随包分发，直接用这台电脑已装的。
               </div>
             </div>
           </div>
@@ -2028,7 +2028,7 @@ async function openSub(path: string) {
                 <div class="ctl"><button class="btn" @click="openFontsDir">打开字体目录</button></div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>用本机的</b><span>微软雅黑、宋体、楷体、Consolas 不进安装包，直接用这台电脑系统里装的那份。</span></div>
+                <div class="txt"><b>用本机的</b><span>微软雅黑（Microsoft YaHei UI）、宋体、楷体、Consolas 不进安装包，直接用这台电脑系统里装的那份。</span></div>
                 <div class="ctl"><span class="chip">系统字体</span></div>
               </div>
               <div class="set-note">

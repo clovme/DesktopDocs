@@ -18,11 +18,11 @@ function cssFamily(id: string) {
 }
 
 const FALLBACK: Record<FontKind, string> = {
-  sans: `-apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", Roboto, sans-serif`,
+  sans: `-apple-system, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", Roboto, sans-serif`,
   serif: `"Songti SC", "SimSun", Georgia, serif`,
   kai: `"KaiTi", "STKaiti", "Kaiti SC", serif`,
   mono: `"Cascadia Code", Consolas, "SF Mono", monospace`,
-  display: `"Microsoft YaHei UI", "PingFang SC", sans-serif`,
+  display: `"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif`,
 };
 
 function injectFontCss(list: FontEntry[]) {
