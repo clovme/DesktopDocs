@@ -570,6 +570,8 @@ textarea,
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* 侧栏树的滚动条槽位也固定，展开/收起后列表不会左右挪 */
+  scrollbar-gutter: stable;
   padding: 0 8px 10px;
 }
 
