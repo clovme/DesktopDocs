@@ -20,6 +20,88 @@ use sha2::{Digest, Sha256};
 #[cfg(feature = "sqlcipher")]
 use zeroize::Zeroizing;
 
+/// 数据文件夹第一次建立文档库时写入的说明。用户看完可以直接删掉。
+const WELCOME_DOC: &str = r##"# 使用文档
+
+这是数据文件夹第一次建立文档库时自动生成的说明。看完可以直接删掉，不会影响其他文档。
+
+## 数据放在哪里
+
+当前数据文件夹就是你的文档库，所有内容都在这一个文件夹里：
+
+- `documents/`：正文。每篇文档按内部编号存成加密文件，不直接以 `.md` 明文落盘。
+- `attachments/`：附件原件，同样加密保存。
+- `.desktopdocs/`：数据库、搜索索引和设置。设置只有 `desktopdocs.cfg` 这一份。
+- `README.md`：数据文件夹的说明文件。
+
+换电脑时，把整个数据文件夹复制走即可。不要只复制 `library.db`，正文和附件也要一起带上。
+
+数据库始终加密。第一次打开新数据文件夹时会要求设置数据库密码；密码不会被明文保存在电脑里，忘记后无法找回。访问密码是可选的，只用于锁屏，和数据库密码不是一回事。
+
+## 界面怎么用
+
+- 左侧是目录树。点文件夹展开或收起，点文档在中间打开。
+- 中间是编辑区。支持 Markdown 所见即所得，也可以切换源码、阅读视图。
+- 右侧可以查看大纲、属性、附件和反向链接。
+- 顶部搜索框和 `Ctrl+K` 都能搜标题、标签和正文。
+- 顶部工具栏可以插入链接、图片、附件、表格、公式、图表和分隔线。
+
+## 新建与整理
+
+- `Ctrl+N` 新建文档，默认落在当前选中的文件夹里。
+- 在目录树右键可以新建文档、新建文件夹、重命名、移动和删除。
+- 文档和文件夹可以直接拖动归档；删除会进确认框，不会静默丢内容。
+- 目录排序支持名称、使用频率、最近修改和手动排序；选择会记住，下次打开仍然生效。
+- 想导入电脑里现成的 Markdown，用 `Ctrl+Shift+O`，原文件会被收进库里。
+
+## 写作
+
+- 默认停笔约两秒自动保存；`Ctrl+S` 可以立刻保存一次。
+- 工具栏的附件按钮支持从这台电脑选文件，也可以从附件库选已有文件。
+- 表格、公式、Mermaid 图表、Chart.js 图表都可以在设置里分别打开。
+- 代码块、引用、任务列表、脚注等标准 Markdown 语法都能用。
+- 阅读视图只用于看；要改内容就切回编辑或源码视图。
+
+## 搜索与标签
+
+- `Ctrl+K` 打开命令面板，输入关键词即可跨文档搜索。
+- 右侧属性栏可以加标签、打星标。标签会进入搜索索引。
+- 左侧可以按标签筛选；经常用的文档可以标星，之后从「星标」快速进入。
+
+## 备份与恢复
+
+设置里的「备份」可以把整个数据文件夹做成 Git 快照：
+
+- 每次备份是一个独立快照标签，不依赖分支，不会产生合并冲突。
+- 可以设置自动提交和自动推送，以及多久同步一次。
+- 建议使用私有仓库。虽然正文和附件是加密的，但仓库里仍然有文件名和目录结构。
+- 恢复时先关掉程序，再把快照检出到数据文件夹；不要在一个正在使用的库上直接覆盖文件。
+
+## 常用快捷键
+
+| 快捷键 | 作用 |
+| --- | --- |
+| `Ctrl+N` | 新建文档 |
+| `Ctrl+S` | 立即保存当前文档 |
+| `Ctrl+K` | 搜索文档、标签和正文 |
+| `Ctrl+F` | 在当前文档里查找 |
+| `Ctrl+H` | 查找并替换（编辑或源码视图） |
+| `Ctrl+Shift+O` | 导入 Markdown 文件 |
+| `Ctrl+Shift+A` | 打开附件库 |
+| `Ctrl+Shift+C` | 复制当前文档全文 |
+| `Ctrl+,` | 打开设置 |
+| `Ctrl+L` | 锁定文档库（设置了访问密码时可用） |
+
+## 安全提醒
+
+- 数据库密码只用于加密数据库；访问密码只用于锁屏，可以留空。
+- 不要把数据文件夹放在会被其他程序自动清理的临时目录里。
+- 升级或切换数据文件夹前，先备份整个文件夹，避免误操作。
+- 这份说明可以随时删除；需要时也可以从备份快照里找回。
+
+开始写吧。`Ctrl+N` 新建第一篇，或者直接在左侧目录里整理你的文档。
+"##;
+
 /// 递归删空目录：先清子目录，删不掉（里面还有文件）就留着
 fn rm_empty_tree(p: &Path) {
     if let Ok(rd) = fs::read_dir(p) {
@@ -819,6 +901,7 @@ impl Library {
         let quoted = Zeroizing::new(pass.replace('\'', "''"));
         let pragma_key = Zeroizing::new(format!("PRAGMA key = '{}';", quoted.as_str()));
         let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let fresh = size == 0;
 
         // 1) 已经有文件、而且不是明文：按密文库校验口令
         if size > 0 && !is_plain_db(path) {
@@ -858,7 +941,13 @@ impl Library {
             r.get::<_, i64>(0)
         })
         .map_err(|_| "数据库密码不对，打不开这个文档库".to_string())?;
-        Self::prepare(conn, path)
+        let lib = Self::prepare(conn, path)?;
+        if fresh {
+            if let Err(e) = lib.seed_welcome() {
+                eprintln!("写入初始使用文档失败：{e}");
+            }
+        }
+        Ok(lib)
     }
 
     fn prepare(conn: Connection, db_path: &Path) -> Result<Self, String> {
@@ -1895,6 +1984,13 @@ impl Library {
             )
             .map_err(|e| format!("写入文档失败：{e}"))?;
         self.store_content(path, content, now)
+    }
+
+    /// 第一次建立文档库时放入说明文档。只在 open_with_pass 判定新库时调用。
+    fn seed_welcome(&self) -> Result<(), String> {
+        let folder = "使用文档";
+        self.ensure_chain(folder);
+        self.put_doc("使用文档/使用文档.md", WELCOME_DOC)
     }
 
     /* ---- 目录 ---- */
@@ -3256,6 +3352,29 @@ mod search_tests {
         std::fs::create_dir_all(vault.join(".desktopdocs")).unwrap();
         let lib = Library::open(&vault.join(".desktopdocs").join("library.db")).unwrap();
         (dir, lib)
+    }
+
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn fresh_encrypted_vault_gets_welcome_doc_once() {
+        let dir = std::env::temp_dir().join(format!("dd-welcome-{}", now_millis()));
+        let vault = dir.join("vault");
+        fs::create_dir_all(vault.join(".desktopdocs")).unwrap();
+        let db = vault.join(".desktopdocs").join("library.db");
+        let lib = Library::open_with_pass(&db, "pw").unwrap();
+        let docs = lib.docs();
+        assert_eq!(docs.len(), 1, "新库只应有一篇初始说明");
+        assert_eq!(docs[0].path, "使用文档/使用文档.md");
+        let content = lib.doc_content("使用文档/使用文档.md").unwrap();
+        assert!(content.contains("数据放在哪里"));
+        assert!(content.contains("Ctrl+Shift+O"));
+        drop(lib);
+
+        // 再次打开不是首次，不能重复生成
+        let lib = Library::open_with_pass(&db, "pw").unwrap();
+        assert_eq!(lib.docs().len(), 1, "重复打开不应重复写入说明");
+        drop(lib);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
