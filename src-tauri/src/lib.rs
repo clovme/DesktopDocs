@@ -312,6 +312,16 @@ pub struct Attachment {
     pub refs: i64,
 }
 
+/// 附件库「按文章」视图的一组：一篇引用过附件的文档，以及它用到的附件 id
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDocGroup {
+    pub path: String,
+    pub title: String,
+    pub mtime: u64,
+    pub ids: Vec<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultProbe {
@@ -1477,6 +1487,25 @@ fn attachment_docs(
         Ok(l.ref_docs(&id, &name)
             .into_iter()
             .map(|(path, title)| DocRef { path, title })
+            .collect())
+    })
+}
+
+/// 附件库「按文章」视图：只返回真正引用了附件的文档，以及每篇用到的附件 id
+#[tauri::command]
+fn attachment_groups(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<Vec<AttachmentDocGroup>, String> {
+    with_lib(&app, &state, |l| {
+        Ok(l.attachment_groups()
+            .into_iter()
+            .map(|(path, title, mtime, ids)| AttachmentDocGroup {
+                path,
+                title,
+                mtime,
+                ids,
+            })
             .collect())
     })
 }
@@ -2948,6 +2977,7 @@ pub fn run() {
             export_folder,
             attachment_refs,
             attachment_docs,
+            attachment_groups,
             purge_orphan_attachments,
             draft_save,
             draft_get,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
 import {
   app,
@@ -12,21 +12,61 @@ import {
 } from "../lib/store";
 import {
   attachmentDocs,
+  attachmentGroups,
   deleteAttachment,
   openExternal,
   openAttachment,
   purgeOrphanAttachments,
   resolveAsset,
 } from "../lib/api";
-import type { DocRef } from "../lib/types";
+import type { Attachment, AttachmentDocGroup, DocRef } from "../lib/types";
 
-const filter = ref<"all" | "image" | "doc" | "media" | "other" | "unused">("all");
+type Filter = "all" | "image" | "doc" | "media" | "other" | "unused";
+type Mode = "doc" | "file";
+
+const filter = ref<Filter>("all");
+const mode = ref<Mode>("doc");
 const q = ref("");
 const thumbs = ref<Record<string, string>>({});
+const groups = ref<AttachmentDocGroup[]>([]);
+const groupsLoading = ref(true);
 
 function refOf(a: { id?: string; rel: string; refs?: number }) {
   if (typeof a.refs === "number") return a.refs;
   return (a.id ? app.attachRefs[a.id] : app.attachRefs[a.rel]) ?? 0;
+}
+
+const byId = computed(() => {
+  const out = new Map<string, Attachment>();
+  for (const a of app.attachments) if (a.id) out.set(a.id, a);
+  return out;
+});
+
+/** 从「文章 → 附件」反推每个附件实际被几篇文章用到；比后台异步计数更新 */
+const groupRefs = computed(() => {
+  const out = new Map<string, number>();
+  for (const g of groups.value) {
+    for (const id of g.ids) out.set(id, (out.get(id) ?? 0) + 1);
+  }
+  return out;
+});
+
+function countOf(a: Attachment) {
+  const key = a.id || a.rel;
+  return groupRefs.value.get(key) ?? refOf(a);
+}
+
+function passType(a: Attachment) {
+  if (filter.value === "image") return a.kind === "image";
+  if (filter.value === "doc") return a.kind === "pdf" || a.kind === "doc";
+  if (filter.value === "media") return a.kind === "video" || a.kind === "audio";
+  if (filter.value === "other") return a.kind === "other";
+  return true;
+}
+
+function passQuery(a: Attachment) {
+  const k = q.value.trim().toLowerCase();
+  return !k || a.name.toLowerCase().includes(k);
 }
 
 const counts = computed(() => ({
@@ -35,7 +75,8 @@ const counts = computed(() => ({
   doc: app.attachments.filter((a) => a.kind === "pdf" || a.kind === "doc").length,
   media: app.attachments.filter((a) => a.kind === "video" || a.kind === "audio").length,
   other: app.attachments.filter((a) => a.kind === "other").length,
-  unused: app.attachments.filter((a) => refOf(a) === 0).length,
+  shared: app.attachments.filter((a) => countOf(a) > 1).length,
+  unused: app.attachments.filter((a) => countOf(a) === 0).length,
 }));
 
 const totalSize = computed(() => app.attachments.reduce((s, a) => s + a.size, 0));
@@ -46,7 +87,7 @@ const list = computed(() => {
   if (filter.value === "doc") out = out.filter((a) => a.kind === "pdf" || a.kind === "doc");
   if (filter.value === "media") out = out.filter((a) => a.kind === "video" || a.kind === "audio");
   if (filter.value === "other") out = out.filter((a) => a.kind === "other");
-  if (filter.value === "unused") out = out.filter((a) => refOf(a) === 0);
+  if (filter.value === "unused") out = out.filter((a) => countOf(a) === 0);
   if (q.value.trim()) {
     const k = q.value.trim().toLowerCase();
     out = out.filter((a) => a.name.toLowerCase().includes(k));
@@ -54,10 +95,72 @@ const list = computed(() => {
   return out;
 });
 
+/** 一组文章里真正属于它的附件（保持附件库的倒序） */
+function groupAttachments(g: AttachmentDocGroup) {
+  const out: Attachment[] = [];
+  const seen = new Set<string>();
+  for (const id of g.ids) {
+    const a = byId.value.get(id);
+    if (!a || seen.has(a.path)) continue;
+    seen.add(a.path);
+    out.push(a);
+  }
+  return out;
+}
+
+/** 按文章视图：单篇独占的附件挂在文章下，跨文章的不在这里重复 */
+const articleGroups = computed(() => {
+  const k = q.value.trim().toLowerCase();
+  return groups.value
+    .map((g) => {
+      const all = groupAttachments(g).filter(passType);
+      const own = all.filter((a) => countOf(a) <= 1);
+      const shared = all.filter((a) => countOf(a) > 1);
+      const titleHit =
+        !!k && (g.title.toLowerCase().includes(k) || g.path.toLowerCase().includes(k));
+      const itemHit = !!k && own.some(passQuery);
+      const show = own.length > 0 && (!k || titleHit || itemHit);
+      return { group: g, atts: own, sharedCount: shared.length, show };
+    })
+    .filter((x) => x.show)
+    .sort((a, b) => b.group.mtime - a.group.mtime);
+});
+
+/** 跨文章共享：同一附件被多篇用到，集中放一组，避免每篇重复卡片 */
+const sharedList = computed(() => {
+  const k = q.value.trim().toLowerCase();
+  const titleDocs = new Set<string>();
+  if (k) {
+    for (const g of groups.value) {
+      if (g.title.toLowerCase().includes(k) || g.path.toLowerCase().includes(k)) {
+        for (const id of g.ids) titleDocs.add(id);
+      }
+    }
+  }
+  return app.attachments
+    .filter((a) => countOf(a) > 1)
+    .filter(passType)
+    .filter((a) => !k || passQuery(a) || (a.id ? titleDocs.has(a.id) : false));
+});
+
+/** 没有任何文章引用：放到最后一组，保留清理入口 */
+const orphanList = computed(() =>
+  app.attachments.filter((a) => countOf(a) === 0).filter(passType).filter(passQuery)
+);
+
+const noHit = computed(
+ () =>
+    !groupsLoading.value &&
+    app.attachments.length > 0 &&
+    articleGroups.value.length === 0 &&
+    sharedList.value.length === 0 &&
+    orphanList.value.length === 0
+);
+
 watch(
   app.attachments,
-  async (list) => {
-    for (const a of list) {
+  async (next) => {
+    for (const a of next) {
       if (a.kind !== "image" || thumbs.value[a.rel]) continue;
       const url = await resolveAsset(a.rel);
       if (url) thumbs.value[a.rel] = url;
@@ -66,10 +169,34 @@ watch(
   { immediate: true, deep: true }
 );
 
+watch(mode, (next) => {
+  if (next === "doc" && filter.value === "unused") filter.value = "all";
+});
+
+async function loadGroups() {
+  groupsLoading.value = true;
+  try {
+    groups.value = await attachmentGroups();
+  } catch {
+    groups.value = [];
+    toast("读取文章归属失败");
+  }
+  groupsLoading.value = false;
+}
+
+onMounted(() => {
+  void loadGroups();
+});
+
+async function pickAndUpload() {
+  await uploadAttachments();
+  await loadGroups();
+}
+
 const usedBy = computed(() => {
   const a = activeAttachment.value;
   if (!a) return 0;
-  return refOf(a);
+  return countOf(a);
 });
 
 function fmtSize(n: number) {
@@ -103,6 +230,20 @@ function iconOf(kind: string) {
   if (kind === "video" || kind === "audio") return "film";
   if (kind === "pdf" || kind === "doc") return "file";
   return "inbox";
+}
+
+function metaOf(a: Attachment) {
+  const n = countOf(a);
+  if (mode.value === "doc" && n <= 1) return fmtSize(a.size);
+  return n ? `${fmtSize(a.size)} · ${n} 篇引用` : fmtSize(a.size);
+}
+
+function openGroupDoc(path: string) {
+  void openDoc(path, true, "read");
+}
+
+function jumpShared() {
+  document.getElementById("att-shared")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 const refDocs = ref<DocRef[]>([]);
@@ -157,6 +298,7 @@ async function del() {
   await deleteAttachment(a.path);
   app.activeAttach = "";
   await refreshAttachments();
+  await loadGroups();
   toast("已删除附件");
 }
 
@@ -173,6 +315,7 @@ async function purgeOrphans() {
   const names = await purgeOrphanAttachments();
   if (app.activeAttach && !app.attachments.some((x) => x.path === app.activeAttach)) app.activeAttach = "";
   await refreshAttachments();
+  await loadGroups();
   toast(names.length ? `已清理 ${names.length} 个未引用附件` : "没有需要清理的附件");
 }
 </script>
@@ -183,14 +326,18 @@ async function purgeOrphans() {
       <div class="att-head">
         <div class="att-title">
           <h2>附件库</h2>
-          <p>{{ counts.all }} 个文件 · {{ fmtSize(totalSize) }} · 图片、PDF、音视频统一管理</p>
+          <p>{{ counts.all }} 个文件 · {{ fmtSize(totalSize) }} · 按文章找归属，或按文件查类型</p>
         </div>
         <div class="spacer"></div>
+        <div class="att-mode" role="tablist" aria-label="附件分组方式">
+          <button :class="{ on: mode === 'doc' }" @click="mode = 'doc'">按文章</button>
+          <button :class="{ on: mode === 'file' }" @click="mode = 'file'">按文件</button>
+        </div>
         <div class="search">
           <Icon name="search" size="sm" />
-          <input v-model="q" placeholder="搜索附件…" />
+          <input v-model="q" placeholder="搜索附件或文章…" />
         </div>
-        <button class="btn primary" @click="uploadAttachments"><Icon name="plus" size="sm" />上传文件</button>
+        <button class="btn primary" @click="pickAndUpload"><Icon name="plus" size="sm" />上传文件</button>
         <button class="icon-btn" title="打开附件文件夹" @click="openExternal('attachments')">
           <Icon name="folder" />
         </button>
@@ -199,10 +346,11 @@ async function purgeOrphans() {
       <div class="att-chips">
         <button class="chip" :class="{ on: filter === 'all' }" @click="filter = 'all'">全部 {{ counts.all }}</button>
         <button class="chip" :class="{ on: filter === 'image' }" @click="filter = 'image'">图片 {{ counts.image }}</button>
-        <button class="chip" :class="{ on: filter === 'doc' }" @click="filter = 'doc'">文档 {{ counts.doc }}</button>
+        <button class="chip" :class="{ on: filter === 'doc' }" @click="filter = 'doc'">PDF/文档 {{ counts.doc }}</button>
         <button class="chip" :class="{ on: filter === 'media' }" @click="filter = 'media'">音视频 {{ counts.media }}</button>
         <button class="chip" :class="{ on: filter === 'other' }" @click="filter = 'other'">其他 {{ counts.other }}</button>
         <button
+          v-if="mode === 'file'"
           class="chip"
           :class="{ on: filter === 'unused' }"
           :style="counts.unused ? 'color: var(--danger)' : ''"
@@ -210,34 +358,154 @@ async function purgeOrphans() {
         >
           未引用 {{ counts.unused }}
         </button>
-        <button v-if="counts.unused" class="chip" style="color: var(--danger)" @click="purgeOrphans">
+        <span v-if="mode === 'doc' && counts.shared" class="att-shared-note">
+          <Icon name="link" size="sm" />{{ counts.shared }} 个跨文章共享
+        </span>
+        <button v-if="mode === 'file' && counts.unused" class="chip" style="color: var(--danger)" @click="purgeOrphans">
           <Icon name="trash" size="sm" />清理未引用
         </button>
         <div class="spacer"></div>
-        <span style="font-size: 11px; color: var(--text-3)">按修改时间倒序</span>
+        <span style="font-size: 11px; color: var(--text-3)">
+          {{ mode === "doc" ? "最近修改的文章优先" : "按修改时间倒序" }}
+        </span>
       </div>
 
-      <div class="att-grid">
+      <div v-if="groupsLoading" class="att-loading">
+        <Icon name="refresh" size="sm" />正在整理文章归属…
+      </div>
+
+      <div v-else-if="!app.attachments.length" class="empty-state">
+        <Icon name="inbox" />
+        <p>附件库还是空的。<br />上传图片或文件，粘贴进正文后会自动记到对应文章下。</p>
+        <button class="btn primary" @click="pickAndUpload"><Icon name="plus" size="sm" />上传文件</button>
+      </div>
+
+      <div v-else-if="mode === 'doc'" class="att-groups">
+        <section v-if="sharedList.length" id="att-shared" class="att-group att-shared">
+          <div class="att-group-hd">
+            <span class="gh-ic"><Icon name="link" size="sm" /></span>
+            <div class="gh-txt">
+              <b>跨文章共享</b>
+              <span>同一份附件被多篇文章使用，不重复塞进每篇</span>
+            </div>
+            <span class="gh-count">{{ sharedList.length }} 个</span>
+          </div>
+          <div class="att-grid">
+            <div
+              v-for="a in sharedList"
+              :key="a.path"
+              class="att-card"
+              :class="{ on: app.activeAttach === a.path }"
+              @click="app.activeAttach = a.path"
+            >
+              <div class="thumb" :class="`k-${a.kind}`">
+                <img v-if="thumbs[a.rel]" :src="thumbs[a.rel]" :alt="a.name" />
+                <Icon v-else class="ic" :name="iconOf(a.kind)" />
+                <span v-if="!thumbs[a.rel]" class="tbadge">{{ badge(a) }}</span>
+              </div>
+              <div class="meta">
+                <b>{{ a.name }}</b>
+                <span>{{ metaOf(a) }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section v-for="x in articleGroups" :key="x.group.path" class="att-group">
+          <div class="att-group-hd">
+            <span class="gh-ic doc"><Icon name="file" size="sm" /></span>
+            <div class="gh-txt">
+              <b>{{ x.group.title }}</b>
+              <span>{{ x.group.path }}</span>
+            </div>
+            <span class="gh-count">{{ x.atts.length }} 个</span>
+            <button v-if="x.sharedCount" class="gh-shared" @click="jumpShared">另有 {{ x.sharedCount }} 个共享</button>
+            <button class="gh-open" title="打开这篇文章" @click="openGroupDoc(x.group.path)">
+              <Icon name="arrowRight" size="sm" />
+            </button>
+          </div>
+          <div class="att-grid">
+            <div
+              v-for="a in x.atts"
+              :key="a.path"
+              class="att-card"
+              :class="{ on: app.activeAttach === a.path }"
+              @click="app.activeAttach = a.path"
+            >
+              <div class="thumb" :class="`k-${a.kind}`">
+                <img v-if="thumbs[a.rel]" :src="thumbs[a.rel]" :alt="a.name" />
+                <Icon v-else class="ic" :name="iconOf(a.kind)" />
+                <span v-if="!thumbs[a.rel]" class="tbadge">{{ badge(a) }}</span>
+              </div>
+              <div class="meta">
+                <b>{{ a.name }}</b>
+                <span>{{ metaOf(a) }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section v-if="orphanList.length" id="att-orphan" class="att-group att-orphan">
+          <div class="att-group-hd">
+            <span class="gh-ic"><Icon name="inbox" size="sm" /></span>
+            <div class="gh-txt">
+              <b>未引用</b>
+              <span>没有文章用到，确认后可清理</span>
+            </div>
+            <span class="gh-count">{{ orphanList.length }} 个</span>
+            <button class="gh-shared danger" @click="purgeOrphans">清理</button>
+          </div>
+          <div class="att-grid">
+            <div
+              v-for="a in orphanList"
+              :key="a.path"
+              class="att-card unused"
+              :class="{ on: app.activeAttach === a.path }"
+              @click="app.activeAttach = a.path"
+            >
+              <div class="thumb" :class="`k-${a.kind}`">
+                <img v-if="thumbs[a.rel]" :src="thumbs[a.rel]" :alt="a.name" />
+                <Icon v-else class="ic" :name="iconOf(a.kind)" />
+                <span v-if="!thumbs[a.rel]" class="tbadge">{{ badge(a) }}</span>
+                <span class="ubadge">未引用</span>
+              </div>
+              <div class="meta">
+                <b>{{ a.name }}</b>
+                <span>{{ metaOf(a) }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div v-if="noHit" class="att-no-hit">没有匹配的附件或文章</div>
+
+        <div class="att-drop att-drop-bottom" @click="pickAndUpload">
+          <Icon name="plus" size="sm" />
+          把图片或文件导入附件库，或 <b>点击选择</b> · 单文件上限 200 MB
+        </div>
+      </div>
+
+      <div v-else class="att-grid">
         <div
           v-for="a in list"
           :key="a.path"
           class="att-card"
-          :class="{ on: app.activeAttach === a.path, unused: refOf(a) === 0 }"
+          :class="{ on: app.activeAttach === a.path, unused: countOf(a) === 0 }"
           @click="app.activeAttach = a.path"
         >
           <div class="thumb" :class="`k-${a.kind}`">
             <img v-if="thumbs[a.rel]" :src="thumbs[a.rel]" :alt="a.name" />
             <Icon v-else class="ic" :name="iconOf(a.kind)" />
             <span v-if="!thumbs[a.rel]" class="tbadge">{{ badge(a) }}</span>
-            <span v-if="refOf(a) === 0" class="ubadge">未引用</span>
+            <span v-if="countOf(a) === 0" class="ubadge">未引用</span>
           </div>
           <div class="meta">
             <b>{{ a.name }}</b>
-            <span>{{ fmtSize(a.size) }}<template v-if="refOf(a)"> · {{ refOf(a) }} 篇引用</template></span>
+            <span>{{ metaOf(a) }}</span>
           </div>
         </div>
 
-        <div class="att-drop" @click="uploadAttachments">
+        <div class="att-drop" @click="pickAndUpload">
           <Icon name="plus" size="sm" />
           把图片或文件导入附件库，或 <b>点击选择</b> · 单文件上限 200 MB
         </div>

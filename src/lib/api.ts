@@ -3,6 +3,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   ApiClient,
   Attachment,
+  AttachmentDocGroup,
   DataDirs,
   DocRef,
   GitInfo,
@@ -722,6 +723,33 @@ export async function listAttachments(): Promise<Attachment[]> {
 export async function attachmentDocs(id: string, name: string): Promise<DocRef[]> {
   if (!isTauri) return [];
   return invoke<DocRef[]>("attachment_docs", { id, name });
+}
+
+/** 附件库「按文章」视图：每篇真正引用过附件的文档，以及它用到的附件 id */
+export async function attachmentGroups(): Promise<AttachmentDocGroup[]> {
+  if (!isTauri) {
+    const groups: AttachmentDocGroup[] = [];
+    for (const [path, content] of Object.entries(mem.files)) {
+      const ids = mem.attach
+        .filter((a) => {
+          if (a.id && (content.includes(`docimg://@${a.id}`) || content.includes(`docimg.localhost/att/${a.id}`))) {
+            return true;
+          }
+          return content.includes(`attachments/${a.name}`);
+        })
+        .map((a) => a.id)
+        .filter((id): id is string => !!id);
+      if (!ids.length) continue;
+      groups.push({
+        path,
+        title: content.match(/^#\s+(.+)$/m)?.[1]?.trim() || path.split("/").pop()?.replace(/\.md$/i, "") || path,
+        mtime: 1763968800,
+        ids,
+      });
+    }
+    return groups;
+  }
+  return invoke<AttachmentDocGroup[]>("attachment_groups");
 }
 
 /** 清理所有零引用的附件，返回被删掉的名称 */

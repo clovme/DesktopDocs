@@ -1022,6 +1022,44 @@
   }
 }
 
+.att-mode {
+  height: 30px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: t.$r-md;
+  background: var(--panel);
+
+  button {
+    height: 24px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-3);
+    font-size: 11px;
+    cursor: pointer;
+    transition: 0.15s;
+
+    &.on {
+      background: var(--win);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
+    }
+  }
+}
+
+.att-shared-note {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--brand);
+  white-space: nowrap;
+}
+
 .att-chips {
   display: flex;
   align-items: center;
@@ -1065,6 +1103,163 @@
   grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
   gap: 13px;
   align-content: start;
+}
+
+.att-loading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.att-groups {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 26px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.att-group {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: t.$r-lg;
+  background: var(--bg-soft, var(--panel));
+  overflow: hidden;
+  scroll-margin-top: 12px;
+
+  .att-group-hd {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 11px;
+    background: var(--win);
+    @include m.hairline(bottom);
+  }
+
+  .gh-ic {
+    width: 26px;
+    height: 26px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 7px;
+    background: var(--panel-2);
+    color: var(--text-2);
+
+    &.doc {
+      color: var(--text-3);
+    }
+  }
+
+  .gh-txt {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+
+    b {
+      font-size: 12px;
+      font-weight: 600;
+      @include m.ellipsis;
+    }
+
+    span {
+      font-size: 10.5px;
+      color: var(--text-3);
+      @include m.ellipsis;
+    }
+  }
+
+  .gh-count {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: var(--panel-2);
+    color: var(--text-3);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .gh-shared {
+    flex: none;
+    border: 0;
+    background: transparent;
+    padding: 2px 3px;
+    color: var(--brand);
+    font-size: 10.5px;
+    cursor: pointer;
+
+    &:hover {
+      text-decoration: underline;
+    }
+
+    &.danger {
+      color: var(--danger);
+    }
+  }
+
+  .gh-open {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--brand-soft);
+      color: var(--brand);
+    }
+  }
+
+  .att-grid {
+    flex: none;
+    overflow: visible;
+    padding: 12px;
+    gap: 11px;
+    grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+  }
+}
+
+.att-group.att-shared {
+  border-color: color-mix(in srgb, var(--brand) 30%, var(--line));
+
+  .gh-ic {
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+}
+
+.att-group.att-orphan {
+  border-style: dashed;
+
+  .gh-ic {
+    background: color-mix(in srgb, var(--danger) 10%, var(--win));
+    color: var(--danger);
+  }
+}
+
+.att-drop-bottom {
+  flex: none;
+  margin-top: 2px;
+}
+
+.att-no-hit {
+  padding: 44px 20px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 11.5px;
 }
 
 .att-card {

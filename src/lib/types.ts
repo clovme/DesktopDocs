@@ -56,6 +56,15 @@ export interface DocRef {
   title: string;
 }
 
+/** 附件库「按文章」视图的一组：一篇真正用过附件的文档 */
+export interface AttachmentDocGroup {
+  path: string;
+  title: string;
+  mtime: number;
+  /** 这篇用到的附件 id */
+  ids: string[];
+}
+
 /** 全文检索的一条命中（正文摘要由后端现解密生成） */
 export interface SearchHit {
   path: string;

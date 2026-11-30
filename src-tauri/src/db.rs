@@ -2539,6 +2539,41 @@ impl Library {
             .collect()
     }
 
+    /// 反向引用表：每篇引用过附件的文档 → 它用到的附件 id。
+    /// 一次读取全库正文，供附件库的「按文章」视图使用。
+    pub fn attachment_groups(&self) -> Vec<(String, String, u64, Vec<String>)> {
+        let atts = self.attachments();
+        let mut st = match self
+            .conn
+            .prepare("SELECT path, title, coalesce(updated, 0) FROM docs ORDER BY path")
+        {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let rows: Vec<(String, String, u64)> = match st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)))
+        {
+            Ok(it) => it.flatten().collect(),
+            Err(_) => return vec![],
+        };
+
+        rows.into_iter()
+            .filter_map(|(path, title, updated)| {
+                let content = self.doc_content(&path)?;
+                let ids: Vec<String> = atts
+                    .iter()
+                    .filter(|a| Self::refers_to(&content, a))
+                    .map(|a| a.id.clone())
+                    .collect();
+                if ids.is_empty() {
+                    None
+                } else {
+                    Some((path, title, updated, ids))
+                }
+            })
+            .collect()
+    }
+
     /// 每个附件被多少篇文档引用（按文档篇数计，同一篇里用两次只算一篇）
     pub fn ref_counts(&self) -> Vec<(String, i64)> {
         let docs = self.doc_contents();
@@ -3336,6 +3371,15 @@ mod attach_tests {
         let counts: Vec<(String, i64)> = lib.ref_counts();
         assert_eq!(counts.iter().find(|(id, _)| id == &a.id).unwrap().1, 2);
         assert_eq!(counts.iter().find(|(id, _)| id == &b.id).unwrap().1, 1);
+
+        // 按文章聚合：两篇都出现，a 出现在两组，b 只在 two
+        let groups = lib.attachment_groups();
+        assert_eq!(groups.len(), 2, "只返回真正引用附件的文章");
+        let one = groups.iter().find(|(p, ..)| p == "笔记/one.md").unwrap();
+        assert_eq!(one.3, vec![a.id.clone()]);
+        let two = groups.iter().find(|(p, ..)| p == "笔记/two.md").unwrap();
+        assert_eq!(two.3.len(), 2);
+        assert!(two.3.contains(&a.id) && two.3.contains(&b.id));
 
         // 删掉 two：b 没人要了，a 还有 one 在用
         lib.delete_doc("笔记/two.md");
