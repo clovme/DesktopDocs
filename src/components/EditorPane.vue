@@ -295,6 +295,7 @@ const imgPos = reactive({ x: 0, y: 0 });
 
 function openImgPop(ev: MouseEvent) {
   if (!ensureEdit()) return;
+  filePop.open = false;
   tablePop.open = false;
   linkPop.open = false;
   imgPop.open = true;
@@ -345,6 +346,80 @@ async function pickFromLib(a: { id?: string; rel: string; name: string }) {
   }
 }
 
+/* 插入文件：同样先选来源；附件库只列非图片文件，避免和图片入口混在一起 */
+const filePop = reactive({ open: false, from: "" as "" | "disk" | "lib", q: "" });
+const filePos = reactive({ x: 0, y: 0 });
+
+const libFiles = computed(() => {
+  const k = filePop.q.trim().toLowerCase();
+  return app.attachments
+    .filter((a) => a.kind !== "image")
+    .filter((a) => !k || a.name.toLowerCase().includes(k));
+});
+
+const libFileCount = computed(() => app.attachments.filter((a) => a.kind !== "image").length);
+
+function extLabel(name: string) {
+  const ext = name.includes(".") ? name.split(".").pop() || "" : "";
+  return ext && ext.length <= 6 ? ext.toUpperCase() : "FILE";
+}
+
+function fileIcon(kind: string) {
+  if (kind === "video" || kind === "audio") return "film";
+  if (kind === "pdf" || kind === "doc") return "file";
+  return "clip";
+}
+
+function openFilePop(ev: MouseEvent) {
+  if (!ensureEdit()) return;
+  imgPop.open = false;
+  tablePop.open = false;
+  linkPop.open = false;
+  filePop.open = true;
+  filePop.from = "";
+  filePop.q = "";
+  const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+  filePos.x = Math.min(r.left, window.innerWidth - 348);
+  filePos.y = r.bottom + 4;
+}
+
+function closeFilePop() {
+  filePop.open = false;
+}
+
+function pickFileFromDisk() {
+  filePop.open = false;
+  void insertFilesFromDisk();
+}
+
+async function pickFileFromLib(a: { id?: string; rel: string; name: string }) {
+  try {
+    const id = a.id || a.rel;
+    if (el.insertAttachmentBlock(id, a.name)) {
+      filePop.open = false;
+      toast(`已插入文件：${a.name}`);
+    } else {
+      toast("插入失败：编辑器未就绪");
+    }
+  } catch (e: any) {
+    toast(`插入文件失败：${e?.message ?? e}`);
+  }
+}
+
+function onFileOutside(e: MouseEvent) {
+  const t = e.target as HTMLElement | null;
+  if (t?.closest(".file-pop") || t?.closest("[data-file-btn]")) return;
+  filePop.open = false;
+}
+
+watch(
+  () => filePop.open,
+  (v) => {
+    if (v) document.addEventListener("pointerdown", onFileOutside, true);
+    else document.removeEventListener("pointerdown", onFileOutside, true);
+  }
+);
+
 function onImgOutside(e: MouseEvent) {
   const t = e.target as HTMLElement | null;
   if (t?.closest(".img-pop") || t?.closest("[data-img-btn]")) return;
@@ -366,6 +441,7 @@ const tblPos = reactive({ x: 0, y: 0 });
 function toggleTablePop(ev: MouseEvent) {
   if (!ensureEdit()) return;
   imgPop.open = false;
+  filePop.open = false;
   if (tablePop.open) {
     tablePop.open = false;
     return;
@@ -417,6 +493,7 @@ function openLinkPop(ev: MouseEvent) {
   if (!ensureEdit()) return;
   tablePop.open = false;
   imgPop.open = false;
+  filePop.open = false;
   linkPop.open = true;
   linkPop.href = "https://";
   linkPop.label = el.selectionInfo().text;
@@ -931,7 +1008,13 @@ onBeforeUnmount(() => {
         >
           <Icon name="img" size="sm" />
         </button>
-        <button class="icon-btn" title="插入文件附件（PDF / Word / 文本等）" @click="insertFilesFromDisk">
+        <button
+          class="icon-btn"
+          data-file-btn
+          :class="{ on: filePop.open }"
+          title="插入文件附件（本机文件或附件库）"
+          @click="openFilePop($event)"
+        >
           <Icon name="clip" size="sm" />
         </button>
         <button class="icon-btn" title="插入分隔线" @click="cmd(insertHrCommand)">
@@ -1049,6 +1132,55 @@ onBeforeUnmount(() => {
           </div>
           <div v-else class="img-empty">
             {{ imgPop.q.trim() ? "没有匹配的图片，换个关键词试试。" : "附件库里还没有图片，先用「从这台电脑选」挑一张。" }}
+          </div>
+        </template>
+      </div>
+
+      <!-- 插入文件：本机上传 / 附件库 -->
+      <div
+        v-if="filePop.open"
+        class="img-pop file-pop"
+        :style="{ left: filePos.x + 'px', top: filePos.y + 'px' }"
+        @keydown.esc.prevent="closeFilePop()"
+      >
+        <div class="imgpop-head">
+          <span class="hint">插入文件</span>
+          <button class="x" title="关闭" @click="closeFilePop()"><Icon name="close" size="sm" /></button>
+        </div>
+
+        <template v-if="filePop.from === ''">
+          <button class="img-src" @click="pickFileFromDisk()">
+            <span class="ic"><Icon name="folder" size="sm" /></span>
+            <span class="tx"><b>从这台电脑选</b><i>可多选 PDF、Word、文本等文件，存进库里再插入</i></span>
+          </button>
+          <button class="img-src" @click="filePop.from = 'lib'">
+            <span class="ic"><Icon name="inbox" size="sm" /></span>
+            <span class="tx"><b>从附件库选</b><i>库里已有 {{ libFileCount }} 个文件，引用现成的，不再存一份</i></span>
+          </button>
+        </template>
+
+        <template v-else>
+          <div class="img-lib-bar">
+            <button class="back" title="返回" @click="filePop.from = ''"><Icon name="chev" size="sm" /></button>
+            <input v-model="filePop.q" class="ipt" placeholder="搜文件名" spellcheck="false" />
+          </div>
+          <div v-if="libFiles.length" class="file-list">
+            <button
+              v-for="a in libFiles"
+              :key="a.rel"
+              class="file-cell"
+              :title="a.name"
+              @click="pickFileFromLib(a)"
+            >
+              <span class="fic"><Icon :name="fileIcon(a.kind)" size="sm" /></span>
+              <span class="ftx">
+                <b>{{ a.name }}</b>
+                <i>{{ extLabel(a.name) }} · {{ a.size >= 1048576 ? `${(a.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(a.size / 1024))} KB` }}</i>
+              </span>
+            </button>
+          </div>
+          <div v-else class="img-empty">
+            {{ filePop.q.trim() ? "没有匹配的文件，换个关键词试试。" : "附件库里还没有非图片文件，先用「从这台电脑选」传一个。" }}
           </div>
         </template>
       </div>

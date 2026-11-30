@@ -1606,6 +1606,69 @@ textarea,
     color: var(--text-3);
     text-align: center;
   }
+
+  &.file-pop {
+    width: 336px;
+  }
+
+  .file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 260px;
+    overflow: auto;
+  }
+
+  .file-cell {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 7px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--brand-soft);
+    }
+
+    .fic {
+      flex: none;
+      width: 26px;
+      height: 26px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      color: var(--text-3);
+      background: var(--panel);
+    }
+
+    .ftx {
+      min-width: 0;
+
+      b {
+        display: block;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      i {
+        display: block;
+        margin-top: 1px;
+        font-size: 10.5px;
+        font-style: normal;
+        color: var(--text-3);
+      }
+    }
+  }
 }
 
 /* 分组折叠菜单：fixed 定位，落在触发按钮下方，不受工具条横向滚动裁剪 */
