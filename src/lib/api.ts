@@ -779,6 +779,12 @@ export async function importAttachments(paths: string[]): Promise<Attachment[]> 
   return invoke<Attachment[]>("import_attachments", { paths });
 }
 
+/** 预览前先把附件在后台解密进缓存，避免 docimg 协议线程里现解大文件卡住窗口 */
+export async function prepareAttachment(rel: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("prepare_attachment", { path: rel });
+}
+
 /** 剪贴板图片：字节直接入库，返回带 id 的附件 */
 export async function importAttachmentBytes(name: string, bytes: number[]): Promise<Attachment> {
   if (!isTauri) {

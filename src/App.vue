@@ -19,6 +19,7 @@ import {
   app,
   activeTab,
   applyAttachmentRefs,
+  applyAttachmentTransfer,
   boot,
   copyDocText,
   exportJob,
@@ -29,6 +30,7 @@ import {
   saveAll,
   togglePanel,
   touchActivity,
+  transferJob,
 } from "./lib/store";
 
 const palette = ref(false);
@@ -109,6 +111,21 @@ const words = computed(() => {
   return cjk + w;
 });
 const lines = computed(() => (activeTab.value?.content ?? "").split("\n").length);
+
+const transferTitle = computed(() => {
+  const j = transferJob.value;
+  if (!j) return "";
+  return j.kind === "save" ? "正在另存附件" : j.kind === "open" ? "正在打开附件" : "正在导入附件";
+});
+const transferPct = computed(() => {
+  const j = transferJob.value;
+  if (!j) return 0;
+  return Math.min(100, Math.max(4, Math.round((j.done / j.total) * 100)));
+});
+const transferIcon = computed(() => {
+  const j = transferJob.value;
+  return j?.kind === "save" ? "export" : j?.kind === "open" ? "folder" : "inbox";
+});
 
 let lastTouch = 0;
 function activity() {
@@ -214,6 +231,11 @@ onMounted(async () => {
         pct: Math.max(exportJob.value.pct, e.payload.pct),
       };
     });
+    // 附件导入 / 另存 / 打开：同样在后台线程跑，右下角只显示进度
+    listen<{ kind: string; stage: string; done: number; total: number; name: string }>(
+      "attachment-transfer",
+      (e) => applyAttachmentTransfer(e.payload)
+    );
   }
 });
 
@@ -318,6 +340,18 @@ onBeforeUnmount(() => {
         打印交给本机 Edge，这一段会慢一些
       </div>
       <div class="hint">导出期间可以继续写，不会打断你</div>
+    </div>
+
+    <!-- 附件后台任务：导入 / 另存 / 打开都不堵界面，右下角显示进度 -->
+    <div v-if="transferJob && !exportJob" class="export-hud transfer-hud">
+      <div class="hd-row">
+        <Icon :name="transferIcon" size="sm" />
+        <b>{{ transferTitle }}</b>
+        <span class="pct">{{ transferPct }}%</span>
+      </div>
+      <div class="stage">{{ transferJob.stage }}<template v-if="transferJob.name"> · {{ transferJob.name }}</template></div>
+      <div class="bar"><i :style="{ width: String(transferPct) + '%' }"></i></div>
+      <div class="hint">后台处理，界面可以继续用</div>
     </div>
   </div>
 </template>

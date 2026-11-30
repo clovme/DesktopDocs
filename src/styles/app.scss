@@ -2681,6 +2681,13 @@ textarea,
   }
 }
 
+/* 附件任务的文件名可能很长，单行省略，别把浮层撑宽 */
+.transfer-hud .stage {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 
 /* ---------------- 属性页：星标与标签编辑 ---------------- */
 

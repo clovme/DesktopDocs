@@ -16,7 +16,7 @@ mod settings_store;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -353,12 +353,41 @@ pub struct SyncReport {
     pub files: u64,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentTransfer {
+    kind: String,
+    stage: String,
+    done: usize,
+    total: usize,
+    name: String,
+}
+
+fn emit_transfer(app: &AppHandle, kind: &str, stage: &str, done: usize, total: usize, name: &str) {
+    let _ = app.emit(
+        "attachment-transfer",
+        AttachmentTransfer {
+            kind: kind.to_string(),
+            stage: stage.to_string(),
+            done,
+            total,
+            name: name.to_string(),
+        },
+    );
+}
+
 pub struct AppState {
     vault: Mutex<Option<PathBuf>>,
     lib: Mutex<Option<Library>>,
     /// 当前库的数据库口令（只在本次进程里留着；锁屏不清，退出应用才没）
     /// Zeroizing：被覆盖或进程退出时把内存擦掉，别留一整天明文
     db_pwd: Mutex<Option<Zeroizing<String>>>,
+    /// 最近一次解密过的附件明文。视频拖动进度会连续发多个 Range 请求，
+    /// 每次都从密文重新解 30MB 太浪费；只缓存一份，换附件就替换。
+    att_cache: Mutex<Option<(String, String, Arc<Vec<u8>>)>>,
+    /// 同一时刻只允许一个线程解附件；解 30MB 视频时别并发解好几份，
+    /// 同时尽量不长时间占着 library 锁，避免保存正文被拖住。
+    att_lock: Mutex<()>,
 }
 
 impl Default for AppState {
@@ -367,6 +396,8 @@ impl Default for AppState {
             vault: Mutex::new(None),
             lib: Mutex::new(None),
             db_pwd: Mutex::new(None),
+            att_cache: Mutex::new(None),
+            att_lock: Mutex::new(()),
         }
     }
 }
@@ -589,7 +620,7 @@ fn kind_of(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
     match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => "image",
-        "mp4" | "mov" | "webm" | "mkv" | "avi" | "wmv" => "video",
+        "mp4" | "mov" | "webm" | "mkv" | "ts" | "m2ts" | "mts" | "avi" | "wmv" => "video",
         "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" => "audio",
         "pdf" => "pdf",
         "doc" | "docx" | "md" | "txt" | "rtf" | "xls" | "xlsx" | "ppt" | "pptx" => "doc",
@@ -635,6 +666,133 @@ fn parse_byte_range(raw: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
         return Err(());
     }
     Ok(Some((start, end)))
+}
+
+/// 附件明文缓存上限：单个文件 96MB，超过的就不整份进内存。
+const ATT_CACHE_MAX: usize = 96 * 1024 * 1024;
+
+fn cached_attachment(state: &State<AppState>, id: &str) -> Option<(String, Arc<Vec<u8>>)> {
+    state
+        .att_cache
+        .lock()
+        .ok()
+        .and_then(|c| c.clone())
+        .filter(|(cid, _, _)| cid == id)
+        .map(|(_, mime, bytes)| (mime, bytes))
+}
+
+/// 在后台线程里读密文、解密并放进缓存。这里故意不长时间持有 library 锁：
+/// 视频 30MB 在调试版要十几秒，如果锁着库，保存正文、列附件都会被拖住。
+fn load_attachment_cached(state: &State<AppState>, id: &str) -> Option<(String, Arc<Vec<u8>>)> {
+    if let Some(hit) = cached_attachment(state, id) {
+        return Some(hit);
+    }
+    // 同一附件只解一次；并发的 Range 请求在这里排队，等缓存填好直接复用。
+    let _guard = state.att_lock.lock();
+    if let Some(hit) = cached_attachment(state, id) {
+        return Some(hit);
+    }
+    let vault = state.vault.lock().ok().and_then(|v| v.clone())?;
+    let info = {
+        let g = state.lib.lock().ok()?;
+        let l = g.as_ref()?;
+        let row = l.attachment_by_id(id)?;
+        let file = l.attachment_file(&vault, id);
+        Some((row.mime, row.salt, file))
+    };
+    let Some((mime, salt, file)) = info else {
+        return None;
+    };
+    let bytes = if let Some(p) = file {
+        fs::read(&p).ok().and_then(|blob| {
+            if salt.is_empty() {
+                Some(blob)
+            } else {
+                docfile::open(docfile::ATT_DOMAIN, &salt, id, &blob).ok()
+            }
+        })
+    } else {
+        // 老库里还没迁到磁盘的附件，退回库内 BLOB
+        state
+            .lib
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|l| l.attachment_bytes(&vault, id)))
+    }?;
+    let arc = Arc::new(bytes);
+    if arc.len() <= ATT_CACHE_MAX {
+        if let Ok(mut c) = state.att_cache.lock() {
+            *c = Some((id.to_string(), mime.clone(), arc.clone()));
+        }
+    }
+    Some((mime, arc))
+}
+
+/// 媒体预览前先把附件在后台解好；这样 docimg 协议只做内存切片，
+/// 不会在 WebView 的协议线程里解密 30MB 把整个窗口卡住。
+#[tauri::command]
+async fn prepare_attachment(app: AppHandle, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let id = attachment_id_of(&path);
+        load_attachment_cached(&state, &id)
+            .map(|_| ())
+            .ok_or_else(|| "附件不存在或解不开".to_string())
+    })
+    .await
+    .map_err(|e| format!("准备附件线程异常：{e}"))?
+}
+fn media_response(
+    mime: &str,
+    bytes: &[u8],
+    method: &tauri::http::Method,
+    range_header: Option<&str>,
+) -> tauri::http::Response<Vec<u8>> {
+    let total = bytes.len() as u64;
+    let mut status = 200u16;
+    let mut content_range: Option<String> = None;
+    let mut body = Vec::new();
+
+    if method != tauri::http::Method::HEAD {
+        if let Some(raw) = range_header {
+            match parse_byte_range(raw, total) {
+                Ok(Some((s, e))) => {
+                    status = 206;
+                    content_range = Some(format!("bytes {s}-{e}/{total}"));
+                    body = bytes[s as usize..=e as usize].to_vec();
+                }
+                _ => {
+                    status = 416;
+                    content_range = Some(format!("bytes */{total}"));
+                }
+            }
+        } else {
+            body = bytes.to_vec();
+        }
+    }
+
+    let mut builder = tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .header("Accept-Ranges", "bytes")
+        .header("Access-Control-Allow-Origin", "*")
+        .header(
+            "Access-Control-Expose-Headers",
+            "Content-Range, Content-Length, Accept-Ranges",
+        )
+        .header("Cache-Control", "max-age=86400")
+        .header(
+            "Content-Length",
+            if method == tauri::http::Method::HEAD {
+                total.to_string()
+            } else {
+                body.len().to_string()
+            },
+        );
+    if let Some(cr) = content_range {
+        builder = builder.header("Content-Range", cr);
+    }
+    builder.body(body).unwrap()
 }
 
 fn to_attachment(a: db::AttachRow) -> Attachment {
@@ -1278,21 +1436,21 @@ async fn export_doc_pdf(
 }
 
 #[tauri::command]
-fn write_attachment_file(
-    app: AppHandle,
-    state: State<AppState>,
-    id: String,
-    dest: String,
-) -> Result<(), String> {
-    let root = vault_root(&app, &state)?;
-    let data = with_lib(&app, &state, |l| Ok(l.attachment_bytes(&root, &id)))?;
-    let bytes = data.ok_or_else(|| format!("附件不存在：{id}"))?;
-    if let Some(dir) = std::path::Path::new(&dest).parent() {
-        if !dir.exists() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+async fn write_attachment_file(app: AppHandle, id: String, dest: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let root = vault_root(&app, &state)?;
+        let data = with_lib(&app, &state, |l| Ok(l.attachment_bytes(&root, &id)))?;
+        let bytes = data.ok_or_else(|| format!("附件不存在：{id}"))?;
+        if let Some(dir) = std::path::Path::new(&dest).parent() {
+            if !dir.exists() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
         }
-    }
-    std::fs::write(&dest, bytes).map_err(|e| e.to_string())
+        std::fs::write(&dest, bytes).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("导出附件线程异常：{e}"))?
 }
 
 #[tauri::command]
@@ -1617,40 +1775,48 @@ fn list_attachments(app: AppHandle, state: State<AppState>) -> Result<Vec<Attach
 }
 
 #[tauri::command]
-fn import_attachments(
-    app: AppHandle,
-    state: State<AppState>,
-    paths: Vec<String>,
-) -> Result<Vec<Attachment>, String> {
-    let root = vault_root(&app, &state)?;
-    with_lib(&app, &state, |l| {
-        let mut added = vec![];
-        for src in paths {
-            let from = PathBuf::from(&src);
-            if !from.is_file() {
-                continue;
+async fn import_attachments(app: AppHandle, paths: Vec<String>) -> Result<Vec<Attachment>, String> {
+    let total = paths.len();
+    // 读文件 + AES 加密 + 落盘都放到阻塞线程池里，文件大 / 网络盘慢时也不堵 UI。
+    let task_app = app.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        let state = task_app.state::<AppState>();
+        let result: Result<Vec<Attachment>, String> = (|| {
+            let root = vault_root(&task_app, &state)?;
+            let mut added = vec![];
+            for (i, src) in paths.into_iter().enumerate() {
+                let from = PathBuf::from(&src);
+                let name = from
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| src.clone());
+                emit_transfer(&task_app, "import", "读取并加密", i, total, &name);
+                if !from.is_file() {
+                    continue;
+                }
+                let data = fs::read(&from).map_err(|e| format!("读取 {name} 失败：{e}"))?;
+                let mime = db::mime_of(&name);
+                with_lib(&task_app, &state, |l| {
+                    added.push(to_attachment(l.add_attachment(&root, &name, mime, &data)));
+                    Ok(())
+                })?;
+                emit_transfer(&task_app, "import", "读取并加密", i + 1, total, &name);
             }
-            let name = match from.file_name() {
-                Some(n) => n.to_string_lossy().to_string(),
-                None => continue,
-            };
-            let data = fs::read(&from).map_err(|e| format!("读取 {name} 失败：{e}"))?;
-            let mime = db::mime_of(&name);
-            added.push(to_attachment(l.add_attachment(&root, &name, mime, &data)));
-        }
-        Ok(added)
+            Ok(added)
+        })();
+        emit_transfer(&task_app, "import", "完成", total, total, "");
+        result
     })
-    .map(|v| {
-        mark_refs_dirty();
-        v
-    })
+    .await
+    .map_err(|e| format!("导入线程异常：{e}"))??;
+    mark_refs_dirty();
+    Ok(out)
 }
 
 /// 剪贴板里的图片：前端把字节传进来，落盘到 attachments/…，库里只留路径
 #[tauri::command]
-fn import_attachment_bytes(
+async fn import_attachment_bytes(
     app: AppHandle,
-    state: State<AppState>,
     name: String,
     data: Vec<u8>,
 ) -> Result<Attachment, String> {
@@ -1660,16 +1826,27 @@ fn import_attachment_bytes(
     if data.len() > 64 * 1024 * 1024 {
         return Err("图片太大（超过 64MB）".into());
     }
-    let root = vault_root(&app, &state)?;
     let name = clean_attach_name(&name);
-    let mime = db::mime_of(&name);
-    with_lib(&app, &state, |l| {
-        Ok(to_attachment(l.add_attachment(&root, &name, mime, &data)))
+    let total = 1usize;
+    let task_app = app.clone();
+    let task_name = name.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        let state = task_app.state::<AppState>();
+        emit_transfer(&task_app, "import", "加密图片", 0, total, &task_name);
+        let result: Result<Attachment, String> = (|| {
+            let root = vault_root(&task_app, &state)?;
+            let mime = db::mime_of(&task_name);
+            with_lib(&task_app, &state, |l| {
+                Ok(to_attachment(l.add_attachment(&root, &task_name, mime, &data)))
+            })
+        })();
+        emit_transfer(&task_app, "import", "完成", total, total, "");
+        result
     })
-    .map(|v| {
-        mark_refs_dirty();
-        v
-    })
+    .await
+    .map_err(|e| format!("保存图片线程异常：{e}"))??;
+    mark_refs_dirty();
+    Ok(out)
 }
 
 /// 附件名只保留安全字符，空名给个兜底
@@ -1718,94 +1895,114 @@ fn delete_attachment(app: AppHandle, state: State<AppState>, path: String) -> Re
 
 /// 把库里的附件导出到缓存目录再用系统默认程序打开
 #[tauri::command]
-fn open_attachment(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
-    let root = vault_root(&app, &state)?;
-    let key = attachment_id_of(&path);
-    let (name, data) = with_lib(&app, &state, |l| {
-        let id = if l.attachment_by_id(&key).is_some() {
-            key.clone()
-        } else {
-            l.attachment_by_name(&key)
-                .map(|a| a.id)
-                .unwrap_or(key.clone())
-        };
-        let row = l
-            .attachment_by_id(&id)
-            .ok_or_else(|| "附件不存在".to_string())?;
-        let data = l
-            .attachment_bytes(&root, &id)
-            .ok_or_else(|| "附件文件缺失".to_string())?;
-        Ok((row.name, data))
-    })?;
+async fn open_attachment(app: AppHandle, path: String) -> Result<(), String> {
+    // 解密 + 写临时缓存也在后台线程，别让「打开附件」把编辑窗口卡住。
+    tauri::async_runtime::spawn_blocking(move || {
+        emit_transfer(&app, "open", "准备打开", 0, 1, "");
+        let result: Result<(), String> = (|| {
+            let state = app.state::<AppState>();
+            let root = vault_root(&app, &state)?;
+            let key = attachment_id_of(&path);
+            let (name, data) = with_lib(&app, &state, |l| {
+                let id = if l.attachment_by_id(&key).is_some() {
+                    key.clone()
+                } else {
+                    l.attachment_by_name(&key)
+                        .map(|a| a.id)
+                        .unwrap_or(key.clone())
+                };
+                let row = l
+                    .attachment_by_id(&id)
+                    .ok_or_else(|| "附件不存在".to_string())?;
+                let data = l
+                    .attachment_bytes(&root, &id)
+                    .ok_or_else(|| "附件文件缺失".to_string())?;
+                Ok((row.name, data))
+            })?;
+            emit_transfer(&app, "open", "写入临时文件", 0, 1, &name);
 
-    let cache = root.join(".desktopdocs").join("cache");
-    fs::create_dir_all(&cache).map_err(|e| format!("创建缓存目录失败：{e}"))?;
-    let abs = cache.join(&name);
-    fs::write(&abs, data).map_err(|e| format!("写入缓存失败：{e}"))?;
+            let cache = root.join(".desktopdocs").join("cache");
+            fs::create_dir_all(&cache).map_err(|e| format!("创建缓存目录失败：{e}"))?;
+            let abs = cache.join(&name);
+            fs::write(&abs, data).map_err(|e| format!("写入缓存失败：{e}"))?;
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("explorer.exe");
-        cmd.raw_arg(format!("\"{}\"", abs.to_string_lossy()));
-        let _ = cmd.spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(&abs).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&abs).spawn();
-    }
-    Ok(())
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                let mut cmd = std::process::Command::new("explorer.exe");
+                cmd.raw_arg(format!("\"{}\"", abs.to_string_lossy()));
+                let _ = cmd.spawn();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = std::process::Command::new("open").arg(&abs).spawn();
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let _ = std::process::Command::new("xdg-open").arg(&abs).spawn();
+            }
+            Ok(())
+        })();
+        emit_transfer(&app, "open", "完成", 1, 1, "");
+        result
+    })
+    .await
+    .map_err(|e| format!("打开附件线程异常：{e}"))?
 }
 
 /// 把附件解密后另存到用户选择的位置
 #[tauri::command]
-fn save_attachment(
-    app: AppHandle,
-    state: State<AppState>,
-    path: String,
-    dest: String,
-) -> Result<(), String> {
-    let root = vault_root(&app, &state)?;
-    let key = attachment_id_of(&path);
-    let (name, data) = with_lib(&app, &state, |l| {
-        let id = if l.attachment_by_id(&key).is_some() {
-            key.clone()
-        } else {
-            l.attachment_by_name(&key)
-                .map(|a| a.id)
-                .unwrap_or(key.clone())
-        };
-        let row = l
-            .attachment_by_id(&id)
-            .ok_or_else(|| "附件不存在".to_string())?;
-        let data = l
-            .attachment_bytes(&root, &id)
-            .ok_or_else(|| "附件文件缺失".to_string())?;
-        Ok((row.name, data))
-    })?;
+async fn save_attachment(app: AppHandle, path: String, dest: String) -> Result<(), String> {
+    // 解密 + 写盘都在后台线程，30MB 以上的附件也不会把窗口噎住。
+    let task_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        emit_transfer(&task_app, "save", "读取附件", 0, 1, "");
+        let result: Result<(), String> = (|| {
+            let state = task_app.state::<AppState>();
+            let root = vault_root(&task_app, &state)?;
+            let key = attachment_id_of(&path);
+            let (name, data) = with_lib(&task_app, &state, |l| {
+                let id = if l.attachment_by_id(&key).is_some() {
+                    key.clone()
+                } else {
+                    l.attachment_by_name(&key)
+                        .map(|a| a.id)
+                        .unwrap_or(key.clone())
+                };
+                let row = l
+                    .attachment_by_id(&id)
+                    .ok_or_else(|| "附件不存在".to_string())?;
+                let data = l
+                    .attachment_bytes(&root, &id)
+                    .ok_or_else(|| "附件文件缺失".to_string())?;
+                Ok((row.name, data))
+            })?;
+            emit_transfer(&task_app, "save", "解密并写入", 0, 1, &name);
 
-    let mut target = PathBuf::from(dest);
-    if target.as_os_str().is_empty() {
-        return Err("没有选择保存位置".into());
-    }
-    if target.is_dir() {
-        return Err("保存位置是一个文件夹，请指定文件名".into());
-    }
-    // 用户如果删掉了扩展名，沿用附件原名里的扩展名，避免存成无类型文件
-    if target.extension().is_none() {
-        if let Some(ext) = Path::new(&name).extension() {
-            target.set_extension(ext);
-        }
-    }
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败：{e}"))?;
-    }
-    fs::write(&target, data).map_err(|e| format!("写入附件失败：{e}"))?;
-    Ok(())
+            let mut target = PathBuf::from(dest);
+            if target.as_os_str().is_empty() {
+                return Err("没有选择保存位置".into());
+            }
+            if target.is_dir() {
+                return Err("保存位置是一个文件夹，请指定文件名".into());
+            }
+            // 用户如果删掉了扩展名，沿用附件原名里的扩展名，避免存成无类型文件
+            if target.extension().is_none() {
+                if let Some(ext) = Path::new(&name).extension() {
+                    target.set_extension(ext);
+                }
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败：{e}"))?;
+            }
+            fs::write(&target, data).map_err(|e| format!("写入附件失败：{e}"))?;
+            Ok(())
+        })();
+        emit_transfer(&task_app, "save", "完成", 1, 1, "");
+        result
+    })
+    .await
+    .map_err(|e| format!("保存附件线程异常：{e}"))?
 }
 
 /// 导出成可读 Markdown：正文解密成 <dest>/<原路径>.md，附件解密成 <dest>/attachments/<id><扩展名>
@@ -2705,67 +2902,30 @@ pub fn run() {
                 .trim_start_matches('@')
                 .to_string();
             let state = ctx.app_handle().state::<AppState>();
-            let vault = state.vault.lock().ok().and_then(|g| g.clone());
-            let found = state.lib.lock().ok().and_then(|g| {
-                g.as_ref().and_then(|l| {
-                    let root = vault.as_deref()?;
-                    l.attachment_by_id(&id)
-                        .map(|a| (a.mime, l.attachment_bytes(root, &id).unwrap_or_default()))
-                })
-            });
-            match found {
-                Some((mime, bytes)) => {
-                    let total = bytes.len() as u64;
-                    let method = req.method().clone();
-                    let range_header = req
-                        .headers()
-                        .get("range")
-                        .and_then(|v| v.to_str().ok())
-                        .map(ToString::to_string);
-                    let mut status = 200u16;
-                    let mut content_range: Option<String> = None;
-                    let mut body = bytes;
+            let range_header = req
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string);
+            let method = req.method().clone();
+            // 先看缓存：同一段视频拖动进度会连续发很多 Range 请求，
+            // 每次都重新读密文 + AES 解密整份，31MB 的文件会明显卡首帧。
+            let cached = state
+                .att_cache
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .filter(|(cid, _, _)| cid == &id)
+                .map(|(_, mime, bytes)| (mime, bytes));
+            if let Some((mime, bytes)) = cached {
+                return media_response(&mime, bytes.as_slice(), &method, range_header.as_deref());
+            }
 
-                    if method != tauri::http::Method::HEAD {
-                        if let Some(raw) = range_header.as_deref() {
-                            match parse_byte_range(raw, total) {
-                                Ok(Some((s, e))) => {
-                                    status = 206;
-                                    content_range =
-                                        Some(format!("bytes {s}-{e}/{total}"));
-                                    body = body[s as usize..=e as usize].to_vec();
-                                }
-                                _ => {
-                                    status = 416;
-                                    content_range = Some(format!("bytes */{total}"));
-                                    body = Vec::new();
-                                }
-                            }
-                        }
-                    }
-
-                    let mut builder = tauri::http::Response::builder()
-                        .status(status)
-                        .header("Content-Type", mime)
-                        .header("Accept-Ranges", "bytes")
-                        .header("Access-Control-Allow-Origin", "*")
-                        .header(
-                            "Access-Control-Expose-Headers",
-                            "Content-Range, Content-Length, Accept-Ranges",
-                        )
-                        .header("Cache-Control", "max-age=86400")
-                        .header(
-                            "Content-Length",
-                            if method == tauri::http::Method::HEAD {
-                                total.to_string()
-                            } else {
-                                body.len().to_string()
-                            },
-                        );
-                    if let Some(cr) = content_range {
-                        builder = builder.header("Content-Range", cr);
-                    }
-                    builder.body(body).unwrap()
+            // 缓存没命中时才现解。视频/文档预览会先调 prepare_attachment 在后台解好，
+            // 走到这里通常已经是内存命中；直接给图片等小附件留一条兜底路径。
+            match load_attachment_cached(&state, &id) {
+                Some((mime, arc)) => {
+                    media_response(&mime, arc.as_slice(), &method, range_header.as_deref())
                 }
                 None => tauri::http::Response::builder()
                     .status(404)
@@ -3129,6 +3289,7 @@ pub fn run() {
             list_attachments,
             import_attachments,
             import_attachment_bytes,
+            prepare_attachment,
             delete_attachment,
             open_attachment,
             save_attachment,

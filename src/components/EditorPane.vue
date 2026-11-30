@@ -364,7 +364,8 @@ function extLabel(name: string) {
   return ext && ext.length <= 6 ? ext.toUpperCase() : "FILE";
 }
 
-function fileIcon(kind: string) {
+function fileIcon(kind: string, name = "") {
+  if (name.toLowerCase().endsWith(".docx")) return "word";
   if (kind === "video" || kind === "audio") return "film";
   if (kind === "pdf" || kind === "doc") return "file";
   return "clip";
@@ -1172,7 +1173,7 @@ onBeforeUnmount(() => {
               :title="a.name"
               @click="pickFileFromLib(a)"
             >
-              <span class="fic"><Icon :name="fileIcon(a.kind)" size="sm" /></span>
+              <span class="fic"><Icon :name="fileIcon(a.kind, a.name)" size="sm" /></span>
               <span class="ftx">
                 <b>{{ a.name }}</b>
                 <i>{{ extLabel(a.name) }} · {{ a.size >= 1048576 ? `${(a.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(a.size / 1024))} KB` }}</i>

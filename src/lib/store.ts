@@ -897,6 +897,42 @@ async function prepareExport(path?: string) {
 /** 正在进行的导出（后台线程跑，界面照常能用；进度条靠后端 export-progress 事件推） */
 export const exportJob = ref<null | { kind: "html" | "pdf"; stage: string; pct: number }>(null);
 
+/** 附件导入 / 另存 / 打开的后台任务（Rust 端在阻塞线程池里做，前端只显示进度） */
+export const transferJob = ref<null | {
+  kind: "import" | "save" | "open";
+  stage: string;
+  name: string;
+  done: number;
+  total: number;
+}>(null);
+
+let transferTimer: number | undefined;
+
+export function applyAttachmentTransfer(p: {
+  kind: string;
+  stage: string;
+  done: number;
+  total: number;
+  name: string;
+}) {
+  const total = Math.max(1, p.total);
+  const done = Math.min(total, Math.max(0, p.done));
+  const prev = transferJob.value;
+  transferJob.value = {
+    kind: (["import", "save", "open"].includes(p.kind) ? p.kind : "import") as "import" | "save" | "open",
+    stage: p.stage || "处理中",
+    name: p.name || prev?.name || "",
+    done,
+    total,
+  };
+  window.clearTimeout(transferTimer);
+  if (done >= total) {
+    transferTimer = window.setTimeout(() => {
+      transferJob.value = null;
+    }, 900);
+  }
+}
+
 /** 导出为 HTML（单文件，图片内联，可直接发给人看） */
 export async function exportDocAsHtml(path?: string) {
   if (exportJob.value) {

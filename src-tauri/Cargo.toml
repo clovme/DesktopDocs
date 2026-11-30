@@ -56,6 +56,17 @@ sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 [profile.dev]
 incremental = true # 以较小的步骤编译您的二进制文件。
 
+# 调试版里附件解密默认是未优化的，30MB 视频首帧要十几秒。
+# 只给加解密相关的几个小 crate 开优化，Tauri 依赖仍然保持快速增量编译。
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3
+[profile.dev.package.ghash]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 opt-level = "s"     # 修正："z" 为极致优化体积，"s" 为平衡体积与速度。

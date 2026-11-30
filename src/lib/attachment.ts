@@ -12,7 +12,7 @@
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import { app, toast } from "./store";
-import { attachmentUrl, fetchAttachmentBlob, saveAttachmentAs } from "./api";
+import { attachmentUrl, fetchAttachmentBlob, prepareAttachment, saveAttachmentAs } from "./api";
 
 /** design/svg/document-file-html.svg：HTML 附件的 32×32 文件图标 */
 const HTML_ICON =
@@ -75,6 +75,9 @@ const EXT_KIND: Record<string, string> = {
   mov: "video",
   webm: "video",
   mkv: "video",
+  ts: "video",
+  m2ts: "video",
+  mts: "video",
   avi: "video",
   wmv: "video",
   mp3: "audio",
@@ -110,7 +113,8 @@ function labelOf(kind: string, name: string) {
   return extOf(name).toUpperCase() || "FILE";
 }
 
-function iconName(kind: string) {
+function iconName(kind: string, name = "") {
+  if (extOf(name) === "docx") return "docx";
   if (kind === "image") return "img";
   if (kind === "video" || kind === "audio") return "film";
   if (kind === "html") return "html";
@@ -201,6 +205,9 @@ export const attachmentSchema = $nodeSchema("attachment", () => ({
 const ICON_PATHS: Record<string, string> = {
   file:
     '<path d="M6.5 3.5h7l3.5 3.5v11.5a1 1 0 0 1-1 1H6.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M13.5 3.5v3.5H17"/><path d="M8.5 12h6M8.5 15h4"/>',
+  // Word 文档单独一个「W」标记，别再和 PDF / 普通文件共用同一个图标
+  docx:
+    '<path d="M6.5 3.5h8l4.5 4.5v12.5a1 1 0 0 1-1 1H6.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M14.5 3.5v4.5H19"/><path d="M8.6 11.2l1.8 5.4 1.9-3.6 1.9 3.6 1.8-5.4"/>',
   film:
     '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M10 9.2l4.6 2.8-4.6 2.8Z"/><path d="M8 2.8v2.2M16 2.8v2.2"/>',
   inbox:
@@ -231,11 +238,13 @@ const view: NodeViewConstructor = (node, editorView) => {
   let previewOpen = false;
   let destroyed = false;
   let rendered = false;
+  let renderSeq = 0;
   let activeVideo: HTMLVideoElement | null = null;
+  let activeTs: { destroy: () => void } | null = null;
 
   const head = document.createElement("div");
   head.className = "md-att-head";
-  const ic = iconEl(iconName(kindOf(name)));
+  const ic = iconEl(iconName(kindOf(name), name));
   const text = document.createElement("div");
   text.className = "md-att-text";
   const title = document.createElement("b");
@@ -280,6 +289,7 @@ const view: NodeViewConstructor = (node, editorView) => {
     const pm = previewMode(name);
     if (pm === "none") return;
     rendered = true;
+    const seq = ++renderSeq;
     panel.innerHTML = "";
     panel.classList.add("open");
     const state = document.createElement("div");
@@ -288,32 +298,87 @@ const view: NodeViewConstructor = (node, editorView) => {
       pm === "docx" ? "正在排版 Word 文档…" : pm === "video" ? "正在加载视频…" : "正在加载预览…";
     panel.appendChild(state);
 
+    // 先把附件在后台线程解密进缓存。docimg 协议只负责内存切片，
+    // 大视频不会在 WebView 协议线程里现解十几秒，把整个窗口卡住。
+    try {
+      await prepareAttachment(`docimg://@${id}`);
+    } catch {
+      /* 附件缺失 / 解不开时，下面的分支各自给错误提示 */
+    }
+    if (destroyed || !previewOpen || seq !== renderSeq) return;
+
     try {
       if (pm === "video") {
-        // 交给 WebView 自己的媒体栈：preload=metadata 只先取头部，
+        // MP4 / MOV / WebM 交给 WebView 自己的媒体栈：preload=metadata 只先取头部，
         // docimg 协议支持 Range 后，播放/拖动才会按需取后面的片段。
+        // TS / M2TS 原生不认，动态加载 mpegts.js 用 MSE 现场转封装。
+        const isTs = ["ts", "m2ts", "mts"].includes(extOf(name));
         const wrap = document.createElement("div");
         wrap.className = "md-att-video";
         const video = document.createElement("video");
         video.controls = true;
         video.preload = "metadata";
         video.playsInline = true;
+        // 视频默认静音：打开预览不会突然出声，想听再点音量。
+        video.muted = true;
+        video.defaultMuted = true;
+        video.setAttribute("muted", "");
         video.setAttribute("aria-label", name);
         const reveal = () => {
           if (state.isConnected) state.remove();
+        };
+        const fail = (msg: string) => {
+          if (destroyed || seq !== renderSeq) return;
+          state.className = "md-att-preview-state error md-att-video-error";
+          state.textContent = msg;
+          if (!state.isConnected) wrap.appendChild(state);
         };
         video.addEventListener("loadedmetadata", reveal);
         video.addEventListener("loadeddata", reveal);
         video.addEventListener("error", () => {
           if (destroyed) return;
-          state.className = "md-att-preview-state error md-att-video-error";
-          state.textContent = "这个视频的编码当前 WebView 播不了，可以点“另存为”用本地播放器打开";
-          if (!state.isConnected) wrap.appendChild(state);
+          fail(
+            isTs
+              ? "这个 TS 视频的编码当前 WebView 解不了，可以点“另存为”用本地播放器打开"
+              : "这个视频的编码当前 WebView 播不了，可以点“另存为”用本地播放器打开"
+          );
         });
-        video.src = attachmentUrl(id);
         activeVideo = video;
         wrap.append(video, state);
         panel.appendChild(wrap);
+
+        if (isTs) {
+          try {
+            const mod: any = await import("mpegts.js");
+            if (destroyed || !previewOpen || seq !== renderSeq) return;
+            const mpegts = mod?.default ?? mod;
+            if (!mpegts?.isSupported?.()) {
+              throw new Error("当前 WebView 没有 MSE，无法播放 TS");
+            }
+            const player = mpegts.createPlayer(
+              { type: "mpegts", isLive: false, url: attachmentUrl(id) },
+              {
+                enableWorker: true,
+                enableStashBuffer: false,
+                lazyLoad: true,
+                lazyLoadMaxDuration: 120,
+                lazyLoadRecoverDuration: 20,
+                autoCleanupSourceBuffer: true,
+              }
+            );
+            player.on(mpegts.Events.ERROR, (_type: string, _detail: string, msg: string) => {
+              fail(`TS 播放失败：${msg || "媒体数据不完整或编码不受支持"}`);
+            });
+            player.attachMediaElement(video);
+            player.load();
+            activeTs = player;
+          } catch (e: any) {
+            fail(`TS 播放器加载失败：${e?.message ?? e}`);
+          }
+          return;
+        }
+
+        video.src = attachmentUrl(id);
         video.load();
         return;
       }
@@ -380,6 +445,14 @@ const view: NodeViewConstructor = (node, editorView) => {
   }
 
   function stopActiveVideo() {
+    if (activeTs) {
+      try {
+        activeTs.destroy();
+      } catch {
+        /* 已经卸载的播放器，忽略 */
+      }
+      activeTs = null;
+    }
     if (!activeVideo) return;
     try {
       activeVideo.pause();
@@ -394,6 +467,7 @@ const view: NodeViewConstructor = (node, editorView) => {
   function collapsePreview() {
     previewOpen = false;
     rendered = false;
+    renderSeq++;
     stopActiveVideo();
     panel.innerHTML = "";
     panel.classList.remove("open");
@@ -413,6 +487,10 @@ const view: NodeViewConstructor = (node, editorView) => {
   saveBtn.addEventListener("click", async (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
+    if (saveBtn.disabled) return;
+    const label = saveBtn.textContent;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "导出中…";
     try {
       const dest = await saveAttachmentAs(`docimg://@${id}`, name);
       if (dest) {
@@ -421,6 +499,9 @@ const view: NodeViewConstructor = (node, editorView) => {
       }
     } catch (e: any) {
       toast(`另存为失败：${e?.message ?? e}`);
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = label || "另存为";
     }
   });
 
@@ -444,6 +525,7 @@ const view: NodeViewConstructor = (node, editorView) => {
         id = nextId;
         name = nextName;
         title.textContent = name;
+        ic.innerHTML = iconEl(iconName(kindOf(name), name)).innerHTML;
         collapsePreview();
         fillMeta();
       }
