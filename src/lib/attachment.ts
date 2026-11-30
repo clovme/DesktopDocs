@@ -228,7 +228,7 @@ function iconEl(name: string) {
   return span;
 }
 
-const view: NodeViewConstructor = (node, editorView) => {
+const view: NodeViewConstructor = (node, editorView, getPos) => {
   const dom = document.createElement("div");
   dom.className = "md-attachment-card";
   dom.contentEditable = "false";
@@ -260,7 +260,13 @@ const view: NodeViewConstructor = (node, editorView) => {
   saveBtn.textContent = "另存为";
   saveBtn.title = "把附件解密后另存到电脑上";
   actions.append(previewBtn, saveBtn);
-  head.append(ic, text, actions);
+  const grip = document.createElement("div");
+  grip.className = "md-att-grip";
+  grip.title = "拖动调整附件顺序";
+  grip.setAttribute("aria-label", "拖动调整附件顺序");
+  grip.innerHTML =
+    '<svg viewBox="0 0 8 16" fill="currentColor" aria-hidden="true"><circle cx="2" cy="3" r="1.1"/><circle cx="6" cy="3" r="1.1"/><circle cx="2" cy="8" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="2" cy="13" r="1.1"/><circle cx="6" cy="13" r="1.1"/></svg>';
+  head.append(grip, ic, text, actions);
 
   const panel = document.createElement("div");
   panel.className = "md-att-preview";
@@ -505,6 +511,139 @@ const view: NodeViewConstructor = (node, editorView) => {
     }
   });
 
+  /* ------------------------- 拖动换位 ------------------------- */
+
+  let dragActive = false;
+  let dragFrom = -1;
+  let dragNode: any = null;
+  let dragTarget: HTMLElement | null = null;
+  let dragAfter = false;
+  let dragPointer = -1;
+
+  function cardAt(x: number, y: number): HTMLElement | null {
+    const hits = document.elementsFromPoint(x, y);
+    for (const hit of hits) {
+      if (!(hit instanceof Element)) continue;
+      const card = hit.closest(".md-attachment-card") as HTMLElement | null;
+      if (card && card !== dom) return card;
+    }
+    return null;
+  }
+
+  function clearDropMark() {
+    if (!dragTarget) return;
+    dragTarget.classList.remove("drop-before", "drop-after");
+    dragTarget = null;
+  }
+
+  function onDragMove(ev: PointerEvent) {
+    if (!dragActive) return;
+    const target = cardAt(ev.clientX, ev.clientY);
+    const targetChanged = target !== dragTarget;
+    if (targetChanged) {
+      clearDropMark();
+      dragTarget = target;
+    }
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const after = ev.clientY > rect.top + rect.height / 2;
+    if (targetChanged || after !== dragAfter) {
+      target.classList.toggle("drop-before", !after);
+      target.classList.toggle("drop-after", after);
+      dragAfter = after;
+    }
+  }
+
+  function cleanupDrag() {
+    window.removeEventListener("pointermove", onDragMove);
+    window.removeEventListener("pointerup", onDrop);
+    window.removeEventListener("pointercancel", cancelDrag);
+    if (dragPointer >= 0) {
+      try {
+        grip.releasePointerCapture?.(dragPointer);
+      } catch {
+        /* 指针已经释放，忽略 */
+      }
+    }
+    dragActive = false;
+    dragFrom = -1;
+    dragNode = null;
+    dragPointer = -1;
+    clearDropMark();
+    dragAfter = false;
+    dom.classList.remove("dragging");
+    document.body.classList.remove("dd-att-dragging");
+  }
+
+  function cancelDrag() {
+    cleanupDrag();
+  }
+
+  function onDrop() {
+    if (!dragActive) return;
+    const from = dragFrom;
+    const moving = dragNode;
+    const target = dragTarget;
+    const after = dragAfter;
+    cleanupDrag();
+    if (from < 0 || !moving || !target) return;
+
+    const doc = editorView.state.doc;
+    const current = doc.nodeAt(from);
+    if (!current || current.type !== node.type) return;
+
+    // posAtDOM(card, 0) 落在卡片节点之前；targetNode 用来算插到它前面还是后面
+    const targetPos = editorView.posAtDOM(target, 0);
+    const targetNode = doc.nodeAt(targetPos);
+    if (!targetNode || targetNode.type !== node.type) return;
+
+    let dest = targetPos + (after ? targetNode.nodeSize : 0);
+    if (from < dest) dest -= current.nodeSize;
+    if (dest === from) return;
+
+    const tr = editorView.state.tr.delete(from, from + current.nodeSize);
+    tr.insert(dest, current);
+    editorView.dispatch(tr);
+  }
+
+  function onDragStart(ev: PointerEvent) {
+    if (ev.button !== 0 || dragActive) return;
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    const current = editorView.state.doc.nodeAt(pos);
+    if (!current || current.type !== node.type) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    dragActive = true;
+    dragFrom = pos;
+    dragNode = current;
+    dragTarget = null;
+    dragAfter = false;
+    dragPointer = ev.pointerId;
+    dom.classList.add("dragging");
+    document.body.classList.add("dd-att-dragging");
+    window.addEventListener("pointermove", onDragMove);
+    window.addEventListener("pointerup", onDrop);
+    window.addEventListener("pointercancel", cancelDrag);
+    try {
+      grip.setPointerCapture(ev.pointerId);
+    } catch {
+      /* 某些环境不支持捕获，window 监听已经够用 */
+    }
+  }
+
+  grip.addEventListener("pointerdown", onDragStart);
+  grip.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+  });
+  grip.draggable = false;
+  dom.addEventListener("dragstart", (ev) => {
+    if (!dragActive) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  });
+
   // 卡片本身不抢编辑器的拖拽 / 选择；只有按钮响应
   dom.addEventListener("mousedown", (ev) => {
     if ((ev.target as HTMLElement)?.closest("button")) ev.stopPropagation();
@@ -534,6 +673,7 @@ const view: NodeViewConstructor = (node, editorView) => {
     ignoreMutation: () => true,
     destroy: () => {
       destroyed = true;
+      cleanupDrag();
       stopActiveVideo();
       dom.remove();
     },
