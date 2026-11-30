@@ -10,7 +10,7 @@ import { cursor } from "@milkdown/kit/plugin/cursor";
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, saveAttachmentAs } from "../lib/api";
-import { app, refreshAttachments, toast } from "../lib/store";
+import { app, askConfirm, refreshAttachments, toast } from "../lib/store";
 import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
@@ -182,7 +182,21 @@ function onLinkClick(ev: MouseEvent) {
   if (!/^(https?:|mailto:)/i.test(href)) return;
   ev.preventDefault();
   ev.stopPropagation();
-  openUrl(href).catch(() => toast("这个链接打不开"));
+
+  // 外部链接一律先确认：避免误点后直接在 WebView 里弹出网页窗口。
+  // 确认后才交给系统默认浏览器或邮件程序，文档窗口本身不加载网页。
+  const isWeb = /^https?:/i.test(href);
+  void (async () => {
+    const ok = await askConfirm({
+      title: isWeb ? "在浏览器中打开？" : "打开外部链接？",
+      message: isWeb
+        ? `即将用系统默认浏览器访问：\n${href}`
+        : `即将调用系统默认程序打开：\n${href}`,
+      ok: isWeb ? "在浏览器打开" : "打开",
+    });
+    if (!ok) return;
+    openUrl(href).catch(() => toast("这个链接打不开"));
+  })();
 }
 
 let linkBound = false;
