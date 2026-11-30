@@ -66,7 +66,7 @@ pnpm tauri:dev:secure   # 加密版开发运行（编译 SQLCipher + OpenSSL，�
     index/search.db 全文倒排索引（独立索引库；加密构建下整库 SQLCipher 加密，密钥存在主库 meta；词项另做 HMAC，不含正文/标题/路径原文）
     cache/          打开附件时导出的临时副本
   documents/<文件夹>/<文档id>.dd       正文密文，一篇一个文件，文件名就是 16 位 NanoID
-  attachments/images/YYYY/MM/DD/<附件id>   附件密文，文件名是附件 id，按入库日期分目录
+  attachments/YYYY/MM/DD/<附件id>   附件密文，文件名是附件 id，按入库日期分目录
 ```
 
 每篇文档入库时生成两样东西：16 位 base36 的 **NanoID**（`docs.id`，同时就是文件名）和 16 字节随机 **salt**（`docs.salt`）。正文用 AES-256-GCM 写进 `documents/<文件夹>/<id>.dd`，密钥 = `SHA256("DesktopDocs/" + "doc" + "/v1\0" + salt + "\0" + id)`，文件结构是 `nonce(12) ‖ 密文 + tag`。由此带来三条性质：
@@ -77,7 +77,7 @@ pnpm tauri:dev:secure   # 加密版开发运行（编译 SQLCipher + OpenSSL，�
 
 附件同理：`attachments.salt` 派生密钥，域换成 `att`，文件内容同样是 `nonce ‖ 密文 + tag`；`attachments.ext` 记扩展名（如 `.png`），导出时据此还原正确文件名。库里只存 `id / 名称 / MIME / 扩展名 / 大小 / 相对路径`。
 
-导出（设置 › 存储与数据 ›「导出」）把整库解成可读文件：正文写成 `<目标>/documents/<文件夹>/<标题>.md`，图片解成 `<目标>/attachments/images/<id><ext>`，正文里的 `docimg://@<附件id>` 改写成从 md 到附件的相对路径；单篇也可以在树里右键「导出 Markdown」。
+导出（设置 › 存储与数据 ›「导出」）把整库解成可读文件：正文写成 `<目标>/documents/<文件夹>/<标题>.md`，附件解成 `<目标>/attachments/<id><ext>`，正文里的 `docimg://@<附件id>` 改写成从 md 到附件的相对路径；单篇也可以在树里右键「导出 Markdown」。
 
 文档里的图片仍写作 `docimg://@<附件id>`，由 Tauri 自定义协议按 id 读盘、解密后按 MIME 直出，不落临时文件、改名或移动都不会断链：
 
@@ -91,7 +91,7 @@ pnpm tauri:dev:secure   # 加密版开发运行（编译 SQLCipher + OpenSSL，�
 - 多层级目录树：新建、重命名、拖拽移动、Ctrl 多选、批量移动/删除、右键菜单、全部展开/折叠
 - **不再弹系统框**：新建文档 / 新建文件夹直接建出来，侧栏那一行立刻变成输入框改名（Enter 提交、Esc 取消、失焦提交）；右键菜单或 `F2` 重命名同样走行内编辑；删除等危险操作的确认也是自绘弹窗
 - **库里只存元数据**：正文加密落 `documents/<文件夹>/<id>.dd`（NanoID + salt 派生密钥），目录改名/移动只搬文件、不改密钥
-- **附件加密落盘**：`attachments/images/年/月/日/<id>`（`nonce ‖ 密文+tag`），库里留 id / salt / 扩展名 / 大小 / 路径
+- **附件加密落盘**：`attachments/年/月/日/<id>`（`nonce ‖ 密文+tag`），库里留 id / salt / 扩展名 / 大小 / 路径
 - **docimg 自定义协议**：图片引用 `docimg://@id`，由 Rust 按 id 读盘直出，带 MIME 与缓存头
 - **草稿缓存与恢复**：编辑中先写 `drafts` 表，重开文档时若草稿与正文不同则自动恢复并标脏
 - **导出为 Markdown**：整库导出到指定目录（正文解成 `.md`、图片按扩展名解成文件、`docimg` 改成相对路径），单篇可在树里右键导出

@@ -588,8 +588,8 @@ async function purgeOrphans() {
         <div class="att-tip">
           <Icon name="info" size="sm" />
           <span>
-            图片以 <b style="font-family: var(--mono)">&lt;id&gt;</b> 为名存放在数据文件夹的
-            <b style="font-family: var(--mono)">attachments/images/年/月/日</b> 下，库里只存路径；正文里图片写
+            附件以 <b style="font-family: var(--mono)">&lt;id&gt;</b> 为名存放在数据文件夹的
+            <b style="font-family: var(--mono)">attachments/年/月/日</b> 下，库里只存路径；正文里图片写
             <b style="font-family: var(--mono)">![说明](docimg://@id)</b>，其他文件写
             <b style="font-family: var(--mono)">[文件名](docimg://@id)</b>。图片按图片显示，其他文件显示成附件卡片。移动或改名都不会断链；删除文档时，只被它引用的附件会被一并清掉。
           </span>

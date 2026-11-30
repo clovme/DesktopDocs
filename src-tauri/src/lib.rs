@@ -3,7 +3,7 @@
 // 数据模型：SQLite（.desktopdocs/library.db）只存元数据，正文与附件二进制落在数据文件夹里，
 // 每个文件用「库内 salt + 文件 id」派生密钥加密（与数据库密码无关，换密码不用重写文件）。
 //   documents/      正文存储：<文件夹>/<文档 id>.dd（AES-256-GCM 密文）
-//   attachments/    附件存储：images/年/月/日/<附件 id>.dd（密文）
+//   attachments/    附件存储：年/月/日/<附件 id>.dd（密文）
 //   .desktopdocs/   library.db、cache/（打开附件时的临时导出）；没有别的元文件
 
 mod api;
@@ -586,10 +586,12 @@ fn with_lib<T>(
         #[cfg(not(feature = "sqlcipher"))]
         let lib = Library::open(&db_path)?;
 
-        // 老库：把还躺在 BLOB 里的附件搬到 attachments/images/…（新库不会有这种行）
+        // 老库：把还躺在 BLOB 里的附件搬到 attachments/…（新库不会有这种行）
         let _ = lib.migrate_attachments(&root);
         // 早期附件是 <id> 裸名落盘的，统一补成 <id>.dd，和正文的密文文件同名同扩展
         let _ = lib.normalize_attachment_paths(&root);
+        // 早期统一放在 attachments/images/ 下，现在附件不再只有图片，去掉 images 这一层
+        let _ = lib.migrate_attachment_layout(&root);
         *guard = Some(lib);
         // 新打开的库先标成「索引中」，后台线程下一轮对账后按实际结果落回 false
         SEARCH_INDEX_BUILDING.store(db::search_index_enabled(), Ordering::SeqCst);
@@ -1566,7 +1568,7 @@ fn import_attachments(
     })
 }
 
-/// 剪贴板里的图片：前端把字节传进来，落盘到 attachments/images/…，库里只留路径
+/// 剪贴板里的图片：前端把字节传进来，落盘到 attachments/…，库里只留路径
 #[tauri::command]
 fn import_attachment_bytes(
     app: AppHandle,
@@ -1681,7 +1683,7 @@ fn open_attachment(app: AppHandle, state: State<AppState>, path: String) -> Resu
     Ok(())
 }
 
-/// 导出成可读 Markdown：正文解密成 <dest>/<原路径>.md，附件解密成 <dest>/attachments/images/<id><扩展名>
+/// 导出成可读 Markdown：正文解密成 <dest>/<原路径>.md，附件解密成 <dest>/attachments/<id><扩展名>
 #[tauri::command]
 fn export_docs(app: AppHandle, state: State<AppState>, dest: String) -> Result<SyncReport, String> {
     let dest = PathBuf::from(dest);

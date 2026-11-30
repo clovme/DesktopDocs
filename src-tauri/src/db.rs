@@ -3,7 +3,7 @@
 // 设计：数据库只存元数据，正文与附件二进制都落在数据文件夹里、按 id 加密成密文文件：
 //   docs        目录结构 + 元信息（id / salt / 名称 / 标题 / 大小…），正文在 documents/<文件夹>/<id>.dd
 //   folders     目录（任意层级，独立于磁盘存在）
-//   attachments 附件元信息 + 相对路径 + 扩展名 + salt；二进制在 <vault>/attachments/images/年/月/日/<id>.dd（与正文同一套密文）
+//   attachments 附件元信息 + 相对路径 + 扩展名 + salt；二进制在 <vault>/attachments/年/月/日/<id>.dd（与正文同一套密文）
 //   drafts      编辑中的临时内容（缓存区，崩溃后可以恢复）
 //   meta        版本号等元信息
 //
@@ -261,7 +261,7 @@ pub struct AttachRow {
     pub salt: Vec<u8>,
     pub size: i64,
     pub mtime: i64,
-    /// 相对数据文件夹的落盘路径：attachments/images/2026/11/28/<id>，老库为空
+    /// 相对数据文件夹的落盘路径：attachments/2026/11/28/<id>，老库为空
     pub path: String,
 }
 
@@ -337,6 +337,19 @@ fn join_rel(base: &Path, rel: &str) -> Result<PathBuf, String> {
         return Err("非法路径".into());
     }
     Ok(base.join(rel.trim_start_matches(['/', '\\'])))
+}
+
+/// 从 dir 往上删空目录，止于 stop；任何一层非空就停，绝不动文件
+fn prune_empty_dirs(mut dir: PathBuf, stop: &Path) {
+    while dir != stop {
+        if fs::remove_dir(&dir).is_err() {
+            return;
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent.to_path_buf(),
+            None => return,
+        }
+    }
 }
 
 /// 今天的年月日（UTC+8 的本地日历就用秒数换算，够用）
@@ -2344,11 +2357,11 @@ impl Library {
         name.to_string()
     }
 
-    /// 附件落盘的相对路径：attachments/images/年/月/日/<id>.dd
-    /// 和正文同一套密文文件、同一个扩展名
+    /// 附件落盘的相对路径：attachments/年/月/日/<id>.dd
+    /// 和正文同一套密文文件、同一个扩展名；附件不再是图片专用目录
     fn attach_rel_path(id: &str) -> String {
         let (y, m, d) = ymd_today();
-        format!("attachments/images/{y:04}/{m:02}/{d:02}/{id}.dd")
+        format!("attachments/{y:04}/{m:02}/{d:02}/{id}.dd")
     }
 
     /// 新附件：加密写盘 + 只记元信息，库体积不跟着图片涨
@@ -2386,7 +2399,62 @@ impl Library {
         }
     }
 
-    /// 老库迁移：把 data BLOB 搬到 attachments/images/…，写回 path，并清空 BLOB
+    /// 老布局：attachments/images/年/月/日 → attachments/年/月/日。
+    /// 图片目录名是早期只存图片时留下的；现在附件有 PDF / Word 等，统一去掉 images。
+    /// 只搬旧文件仍在、新文件还不存在的行，失败就保留原路径，读取照样按 path 走。
+    pub fn migrate_attachment_layout(&self, vault: &Path) -> usize {
+        let rows: Vec<(String, String)> = {
+            let mut st = match self.conn.prepare(
+                "SELECT id, path FROM attachments
+                 WHERE path LIKE 'attachments/images/%'",
+            ) {
+                Ok(s) => s,
+                Err(_) => return 0,
+            };
+            st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        };
+        let images_root = vault.join("attachments").join("images");
+        let mut moved = 0;
+        for (id, rel) in rows {
+            let Some(rest) = rel.strip_prefix("attachments/images/") else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            let new_rel = format!("attachments/{rest}");
+            let Ok(old) = join_rel(vault, &rel) else {
+                continue;
+            };
+            let Ok(new) = join_rel(vault, &new_rel) else {
+                continue;
+            };
+            if new.exists() || !old.is_file() {
+                continue;
+            }
+            if let Some(p) = new.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            if fs::rename(&old, &new).is_ok() {
+                let _ = self.conn.execute(
+                    "UPDATE attachments SET path = ?2 WHERE id = ?1",
+                    params![id, new_rel],
+                );
+                moved += 1;
+                if let Some(parent) = old.parent() {
+                    prune_empty_dirs(parent.to_path_buf(), &images_root);
+                }
+            }
+        }
+        if moved > 0 {
+            let _ = fs::remove_dir(&images_root);
+        }
+        moved
+    }
+
+    /// 老库迁移：把 data BLOB 搬到 attachments/…，写回 path，并清空 BLOB
     /// 老附件补 `.dd`：早期附件是按 `<id>` 裸名落盘的，统一改名成 `<id>.dd` 并把 path 写回。
     /// 只动「旧文件确实在、新文件还不存在」的行；改不动的保留原 path，读取照样按 path 走。
     pub fn normalize_attachment_paths(&self, vault: &Path) -> usize {
@@ -2428,7 +2496,7 @@ impl Library {
         moved
     }
 
-    /// 老库迁移：把 data BLOB 加密搬到 attachments/images/…，写回 path，并清空 BLOB
+    /// 老库迁移：把 data BLOB 加密搬到 attachments/…，写回 path，并清空 BLOB
     pub fn migrate_attachments(&self, vault: &Path) -> usize {
         let rows: Vec<(String, Vec<u8>)> = {
             let mut st = match self.conn.prepare(
@@ -2710,7 +2778,7 @@ impl Library {
     /* ---- 导出为可读 Markdown ---- */
 
     /// 把指定文件夹导出成一套独立 Markdown：<dest>/<文件夹名>/<原相对路径>.md
-    /// 附件只导出这个文件夹正文真正引用的部分，放在 <dest>/<文件夹名>/attachments/images/
+    /// 附件只导出这个文件夹正文真正引用的部分，放在 <dest>/<文件夹名>/attachments/
     pub fn export_folder(&self, folder: &str, dest: &Path) -> Result<(u32, u32), String> {
         let prefix = folder.trim().trim_matches('/');
         if prefix.is_empty() {
@@ -2748,7 +2816,7 @@ impl Library {
             }
         }
 
-        let att_root = root.join("attachments").join("images");
+        let att_root = root.join("attachments");
         let atts = self.attachments();
         let mut files = 0u32;
         let mut used: Vec<(&AttachRow, PathBuf)> = vec![];
@@ -2811,12 +2879,12 @@ impl Library {
         Ok((count, files))
     }
 
-    /// 把整库导出成普通 Markdown：<dest>/<原路径>.md，附件解密成 <dest>/attachments/images/<id><扩展名>
+    /// 把整库导出成普通 Markdown：<dest>/<原路径>.md，附件解密成 <dest>/attachments/<id><扩展名>
     /// documents/ 现在是密文正文存储，想拿出去看/给别的编辑器用就走这里
     pub fn export_bundle(&self, dest: &Path) -> Result<(u32, u32), String> {
         fs::create_dir_all(dest).map_err(|e| format!("创建导出目录失败：{e}"))?;
         let atts = self.attachments();
-        let att_root = dest.join("attachments").join("images");
+        let att_root = dest.join("attachments");
         let mut files = 0u32;
         for a in &atts {
             let Some(bytes) = self.attachment_bytes(&self.vault, &a.id) else {
@@ -2862,7 +2930,7 @@ impl Library {
                     }
                 );
                 let link = if a.path.is_empty() {
-                    format!("attachments/{}", a.name)
+                    format!("attachments/{name}")
                 } else {
                     rel_link(&md_dir, &att_root.join(&name))
                 };
@@ -3414,9 +3482,14 @@ mod attach_dd_tests {
         let db = vault.join(".desktopdocs").join("library.db");
         let lib = Library::open(&db).unwrap();
 
-        // 1) 新附件落盘就带 .dd，能读回原字节
+        // 1) 新附件落盘就带 .dd，能读回原字节；路径不再有 images 这一层
         let a = lib.add_attachment(&vault, "pic.png", "image/png", b"hello");
         assert!(a.path.ends_with(".dd"), "新附件没带 .dd：{}", a.path);
+        assert!(
+            a.path.starts_with("attachments/") && !a.path.starts_with("attachments/images/"),
+            "新附件路径不该再有 images：{}",
+            a.path
+        );
         let abs = join_rel(&vault, &a.path).unwrap();
         assert!(abs.is_file());
         assert_eq!(
@@ -3448,6 +3521,43 @@ mod attach_dd_tests {
             lib.attachment_bytes(&vault, &a.id).as_deref(),
             Some(&b"hello"[..])
         );
+
+        // 4) 老布局：attachments/images/… 去掉 images，库里的 path 跟着改，旧目录不留空壳
+        let now_abs = join_rel(&vault, &now).unwrap();
+        let old_rel = format!("attachments/images/2026/11/30/{}.dd", a.id);
+        let old_abs = join_rel(&vault, &old_rel).unwrap();
+        std::fs::create_dir_all(old_abs.parent().unwrap()).unwrap();
+        std::fs::rename(&now_abs, &old_abs).unwrap();
+        lib.conn
+            .execute(
+                "UPDATE attachments SET path = ?2 WHERE id = ?1",
+                params![a.id, old_rel],
+            )
+            .unwrap();
+        assert_eq!(lib.migrate_attachment_layout(&vault), 1);
+        assert!(!old_abs.exists(), "老 images 路径下不该再有文件");
+        let now2 = lib.attachment_by_id(&a.id).unwrap().path;
+        assert_eq!(now2, format!("attachments/2026/11/30/{}.dd", a.id));
+        assert!(
+            !vault.join("attachments").join("images").exists(),
+            "images 空目录应当被清掉"
+        );
+        assert_eq!(
+            lib.attachment_bytes(&vault, &a.id).as_deref(),
+            Some(&b"hello"[..])
+        );
+
+        // 5) 导出时附件同样放在 attachments/，不再造 images 子目录
+        lib.put_doc("笔记/附件.md", &format!("![pic](docimg://@{})", a.id))
+            .unwrap();
+        let out = dir.join("export");
+        let (docs, files) = lib.export_bundle(&out).unwrap();
+        assert_eq!((docs, files), (1, 1));
+        let exported = out.join("attachments").join(format!("{}.png", a.id));
+        assert!(exported.is_file(), "导出附件应在 {}", exported.display());
+        assert!(!out.join("attachments").join("images").exists());
+        let md = std::fs::read_to_string(out.join("笔记").join("附件.md")).unwrap();
+        assert!(md.contains(&format!("../attachments/{}.png", a.id)), "{md}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
