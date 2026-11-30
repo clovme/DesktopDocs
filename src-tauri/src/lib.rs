@@ -487,10 +487,11 @@ fn cleanup_legacy_config_dir(app: &AppHandle) {
 }
 
 fn write_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
-    // 首次配置还没走完时不要在数据文件夹里提前创建 `.desktopdocs`：
+    // 首次配置还没选数据文件夹时，不要在空目录里提前创建 `.desktopdocs`：
     // 那会让「用 Git 备份」克隆到一个非空文件夹，直接失败。
-    // 引导过程中改的东西先留在内存里，等 completeOnboarding 落盘。
-    if !s.onboarded {
+    // 选了文件夹之后（克隆完成、或选择纯本地）就要允许写配置，
+    // 否则下一步「设置数据库密码」会因为后端读不到 vaultPath 而报「尚未选择文档库」。
+    if !s.onboarded && s.vault_path.trim().is_empty() {
         return Ok(());
     }
     let plain = Zeroizing::new(serde_json::to_vec(s).map_err(|e| e.to_string())?);

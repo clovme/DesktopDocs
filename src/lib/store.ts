@@ -1525,7 +1525,10 @@ export async function forgetDevicePassword() {
 export async function chooseOnboardVault(dir: string) {
   app.settings.vaultPath = dir;
   app.settings.recentVaults = [dir, ...app.settings.recentVaults.filter((v) => v !== dir)].slice(0, 5);
+  // 走到这一步 Git 克隆已经结束，目标文件夹肯定不是空的：
+  // 现在才建 documents / attachments / .desktopdocs 和设置文件，下一步加密数据库才有地方落库。
   await api.saveSettings(app.settings);
+  await api.initVault(dir);
   dbPassword = null;
   // 换了文件夹：上一把库的「已打开」不能算数，等这里重新拿到钥匙再说
   app.dbReady = false;
