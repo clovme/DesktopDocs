@@ -2386,8 +2386,14 @@ pub fn run() {
                 })
                 .build(),
         )
-        // 窗口位置 / 尺寸 / 最大化状态，保存在 appdata 下的 window-state.json
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // 窗口位置 / 尺寸 / 最大化状态，保存在 appdata 下的 window-state.json。
+        // 启动时由 setup 里手动恢复（main 跳过插件的“窗口就绪后再挪”），先落到上次位置再显示，
+        // 避免窗口先按默认居中显示、随后又被状态插件挪走。
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .skip_initial_state("main")
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -2502,6 +2508,59 @@ pub fn run() {
         .setup(|app| {
             // 无边框窗口加系统阴影
             window_shadows_v2::set_shadows(app, true);
+
+            // 先恢复上次的位置和尺寸，再把窗口显示出来：
+            // 窗口在配置里默认隐藏，避免“先看到居中的窗口、再跳去上次位置”。
+            if let Some(win) = app.get_webview_window("main") {
+                use tauri_plugin_window_state::{StateFlags, WindowExt};
+                let state_file = app
+                    .path()
+                    .app_config_dir()
+                    .map(|d| d.join(".window-state.json"));
+                let has_state = state_file.map(|p| p.exists()).unwrap_or(false);
+                if has_state {
+                    let _ = win.restore_state(
+                        StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED,
+                    );
+                }
+                // 上次的位置不在任何显示器上（比如拔掉了副屏），或者第一次启动，就居中；
+                // 位置虽然在屏内、但窗口右/下缘超出工作区时，把它推回可见区域。
+                let monitors = win.available_monitors().unwrap_or_default();
+                let size = win.outer_size().unwrap_or_default();
+                let pos = win.outer_position().unwrap_or_default();
+                let cx = pos.x + size.width as i32 / 2;
+                let cy = pos.y + size.height as i32 / 2;
+                let mon = monitors
+                    .iter()
+                    .find(|m| {
+                        let mp = m.position();
+                        let ms = m.size();
+                        cx >= mp.x
+                            && cy >= mp.y
+                            && cx < mp.x + ms.width as i32
+                            && cy < mp.y + ms.height as i32
+                    })
+                    .cloned()
+                    .or_else(|| win.current_monitor().ok().flatten())
+                    .or_else(|| win.primary_monitor().ok().flatten());
+                match mon {
+                    Some(m) => {
+                        let wa = m.work_area();
+                        let max_x = wa.position.x + wa.size.width as i32 - size.width as i32;
+                        let max_y = wa.position.y + wa.size.height as i32 - size.height as i32;
+                        let x = pos.x.clamp(wa.position.x, max_x.max(wa.position.x));
+                        let y = pos.y.clamp(wa.position.y, max_y.max(wa.position.y));
+                        if x != pos.x || y != pos.y {
+                            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+                        }
+                    }
+                    None => {
+                        let _ = win.center();
+                    }
+                }
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
 
             // ---- 托盘：左键切换显示/隐藏，右键出菜单 ----
             {
