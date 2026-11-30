@@ -315,9 +315,21 @@ fn write_exclude(dir: &Path) {
         return;
     }
     let file = info_dir.join("exclude");
-    let want = "# 文档笔记：SQLite 的临时伴随文件，跨机器同步会弄坏库\n*-wal\n*-shm\n*-journal\n*.db.lock\n\n# 打开附件时解密出来的明文副本，绝不能进仓库\n.desktopdocs/cache/\ncache/\n\n# 全文索引是可重建缓存，不跨机器同步\n.desktopdocs/index/\n";
-    let cur = std::fs::read_to_string(&file).unwrap_or_default();
-    if cur.contains("*-wal") && cur.contains(".desktopdocs/cache") && cur.contains(".desktopdocs/index") {
+    let want = "# 文档笔记：SQLite 的临时伴随文件，跨机器同步会弄坏库\n*-wal\n*-shm\n*-journal\n*.db.lock\n\n# 打开附件时解密出来的明文副本，绝不能进仓库\n.desktopdocs/cache/\ncache/\n";
+    let mut cur = std::fs::read_to_string(&file).unwrap_or_default();
+    // 索引现在随快照一起备份；清掉老版本写进 exclude 的索引目录规则
+    if cur.lines().any(|l| l.trim() == ".desktopdocs/index/") {
+        cur = cur
+            .lines()
+            .filter(|l| l.trim() != ".desktopdocs/index/" && !l.contains("全文索引是可重建缓存"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !cur.is_empty() {
+            cur.push('\n');
+        }
+        let _ = std::fs::write(&file, &cur);
+    }
+    if cur.contains("*-wal") && cur.contains(".desktopdocs/cache") {
         return;
     }
     let mut body = cur;
@@ -914,6 +926,10 @@ mod git_local_tests {
         fs::write(work.join(".desktopdocs").join("cache").join("img.png"), b"plain-image").unwrap();
         fs::create_dir_all(work.join(".desktopdocs").join("index")).unwrap();
         fs::write(work.join(".desktopdocs").join("index").join("search.db"), b"rebuildable-index").unwrap();
+        // 老版本会把索引目录写进 exclude；新版本备份要能自己清掉这条旧规则
+        let exclude = work.join(".git").join("info").join("exclude");
+        let old = fs::read_to_string(&exclude).unwrap_or_default();
+        fs::write(&exclude, format!("{old}\n.desktopdocs/index/\n")).unwrap();
 
         let first = snapshot(&work, true, 5, "第一次").unwrap();
         assert!(first.ok && first.pushed, "第一次快照应当推送成功：{first:?}");
@@ -946,8 +962,8 @@ mod git_local_tests {
             "附件明文缓存不该进快照：{tracked}"
         );
         assert!(
-            !tracked.contains("index/"),
-            "可重建的全文索引不该进快照：{tracked}"
+            tracked.contains(".desktopdocs/index/search.db"),
+            "全文索引要跟着快照一起备份：{tracked}"
         );
 
         // 内容没变：不生成新快照

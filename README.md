@@ -192,7 +192,7 @@ git push origin refs/tags/snap-20261129-0812
 - SQLite 的 `-wal / -shm / -journal` 写在 `.git/info/exclude` 里，不进快照（推进去会弄坏库）
 - 恢复：`git clone <仓库> 临时目录 && cd 临时目录 && git checkout tags/snap-20261129-0812`；引导页选「用 Git 备份」克隆时，会自动检出最新快照到工作区
 - `.desktopdocs/cache/`（打开附件时解密出来的明文副本）也在排除列表里，老仓库里若被提交过，下一次备份会从索引里摘掉
-- `.desktopdocs/index/`（可重建的全文索引）同样不进快照；新机器/恢复后由后台线程按指纹重新建
+- `.desktopdocs/index/`（全文索引）也随快照备份：提交前会把索引的 WAL 一并 checkpoint；恢复后新机器不用先等重建，直接就有索引（缺失或损坏仍会由后台按指纹补建）
 
 ## 尚未完成（下一轮）
 

@@ -734,7 +734,11 @@ impl Library {
     pub fn checkpoint(&self) -> Result<(), String> {
         self.conn
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .map_err(|e| format!("合并数据库日志失败：{e}"))
+            .map_err(|e| format!("合并数据库日志失败：{e}"))?;
+        // 索引也要一起落盘：备份会带上 search.db，不能只留半截在 -wal 里
+        self.index
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| format!("合并索引日志失败：{e}"))
     }
 
     /// 明文库打开（加密版里只有测试与迁移用到）
@@ -2978,6 +2982,13 @@ mod search_tests {
             )
             .unwrap();
         assert_eq!(main_fts, 0, "主库里不应再有 docs_fts 表");
+        // 备份前会把两个库的 WAL 都并回主文件；索引不能只备份到半截
+        lib.checkpoint().unwrap();
+        let wal = index_file.with_extension("db-wal");
+        assert!(
+            std::fs::metadata(&wal).map(|m| m.len() == 0).unwrap_or(true),
+            "checkpoint 后索引 WAL 应为空"
+        );
         assert!(lib.search_index_plan().unwrap().is_idle());
 
         // 关掉再打开同一个库：指纹没变，后台对账应一篇都不排
