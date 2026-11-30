@@ -937,6 +937,28 @@ export async function openAttachment(rel: string): Promise<void> {
   await invoke("open_attachment", { path: rel });
 }
 
+/** 选择附件另存位置；默认文件名就是附件原名，保留扩展名筛选 */
+export async function pickSaveAttachment(defaultName: string): Promise<string | null> {
+  if (!isTauri) return null;
+  const dot = defaultName.lastIndexOf(".");
+  const ext = dot > 0 ? defaultName.slice(dot + 1).toLowerCase() : "";
+  const picked = await save({
+    title: "附件另存为",
+    defaultPath: defaultName,
+    ...(ext ? { filters: [{ name: ext.toUpperCase(), extensions: [ext] }] } : {}),
+  });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** 把附件解密后写到用户选的位置；返回最终路径，取消时返回 null */
+export async function saveAttachmentAs(rel: string, name: string): Promise<string | null> {
+  if (!isTauri) return null;
+  const dest = await pickSaveAttachment(name);
+  if (!dest) return null;
+  await invoke("save_attachment", { path: rel, dest });
+  return dest;
+}
+
 /* ------------------------------- 草稿缓存 ------------------------------- */
 
 export async function draftSave(path: string, content: string): Promise<void> {

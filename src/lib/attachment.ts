@@ -7,12 +7,12 @@
  *   [项目说明.pdf](docimg://@附件id)
  *
  * 这样导出的 Markdown 仍然是可读的链接，编辑器则把它识别成卡片。
- * 卡片支持预览（PDF / DOCX / TXT / Markdown）和“用系统程序打开”。
+ * 卡片支持预览（PDF / DOCX / TXT / Markdown）和“另存为”。
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import { app, toast } from "./store";
-import { attachmentUrl, fetchAttachmentBlob, openAttachment } from "./api";
+import { attachmentUrl, fetchAttachmentBlob, saveAttachmentAs } from "./api";
 
 const EXT_KIND: Record<string, string> = {
   png: "image",
@@ -200,10 +200,11 @@ const view: NodeViewConstructor = (node, editorView) => {
   actions.className = "md-att-acts";
   const previewBtn = document.createElement("button");
   previewBtn.type = "button";
-  const openBtn = document.createElement("button");
-  openBtn.type = "button";
-  openBtn.textContent = "打开";
-  actions.append(previewBtn, openBtn);
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.textContent = "另存为";
+  saveBtn.title = "把附件解密后另存到电脑上";
+  actions.append(previewBtn, saveBtn);
   head.append(ic, text, actions);
 
   const panel = document.createElement("div");
@@ -218,7 +219,7 @@ const view: NodeViewConstructor = (node, editorView) => {
     previewBtn.textContent = previewOpen ? "收起" : pm === "none" ? "无法预览" : "预览";
     previewBtn.disabled = pm === "none";
     previewBtn.title =
-      pm === "none" ? "这种格式暂时不能在编辑器里预览，点“打开”交给系统程序" : "在编辑器里预览";
+      pm === "none" ? "这种格式暂时不能在编辑器里预览，可以点“另存为”保存原文件" : "在编辑器里预览";
     previewBtn.classList.toggle("on", previewOpen);
   }
 
@@ -300,13 +301,17 @@ const view: NodeViewConstructor = (node, editorView) => {
     else collapsePreview();
   });
 
-  openBtn.addEventListener("click", async (ev) => {
+  saveBtn.addEventListener("click", async (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
     try {
-      await openAttachment(`docimg://@${id}`);
+      const dest = await saveAttachmentAs(`docimg://@${id}`, name);
+      if (dest) {
+        const saved = dest.split(/[\\/]/).pop() || name;
+        toast(`已另存为：${saved}`);
+      }
     } catch (e: any) {
-      toast(`打开附件失败：${e?.message ?? e}`);
+      toast(`另存为失败：${e?.message ?? e}`);
     }
   });
 

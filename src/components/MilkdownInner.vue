@@ -9,7 +9,7 @@ import { clipboard } from "@milkdown/kit/plugin/clipboard";
 import { cursor } from "@milkdown/kit/plugin/cursor";
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
-import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, openAttachment } from "../lib/api";
+import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, saveAttachmentAs } from "../lib/api";
 import { app, refreshAttachments, toast } from "../lib/store";
 import { setEditor, clearEditor, applyEditable, insertImage } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
@@ -164,7 +164,7 @@ function bindPaste() {
   pasteBound = true;
 }
 
-/* 正文里的链接：阅读模式下直接点开，编辑模式 Ctrl / Cmd + 点击也能开 */
+/* 正文里的链接：阅读模式下直接点，编辑模式 Ctrl / Cmd + 点击；附件链接走另存为 */
 function onLinkClick(ev: MouseEvent) {
   const a = (ev.target as HTMLElement | null)?.closest("a[href]") as HTMLAnchorElement | null;
   if (!a) return;
@@ -175,7 +175,8 @@ function onLinkClick(ev: MouseEvent) {
   if (att) {
     ev.preventDefault();
     ev.stopPropagation();
-    openAttachment(`docimg://@${att[1]}`).catch(() => toast("这个附件打不开"));
+    const name = (a.textContent || "").trim() || "附件";
+    saveAttachmentAs(`docimg://@${att[1]}`, name).catch(() => toast("附件另存为失败"));
     return;
   }
   if (!/^(https?:|mailto:)/i.test(href)) return;

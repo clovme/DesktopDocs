@@ -1683,6 +1683,53 @@ fn open_attachment(app: AppHandle, state: State<AppState>, path: String) -> Resu
     Ok(())
 }
 
+/// 把附件解密后另存到用户选择的位置
+#[tauri::command]
+fn save_attachment(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    dest: String,
+) -> Result<(), String> {
+    let root = vault_root(&app, &state)?;
+    let key = attachment_id_of(&path);
+    let (name, data) = with_lib(&app, &state, |l| {
+        let id = if l.attachment_by_id(&key).is_some() {
+            key.clone()
+        } else {
+            l.attachment_by_name(&key)
+                .map(|a| a.id)
+                .unwrap_or(key.clone())
+        };
+        let row = l
+            .attachment_by_id(&id)
+            .ok_or_else(|| "附件不存在".to_string())?;
+        let data = l
+            .attachment_bytes(&root, &id)
+            .ok_or_else(|| "附件文件缺失".to_string())?;
+        Ok((row.name, data))
+    })?;
+
+    let mut target = PathBuf::from(dest);
+    if target.as_os_str().is_empty() {
+        return Err("没有选择保存位置".into());
+    }
+    if target.is_dir() {
+        return Err("保存位置是一个文件夹，请指定文件名".into());
+    }
+    // 用户如果删掉了扩展名，沿用附件原名里的扩展名，避免存成无类型文件
+    if target.extension().is_none() {
+        if let Some(ext) = Path::new(&name).extension() {
+            target.set_extension(ext);
+        }
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败：{e}"))?;
+    }
+    fs::write(&target, data).map_err(|e| format!("写入附件失败：{e}"))?;
+    Ok(())
+}
+
 /// 导出成可读 Markdown：正文解密成 <dest>/<原路径>.md，附件解密成 <dest>/attachments/<id><扩展名>
 #[tauri::command]
 fn export_docs(app: AppHandle, state: State<AppState>, dest: String) -> Result<SyncReport, String> {
@@ -2975,6 +3022,7 @@ pub fn run() {
             import_attachment_bytes,
             delete_attachment,
             open_attachment,
+            save_attachment,
             export_docs,
             export_folder,
             attachment_refs,
