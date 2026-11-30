@@ -17,6 +17,22 @@ body.tree-dragging * {
   user-select: none !important;
 }
 
+/* 拖动落点提示：跟着指针，告诉用户松手后的动作 */
+.drag-hint {
+  position: fixed;
+  z-index: 900;
+  pointer-events: none;
+  max-width: 238px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--win);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 12%);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 input,
 textarea,
 .milkdown-wrap,

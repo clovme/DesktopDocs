@@ -49,6 +49,9 @@ const rootMenu = ref(false);
 const root = reactive({ x: 0, y: 0 });
 /** 拖到树末尾的空白处时，显示一条末尾插入线 */
 const endDrop = ref(false);
+/** 拖动时跟着指针走的落点提示，告诉用户松手后会发生什么 */
+const dragHint = ref("");
+const dragHintPos = reactive({ x: 0, y: 0 });
 /** 指针拖拽排序：不依赖浏览器原生 HTML5 drag，WebView 里更稳 */
 const ptrDrag = reactive({
   src: "",
@@ -344,6 +347,14 @@ function clearTargetVisuals() {
     .querySelectorAll(".tree-row.dragover, .tree-row.drop-before, .tree-row.drop-after")
     .forEach((r) => r.classList.remove("dragover", "drop-before", "drop-after"));
   endDrop.value = false;
+  ptrDrag.mode = "";
+  ptrDrag.target = "";
+  dragHint.value = "";
+}
+
+function nameOfPath(path: string): string {
+  const n = findNode(treeSorted.value ?? app.tree!, path);
+  return n?.name.replace(/\.md$/i, "") || "这一项";
 }
 
 function dropEdgeAt(row: HTMLElement, y: number): "" | "before" | "after" | "move" {
@@ -366,19 +377,30 @@ function updateDropTarget() {
   const row = el.closest(".tree-row") as HTMLElement | null;
   if (row && tree.contains(row) && row.dataset.path) {
     const p = row.dataset.path;
-    if (p === ptrDrag.src || p.startsWith(`${ptrDrag.src}/`)) return;
+    if (p === ptrDrag.src || p.startsWith(`${ptrDrag.src}/`)) {
+      dragHint.value = "";
+      return;
+    }
     const mode = dropEdgeAt(row, ptrDrag.y);
     if (!mode) return;
+    const name = row.querySelector(".name")?.textContent?.trim() || nameOfPath(p);
     ptrDrag.mode = mode;
     ptrDrag.target = p;
-    if (mode === "move") row.classList.add("dragover");
-    else row.classList.add(mode === "before" ? "drop-before" : "drop-after");
+    if (mode === "move") {
+      row.classList.add("dragover");
+      dragHint.value = `松手移入「${name}」`;
+    } else {
+      row.classList.add(mode === "before" ? "drop-before" : "drop-after");
+      dragHint.value = mode === "before" ? `松手插到「${name}」前面` : `松手插到「${name}」后面`;
+    }
     return;
   }
   const rect = tree.getBoundingClientRect();
   if (ptrDrag.x >= rect.left && ptrDrag.x <= rect.right && ptrDrag.y >= rect.top && ptrDrag.y <= rect.bottom) {
     ptrDrag.mode = "end";
     endDrop.value = true;
+    const parent = parentOf(ptrDrag.src);
+    dragHint.value = `松手排到「${parent ? nameOfPath(parent) : "文档库根目录"}」末尾`;
   }
 }
 
@@ -451,6 +473,7 @@ function onRowPointerMove(ev: PointerEvent) {
     if (Math.hypot(ev.clientX - ptrDrag.startX, ev.clientY - ptrDrag.startY) < 5) return;
     ptrDrag.active = true;
     suppressClick = true;
+    dragHint.value = "拖动中…";
     rowByPath(ptrDrag.src)?.classList.add("dragging");
     document.body.classList.add("tree-dragging");
     startDragScroll();
@@ -458,6 +481,8 @@ function onRowPointerMove(ev: PointerEvent) {
   ev.preventDefault();
   ptrDrag.x = ev.clientX;
   ptrDrag.y = ev.clientY;
+  dragHintPos.x = Math.min(ev.clientX + 16, Math.max(16, window.innerWidth - 250));
+  dragHintPos.y = Math.min(ev.clientY + 18, Math.max(16, window.innerHeight - 44));
   updateDropTarget();
 }
 
@@ -1103,6 +1128,17 @@ function fmtSeen(t: number) {
       <button class="btn sm danger" @click="removeMany(selected); selected = []">删除</button>
       <button class="icon-btn" title="取消选择" @click="selected = []"><Icon name="close" size="sm" /></button>
     </div>
+
+    <!-- 拖动时跟着指针的落点提示 -->
+    <Teleport to="body">
+      <div
+        v-if="ptrDrag.active && dragHint"
+        class="drag-hint"
+        :style="{ left: `${dragHintPos.x}px`, top: `${dragHintPos.y}px` }"
+      >
+        {{ dragHint }}
+      </div>
+    </Teleport>
 
     <!-- 右键菜单 -->
     <Teleport to="body">
