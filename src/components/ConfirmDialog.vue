@@ -54,7 +54,9 @@ function confirm() {
             spellcheck="false"
             @keydown.enter.prevent="confirm"
           />
-          <span class="hint" :class="{ on: matched() }">{{ matched() ? "已确认" : "输入有误" }}</span>
+          <span class="hint" :class="{ on: matched() }">{{
+            matched() ? "已确认" : typed.trim() ? "输入有误" : "待输入"
+          }}</span>
         </div>
         <div class="dd-modal-acts">
           <button class="btn" @click="answerConfirm(false)">取消</button>

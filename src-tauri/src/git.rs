@@ -1020,9 +1020,12 @@ fn local_time_text() -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mo + 1, d + 1, h, m)
 }
 
-/// 供后台线程用：只要 .git 在就算能同步
+/// 供后台线程用：仓库和库文件都在才算能同步。引导阶段只有 .git、还没建库时
+/// 不能自动提交，否则会生成一份只有配置和 README 的空快照并推到远端。
 pub fn looks_syncable(dir: &Path) -> bool {
-    dir.exists() && is_repo(dir)
+    dir.exists()
+        && is_repo(dir)
+        && dir.join(".desktopdocs").join("library.db").is_file()
 }
 
 /* ------------------------------- 自测：真仓库，走本地路径 ------------------------------- */

@@ -3287,7 +3287,9 @@ pub fn run() {
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(15));
                         let s = read_settings(&handle);
-                        if !s.git_enabled || !s.git_auto_commit {
+                        // 引导还没走完时库里可能连 library.db 都还没有：这时候提交只会
+                        // 把一份空配置推到远端，等用户真正开始使用后再让自动备份接管。
+                        if !s.git_enabled || !s.git_auto_commit || !s.onboarded {
                             continue;
                         }
                         let dir = PathBuf::from(s.vault_path.trim());
