@@ -214,7 +214,7 @@ export interface Settings {
   gitSyncMinutes: number;
 }
 
-export type TreeSort = "name" | "mtime" | "usage" | "manual";
+export type TreeSort = "name" | "type" | "mtime" | "usage" | "manual";
 
 /* ------------------------------- 字体库 ------------------------------- */
 

@@ -203,7 +203,7 @@ let toastTimer: number | undefined;
  * 这里把 treeSort 和手动顺序同步到 localStorage：启动时优先恢复它，
  * 没有这份副本才回到默认「名称」。 */
 const TREE_PREF_KEY = "dd.treePref.v1";
-const TREE_SORTS: TreeSort[] = ["name", "mtime", "usage", "manual"];
+const TREE_SORTS: TreeSort[] = ["name", "type", "mtime", "usage", "manual"];
 let treeSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 function isTreeSort(v: unknown): v is TreeSort {

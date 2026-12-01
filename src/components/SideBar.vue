@@ -545,6 +545,7 @@ function expandAll() {
 
 const SORTS: { id: TreeSort; label: string }[] = [
   { id: "name", label: "名称" },
+  { id: "type", label: "文件夹优先" },
   { id: "mtime", label: "修改时间" },
   { id: "usage", label: "使用频率" },
   { id: "manual", label: "手动排序" },
@@ -576,7 +577,7 @@ function setSort(id: TreeSort) {
   // 「使用频率 / 修改时间」要看后端记的计数：先重新拉一次目录再排，
   // 否则用的是启动时那份旧数，排出来跟没排一样
   rememberTree({ treeSort: id });
-  if (id !== "name") refreshTree().catch(() => {});
+  if (id !== "name" && id !== "type") refreshTree().catch(() => {});
 }
 
 /** 把 src 插到同一层的 target 前 / 后；拖动会自动切到手动排序 */
@@ -637,7 +638,7 @@ const treeSorted = computed<TreeNode | null>(() => {
         return a.name.localeCompare(b.name, "zh");
       }
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      if (mode !== "name") {
+      if (mode !== "name" && mode !== "type") {
         const d = weight(b) - weight(a);
         if (d) return d;
       }
