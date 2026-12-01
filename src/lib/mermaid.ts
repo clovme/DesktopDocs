@@ -15,7 +15,7 @@ let mermaid: MermaidApi | null = null;
 let loading: Promise<void> | null = null;
 let initedTheme = "";
 
-function currentTheme() {
+function currentTheme(): "default" | "dark" {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "default";
 }
 
@@ -34,26 +34,67 @@ function loadMermaid() {
 }
 
 /** 主题变了要重新 initialize，否则图里还是上一套配色 */
+function configureMermaid(api: MermaidApi, theme: "default" | "dark") {
+  api.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme,
+    fontFamily: '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif',
+    flowchart: { htmlLabels: false, curve: "basis", padding: 12 },
+    sequence: { useMaxWidth: true, mirrorActors: false },
+    mindmap: { padding: 8 },
+    er: { useMaxWidth: true },
+    // 甘特图默认把整条时间轴压成 100% 宽，字会小到看不清；给它一个固定宽，宽了就横向滚动
+    gantt: { useMaxWidth: false, useWidth: 1400 },
+  });
+}
+
 async function ensureMermaid() {
   await loadMermaid();
   if (!mermaid) return null;
   const theme = currentTheme();
   if (initedTheme !== theme) {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      theme,
-      fontFamily: '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif',
-      flowchart: { htmlLabels: false, curve: "basis", padding: 12 },
-      sequence: { useMaxWidth: true, mirrorActors: false },
-      mindmap: { padding: 8 },
-      er: { useMaxWidth: true },
-      // 甘特图默认把整条时间轴压成 100% 宽，字会小到看不清；给它一个固定宽，宽了就横向滚动
-      gantt: { useMaxWidth: false, useWidth: 1400 },
-    });
+    configureMermaid(mermaid, theme);
     initedTheme = theme;
   }
   return mermaid;
+}
+
+/**
+ * 导出时把正文里所有 ```mermaid 块渲染成静态 SVG。
+ * 导出页永远是浅色底，所以这里固定用 default 主题，渲染完再把主题还原。
+ */
+export async function renderMermaidForExport(
+  md: string,
+): Promise<{ source: string; svg: string }[]> {
+  const blocks: string[] = [];
+  const re = /```mermaid[^\n]*\n([\s\S]*?)```/g;
+  for (const m of md.matchAll(re)) {
+    const src = (m[1] ?? "").replace(/\r\n/g, "\n").trim();
+    if (src && !blocks.includes(src)) blocks.push(src);
+  }
+  if (!blocks.length) return [];
+
+  const api = await ensureMermaid();
+  if (!api) return [];
+  const keep = currentTheme();
+  configureMermaid(api, "default");
+  initedTheme = "default";
+  const out: { source: string; svg: string }[] = [];
+  try {
+    for (const source of blocks) {
+      try {
+        const { svg } = await api.render(`dd-export-mermaid-${++seq}`, source);
+        out.push({ source, svg });
+      } catch {
+        // 单张画不出来就保留源码块，别让整篇导出失败
+      }
+    }
+  } finally {
+    configureMermaid(api, keep);
+    initedTheme = keep;
+  }
+  return out;
 }
 
 let seq = 0;
@@ -198,6 +239,8 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
   };
 
   dom.addEventListener("mousedown", (ev) => {
+    // 只响应左键；右键留给上下文菜单，不进入编辑
+    if (ev.button !== 0) return;
     // 卡片已展开时，卡里的点击让 textarea 自己处理光标定位
     if (editor) return;
     ev.preventDefault();
@@ -227,6 +270,8 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       return true;
     },
     ignoreMutation: () => true,
+    // 源码卡打开时，输入事件不要落到 ProseMirror 手里，否则会把整张图替换成普通文本
+    stopEvent: () => !!editor,
     destroy: () => {
       destroyed = true;
       themeOb.disconnect();

@@ -9,8 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev --features sqlcipher",
-    "tauri:build": "tauri build --features sqlcipher",
-    "tauri:release": "tauri build --features sqlcipher",
+    "tauri:build": "node scripts/tauri-build-release.mjs",
     "app:icon": "pnpm tauri icon ./app-icon.svg && node -e \"const fs=require('node:fs');['android','ios'].forEach(d=>fs.rmSync('src-tauri/icons/'+d,{recursive:true,force:true}))\""
   },
   "dependencies": {
@@ -25,13 +24,16 @@
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-opener": "^2",
+    "ag-psd": "^34.2.3",
     "chart.js": "^4.6.2",
     "docx-preview": "0.4.1",
     "katex": "^0.19.1",
     "mermaid": "^12.4.0",
     "mpegts.js": "^1.8.2",
+    "pptx-preview": "^1.0.7",
     "remark-math": "6.0.0",
-    "vue": "^3.5.13"
+    "vue": "^3.5.13",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

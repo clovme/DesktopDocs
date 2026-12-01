@@ -184,22 +184,30 @@ const srcDraft = ref("");
 const srcLines = computed(() => (srcDraft.value ? srcDraft.value.split("\n").length : 0));
 const srcChars = computed(() => srcDraft.value.replace(/\s/g, "").length);
 
+/** 收起源码面板；有未落库的改动先写回当前标签 */
+function closeSrc() {
+  if (!srcOpen.value) return;
+  if (activeTab.value && srcDraft.value !== activeTab.value.content) {
+    markDirty(activeTab.value.path, srcDraft.value);
+  }
+  srcOpen.value = false;
+}
+
 function toggleSrc() {
   if (!activeTab.value) {
     toast("先打开一篇文档");
     return;
   }
-  srcOpen.value = !srcOpen.value;
   if (srcOpen.value) {
-    srcDraft.value = activeTab.value.content;
-    imgPop.open = false;
-    tablePop.open = false;
-    linkPop.open = false;
-    menuPop.open = "";
-  } else if (srcDraft.value !== activeTab.value.content) {
-    // 关掉之前把最后一遍改动落进当前标签（markDirty 会顺手排一次自动保存）
-    markDirty(activeTab.value.path, srcDraft.value);
+    closeSrc();
+    return;
   }
+  srcOpen.value = true;
+  srcDraft.value = activeTab.value.content;
+  imgPop.open = false;
+  tablePop.open = false;
+  linkPop.open = false;
+  menuPop.open = "";
 }
 
 /** 切标签时把源码换成新文档的 */
@@ -207,6 +215,14 @@ watch(
   () => activeTab.value?.path,
   () => {
     if (srcOpen.value) srcDraft.value = activeTab.value?.content ?? "";
+  }
+);
+
+/** 不论从顶部切换还是右键菜单进入阅读，源码面板都必须收掉 */
+watch(
+  () => app.mode,
+  (m) => {
+    if (m === "read") closeSrc();
   }
 );
 
@@ -365,7 +381,7 @@ function extLabel(name: string) {
 }
 
 function fileIcon(kind: string, name = "") {
-  if (name.toLowerCase().endsWith(".docx")) return "word";
+  if (/\.(docx|docm|dotx)$/i.test(name)) return "word";
   if (kind === "audio") return "music";
   if (kind === "video") return "film";
   if (kind === "pdf" || kind === "doc") return "file";
@@ -619,11 +635,14 @@ watch(
   }
 );
 
-function setMode(m: "edit" | "read") {  app.mode = m;
+function setMode(m: "edit" | "read") {
+  if (m === "read") closeSrc();
+  app.mode = m;
   el.applyEditable(m);
 }
 
 function selectTab(path: string) {
+  if (srcOpen.value) closeSrc();
   syncTab(path);
   app.mode = "read";
   el.applyEditable("read");
@@ -1243,7 +1262,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="scrollEl" class="editor-scroll">
-      <div v-if="activeTab && srcOpen" class="src-pane">
+      <div v-if="activeTab && mode === 'edit' && srcOpen" class="src-pane">
         <div class="src-head">
           <b>Markdown 源码</b>
           <span class="src-meta">{{ srcLines }} 行 · {{ srcChars }} 字 · 直接编辑</span>

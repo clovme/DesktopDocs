@@ -1,0 +1,4 @@
+<svg fill="currentColor" version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 8 32 16">
+<path d="M4.994 10h23.011c1.654 0 2.994 1.343 2.994 2.999v7.002c0 1.657-1.341 2.999-2.994 2.999H4.994C3.34 22 2 20.657 2 19.001v-7.002C2 10.343 3.34 10 4.994 10zm0.013 1c-1.109 0-2.007 0.9-2.007 1.992v7.016c0 1.1 0.898 1.992 2.007 1.992h22.985c1.109 0 2.007-0.9 2.007-1.992v-7.016c0-1.1-0.898-1.992-2.007-1.992H5.007z"></path>
+<text x="16" y="17.35" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="6" font-weight="700" letter-spacing="0.15" fill="currentColor">SVG</text>
+</svg>

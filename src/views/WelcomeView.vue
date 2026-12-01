@@ -486,7 +486,7 @@ async function finish() {
               <input
                 v-model="remote"
                 type="text"
-                placeholder="仓库地址，例如 https://github.com/clovme/DesktopDocsData.git"
+                placeholder="仓库地址，例如 https://github.com/clovme/docs.git"
                 @keyup.enter="startClone"
               />
             </div>

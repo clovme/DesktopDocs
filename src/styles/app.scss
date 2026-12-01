@@ -2160,6 +2160,13 @@ textarea,
     height: 100%;
     object-fit: cover;
   }
+
+  .file-type-ic {
+    width: 72px;
+    height: 36px;
+    color: var(--text-2);
+    opacity: 0.72;
+  }
 }
 
 // ---------------- 状态栏 ----------------

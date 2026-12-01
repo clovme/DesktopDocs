@@ -255,58 +255,95 @@ export function insertAttachmentBlock(id: string, name: string): boolean {
   return insertBlockNode("attachment", { id, name });
 }
 
-/** 从正文删除右键点到的这张附件卡（按 DOM 实例匹配，重复插入同一附件也不会删错） */
-export function deleteAttachmentDom(dom: HTMLElement | null): boolean {
+type NodeDomHit = { pos: number; size: number };
+
+/** 按 DOM 实例找到对应节点；NodeView 根节点和内部元素都能匹配 */
+function findNodeByDom(dom: HTMLElement | null, nodeNames: readonly string[]): NodeDomHit | null {
   const v = view();
-  if (!v || !v.editable || !dom) return false;
-  let pos = -1;
-  let size = 1;
+  if (!v || !dom) return null;
+  let hit: NodeDomHit | null = null;
   v.state.doc.descendants((node: any, at: number) => {
-    if (pos >= 0) return false;
-    if (node.type.name === "attachment" && v.nodeDOM(at) === dom) {
-      pos = at;
-      size = node.nodeSize;
+    if (hit) return false;
+    const nodeDom = v.nodeDOM(at) as HTMLElement | null;
+    if (nodeNames.includes(node.type.name) && nodeDom && (nodeDom === dom || nodeDom.contains(dom))) {
+      hit = { pos: at, size: node.nodeSize };
       return false;
     }
     return true;
   });
-  if (pos < 0) return false;
-  const tr = v.state.tr.delete(pos, pos + size);
+  return hit;
+}
+
+/** 按 DOM 实例匹配节点并删除；重复插入同一附件/图片时也只删右键点到的那一个 */
+function deleteNodeByDom(dom: HTMLElement | null, nodeNames: readonly string[]): boolean {
+  const v = view();
+  if (!v || !v.editable || !dom) return false;
+  const hit = findNodeByDom(dom, nodeNames);
+  if (!hit) return false;
+  const tr = v.state.tr.delete(hit.pos, hit.pos + hit.size);
   if (tr.doc.childCount === 0) {
     const p = v.state.schema.nodes.paragraph?.create();
     if (p) tr.insert(0, p);
   }
-  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
+  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(hit.pos, tr.doc.content.size))));
   v.dispatch(tr);
   v.focus();
   return true;
 }
 
-/** 从正文删除右键点到的代码块（按 DOM 实例匹配） */
-export function deleteCodeBlockDom(dom: HTMLElement | null): boolean {
+/** 在右键点到的块后面追加一个空行（图片等行内节点按所在的整个段落计算） */
+export function appendBreakAfterDom(dom: HTMLElement | null, nodeNames: readonly string[]): boolean {
   const v = view();
   if (!v || !v.editable || !dom) return false;
-  let pos = -1;
-  let size = 1;
-  v.state.doc.descendants((node: any, at: number) => {
-    if (pos >= 0) return false;
-    if (node.type.name === "code_block" && v.nodeDOM(at) === dom) {
-      pos = at;
-      size = node.nodeSize;
-      return false;
+  const hit = findNodeByDom(dom, nodeNames);
+  if (!hit) return false;
+
+  let at = hit.pos + hit.size;
+  const node = v.state.doc.nodeAt(hit.pos);
+  if (node?.isInline) {
+    const $pos = v.state.doc.resolve(hit.pos);
+    let depth = 0;
+    for (let d = $pos.depth; d > 0; d--) {
+      if ($pos.node(d).isTextblock) {
+        depth = d;
+        break;
+      }
     }
-    return true;
-  });
-  if (pos < 0) return false;
-  const tr = v.state.tr.delete(pos, pos + size);
-  if (tr.doc.childCount === 0) {
-    const p = v.state.schema.nodes.paragraph?.create();
-    if (p) tr.insert(0, p);
+    if (!depth) return false;
+    at = $pos.after(depth);
   }
-  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
-  v.dispatch(tr);
-  v.focus();
+
+  const p = v.state.schema.nodes.paragraph?.create();
+  if (!p) return false;
+  try {
+    const tr = v.state.tr.insert(at, p);
+    tr.setSelection(TextSelection.create(tr.doc, at + 1));
+    v.dispatch(tr.scrollIntoView());
+    v.focus();
+  } catch {
+    return false;
+  }
   return true;
+}
+
+/** 从正文删除右键点到的这张附件卡（按 DOM 实例匹配，重复插入同一附件也不会删错） */
+export function deleteAttachmentDom(dom: HTMLElement | null): boolean {
+  return deleteNodeByDom(dom, ["attachment"]);
+}
+
+/** 从正文删除右键点到的图片（按 DOM 实例匹配，附件库原文件仍保留） */
+export function deleteImageDom(dom: HTMLElement | null): boolean {
+  return deleteNodeByDom(dom, ["image"]);
+}
+
+/** 从正文删除右键点到的公式、Mermaid 图或统计图 */
+export function deleteContentNodeDom(dom: HTMLElement | null): boolean {
+  return deleteNodeByDom(dom, ["math_block", "math_inline", "mermaid_block", "chart_block"]);
+}
+
+/** 从正文删除右键点到的代码块（按 DOM 实例匹配） */
+export function deleteCodeBlockDom(dom: HTMLElement | null): boolean {
+  return deleteNodeByDom(dom, ["code_block"]);
 }
 
 /** 从正文删除附件卡（只删文档节点，附件库文件保留）

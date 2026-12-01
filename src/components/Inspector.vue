@@ -13,6 +13,7 @@ import {
   togglePanel,
 } from "../lib/store";
 import { resolveAsset } from "../lib/api";
+import { fileIconSvg } from "../lib/file-icon";
 
 const tab = ref<"outline" | "props" | "attach">("outline");
 
@@ -294,7 +295,7 @@ watch(
               @click="app.view = 'attachments'; app.activeAttach = r.rel"
             >
               <img v-if="thumbs[r.rel]" :src="thumbs[r.rel]" alt="" />
-              <span v-else style="padding: 6px; text-align: center">{{ r.name }}</span>
+              <span v-else class="file-type-ic" v-html="fileIconSvg(r.name)"></span>
             </div>
           </div>
           <div v-else class="outline-empty">这篇文档还没有引用附件。</div>

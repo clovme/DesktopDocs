@@ -1125,6 +1125,27 @@
   gap: 16px;
 }
 
+// 按文件：正常文件铺网格，未引用单独成组
+.att-file {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 26px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+
+  > .att-grid {
+    flex: none;
+    min-height: auto;
+    overflow: visible;
+    padding: 0;
+    gap: 11px;
+    // 和文章组里的卡片一样宽，切到按文件时不至于突然变胖
+    grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+  }
+}
+
 .att-group {
   flex: none;
   border: 1px solid var(--line);
@@ -1140,6 +1161,34 @@
     padding: 9px 11px;
     background: var(--win);
     @include m.hairline(bottom);
+
+    &.clickable {
+      cursor: pointer;
+      user-select: none;
+      transition: background 0.15s;
+
+      &:hover {
+        background: var(--panel);
+      }
+    }
+  }
+
+  .gh-caret {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    color: var(--text-3);
+    transition: transform 0.15s;
+  }
+
+  .gh-tag {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 10px;
+    white-space: nowrap;
   }
 
   .gh-ic {
@@ -1241,6 +1290,10 @@
   }
 }
 
+.att-group.att-fold.open .gh-caret {
+  transform: rotate(90deg);
+}
+
 .att-group.att-orphan {
   border-style: dashed;
 
@@ -1316,9 +1369,21 @@
       opacity: 0.55;
     }
 
+    .file-type-ic {
+      width: 78px;
+      height: 39px;
+      color: var(--text-2);
+      opacity: 0.72;
+    }
+
     &.k-image .ic {
       color: var(--brand);
       opacity: 0.42;
+    }
+
+    &.k-image .file-type-ic {
+      color: var(--brand);
+      opacity: 0.55;
     }
 
     .tbadge {
@@ -1452,6 +1517,27 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+
+  .file-type-ic {
+    width: 104px;
+    height: 52px;
+    color: var(--text-2);
+    opacity: 0.72;
+  }
+}
+
+/* 附件库里按扩展名显示的文件类型徽标 */
+.file-type-ic {
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  pointer-events: none;
+
+  svg {
+    width: 100%;
+    height: auto;
+    display: block;
   }
 }
 

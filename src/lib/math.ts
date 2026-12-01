@@ -12,7 +12,7 @@ import { $nodeSchema, $remark, $view, $inputRule } from "@milkdown/kit/utils";
 import { InputRule } from "@milkdown/kit/prose/inputrules";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import remarkMath from "remark-math";
-import { mountSourceEditor, type SourceEditorHandle } from "./sourceEditor";
+import { mountSourceEditor, type SourceEditorHandle, type SourceEditorTool } from "./sourceEditor";
 
 /* ------------------------------ KaTeX 懒加载 ------------------------------ */
 
@@ -107,6 +107,27 @@ export const mathBlockSchema = $nodeSchema("math_block", () => ({
 
 /* ------------------------------ 视图（画公式 / 单击改） ------------------------------ */
 
+/** 公式卡标题栏里的快捷插入按钮：点一下把片段塞到光标处，{ } 里留好落点 */
+const FORMULA_TOOLS: SourceEditorTool[] = [
+  { label: "a/b", title: "分式：\\frac{}{}", insert: "\\frac{}{}", caret: 6 },
+  { label: "x²", title: "上标：^{}", insert: "^{}", caret: 2 },
+  { label: "x₂", title: "下标：_{}", insert: "_{}", caret: 2 },
+  { label: "√", title: "平方根：\\sqrt{}", insert: "\\sqrt{}", caret: 6 },
+  { label: "∑", title: "求和：\\sum_{}^{}", insert: "\\sum_{}^{}", caret: 6 },
+  { label: "∫", title: "积分：\\int_{}^{}", insert: "\\int_{}^{}", caret: 6 },
+  { label: "lim", title: "极限：\\lim_{x \\to 0}", insert: "\\lim_{x \\to 0}", caret: 6 },
+  { label: "( )", title: "自适应括号：\\left(\\right)", insert: "\\left(\\right)", caret: 6 },
+  { label: "|x|", title: "绝对值：\\left|\\right|", insert: "\\left|\\right|", caret: 6 },
+  { label: "≤", title: "小于等于：\\leq", insert: "\\leq " },
+  { label: "α", title: "希腊字母：\\alpha", insert: "\\alpha " },
+  { label: "π", title: "圆周率：\\pi", insert: "\\pi " },
+  { label: "∞", title: "无穷：\\infty", insert: "\\infty " },
+  { label: "→", title: "箭头：\\to", insert: "\\to " },
+  { label: "[矩阵]", title: "方括号 3×3 矩阵", insert: "\\begin{bmatrix}\n2 & 4 & 6 \\\\\n8 & 10 & 12 \\\\\n14 & 16 & 18 \\\\\n\\end{bmatrix}", caret: 16 },
+  { label: "(矩阵)", title: "圆括号 3×2 矩阵", insert: "\\begin{pmatrix}\n1 & 2 \\\\\n3 & 4 \\\\\n3 & 4 \\\\\n\\end{pmatrix}", caret: 16 },
+  { label: "换行", title: "公式内换行：\\\\（另起一行）", insert: "\\\\\n" },
+];
+
 function mathView(block: boolean): NodeViewConstructor {
   return (node, view, getPos) => {
     const dom = document.createElement(block ? "div" : "span");
@@ -191,6 +212,7 @@ function mathView(block: boolean): NodeViewConstructor {
           tag: "$$",
           value,
           minRows: 4,
+          tools: FORMULA_TOOLS,
           onPreview: (v, host) => void previewMath(v, host),
           onCommit: (v) => finish(true, v),
           onCancel: () => finish(false, value),
@@ -229,6 +251,8 @@ function mathView(block: boolean): NodeViewConstructor {
     };
 
     dom.addEventListener(block ? "mousedown" : "dblclick", (ev) => {
+      // 只响应左键；右键留给上下文菜单，不进入编辑
+      if ((ev as MouseEvent).button !== 0) return;
       // 编辑卡里的鼠标点击交给 textarea 自己定位光标，别在这里 preventDefault
       if (editor) return;
       ev.preventDefault();
@@ -250,6 +274,10 @@ function mathView(block: boolean): NodeViewConstructor {
         }
         return true;
       },
+      // 编辑卡打开时，里面的键盘 / 输入 / 鼠标事件全部由 textarea 自己处理。
+      // 不挡住的话，ProseMirror 会把正在输入的字符当成对当前公式节点的替换，
+      // 结果就是「公式一打字就没了，变成普通文本」。
+      stopEvent: () => !!editor,
       ignoreMutation: () => true,
       destroy: () => {
         destroyed = true;

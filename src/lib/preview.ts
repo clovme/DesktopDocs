@@ -15,8 +15,23 @@ export * from "./preview-defaults";
 const RENDER_EXT: Record<string, PreviewMode> = {
   pdf: "pdf",
   docx: "docx",
+  docm: "docx",
+  dotx: "docx",
+  xlsx: "xlsx",
+  xls: "xlsx",
+  xlsm: "xlsx",
+  xlsb: "xlsx",
+  ods: "xlsx",
+  pptx: "pptx",
+  pptm: "pptx",
+  ppsx: "pptx",
+  potx: "pptx",
+  psd: "psd",
+  psb: "psd",
+  ai: "ai",
   html: "html",
   htm: "html",
+  xhtml: "html",
 };
 
 const GROUP_OF_KEY: Record<PreviewExtKey, PreviewGroup> = {

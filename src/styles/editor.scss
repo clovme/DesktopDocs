@@ -457,7 +457,10 @@
       border-radius: 9px;
       border: 1px solid var(--line);
       margin: 8px 0;
-      display: block;
+      // 图片保持行内排版：如果设成 block，图片段顶部会多出一条空行，
+      // 光标停在那条空行上按 Delete 会把图片本身删掉
+      display: inline-block;
+      vertical-align: bottom;
     }
 
     table {
@@ -569,6 +572,14 @@
     text-align: center;
     overflow-x: auto;
 
+    // 编辑卡自己已经有完整边框，外层不要再套一层
+    &:has(> .md-src-edit) {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      overflow: visible;
+    }
+
     .katex-display {
       margin: 0;
     }
@@ -622,6 +633,14 @@
     background: var(--panel-2);
     overflow-x: auto;
     text-align: center;
+
+    // 源码编辑卡自己带边框，编辑时去掉外层框，避免两层描边
+    &:has(.md-src-edit) {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      overflow: visible;
+    }
   }
 
   .md-diagram-canvas {
@@ -782,6 +801,47 @@
     gap: 6px;
   }
 
+  /* 公式标题栏里的快捷插入工具栏：单独占一行，标题和取消/保存仍在上一行 */
+  .md-src-tools {
+    display: flex;
+    flex: 1 0 100%;
+    order: 3;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 3px;
+    min-width: 0;
+    padding: 4px 0 0;
+  }
+
+  .md-src-tool {
+    appearance: none;
+    display: grid;
+    place-items: center;
+    min-width: 26px;
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--win);
+    color: var(--text-2);
+    font-family: "Cambria Math", "STIX Two Math", "Times New Roman", serif;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s, color 0.12s;
+
+    &:hover {
+      border-color: var(--brand-ring);
+      background: var(--brand-soft);
+      color: var(--brand);
+    }
+
+    &:active {
+      transform: translateY(0.5px);
+    }
+  }
+
   .md-src-btn {
     appearance: none;
     border: 1px solid var(--line);
@@ -886,7 +946,9 @@
     overflow: auto;
     border-radius: 8px;
 
-    svg {
+    // 只约束预览里直接放的 Mermaid 图；KaTeX 的根号/长除号是内部小 SVG，
+    // 不能改成 height:auto，否则会按 400em 宽的 viewBox 等比缩成一条细线
+    > svg {
       max-width: 100%;
       height: auto;
       max-height: 340px;
@@ -1014,20 +1076,20 @@ body.dd-att-dragging {
 }
 
 .md-att-ic {
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 26px;
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--brand-soft);
   color: var(--brand);
   font-size: 16px;
   line-height: 1;
 
   svg {
-    width: 19px;
-    height: 19px;
+    width: 38px;
+    height: auto;
     display: block;
   }
 }
@@ -1317,5 +1379,195 @@ body.dd-att-dragging {
 
   .dd-docx {
     margin: 0 !important;
+  }
+}
+
+.md-att-xlsx {
+  display: flex;
+  flex-direction: column;
+  max-height: 480px;
+  background: var(--win);
+  color: var(--text);
+
+  .md-att-xlsx-tabs {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 4px;
+    padding: 8px 10px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--line);
+    background: var(--canvas-2);
+    scrollbar-width: thin;
+  }
+
+  .md-att-xlsx-tab {
+    flex: 0 0 auto;
+    padding: 3px 9px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--text);
+      background: var(--win);
+    }
+
+    &.on {
+      border-color: var(--brand);
+      color: var(--brand);
+      background: var(--win);
+    }
+  }
+
+  .md-att-xlsx-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 430px;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
+  }
+
+  .md-att-xlsx-tablewrap {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  table.md-att-xlsx-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    min-width: 100%;
+    font-family: var(--sans);
+    font-size: 11.5px;
+
+    th,
+    td {
+      max-width: 280px;
+      padding: 5px 9px;
+      overflow: hidden;
+      border-right: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    thead th {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      color: var(--text-2);
+      font-weight: 500;
+      text-align: center;
+      background: var(--canvas-2);
+    }
+
+    thead th.corner {
+      left: 0;
+      z-index: 4;
+      min-width: 34px;
+    }
+
+    tbody th.row {
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      min-width: 34px;
+      color: var(--text-2);
+      font-weight: 400;
+      text-align: right;
+      background: var(--canvas-2);
+    }
+
+    td.num {
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+
+    td.bool {
+      text-align: center;
+    }
+
+    td.err {
+      color: #c4404a;
+    }
+
+    td.formula {
+      color: var(--brand);
+      font-family: var(--mono);
+    }
+
+    tbody tr:hover td,
+    tbody tr:hover th.row {
+      background: var(--canvas-2);
+    }
+
+    tbody tr:hover td {
+      background: color-mix(in srgb, var(--canvas-2) 70%, var(--win));
+    }
+  }
+
+  .md-att-xlsx-empty {
+    padding: 28px 16px;
+    color: var(--text-2);
+    font-size: 12px;
+    text-align: center;
+  }
+
+  .md-att-xlsx-note {
+    position: sticky;
+    left: 0;
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    border-top: 1px solid var(--line);
+    color: var(--text-2);
+    font-size: 11px;
+    background: var(--canvas-2);
+  }
+}
+
+.md-att-pptx {
+  max-height: 540px;
+  padding: 10px;
+  overflow: auto;
+  background: var(--canvas-2);
+  scrollbar-width: thin;
+
+  .pptx-preview-wrapper {
+    margin: 0 auto;
+  }
+}
+
+.md-att-psd {
+  max-height: 520px;
+  padding: 10px;
+  overflow: auto;
+  background: var(--canvas-2);
+  scrollbar-width: thin;
+
+  .md-att-psd-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px;
+    background: repeating-conic-gradient(var(--canvas-2) 0% 25%, var(--win) 0% 50%) 50% / 16px 16px;
+  }
+
+  .md-att-psd-canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    box-shadow: var(--shadow-1);
+  }
+
+  .md-att-psd-meta {
+    padding: 7px 2px 0;
+    color: var(--text-2);
+    font-size: 11px;
+    text-align: right;
   }
 }

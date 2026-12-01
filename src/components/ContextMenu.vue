@@ -25,11 +25,44 @@ const attachmentId = ref("");
 const attachmentName = ref("");
 const attachmentPos = ref(-1);
 let attachmentDom: HTMLElement | null = null;
+const imageActive = ref(false);
+let imageDom: HTMLImageElement | null = null;
+const contentBlockKind = ref<"formula" | "diagram" | "">("");
+let contentBlockDom: HTMLElement | null = null;
 const codeBlockActive = ref(false);
 let codeBlockDom: HTMLElement | null = null;
 
 const editable = computed(() => app.mode === "edit");
 const hasDoc = computed(() => !!activeTab.value);
+/** 右键落在附件/图片/公式/图表/代码块上：这些块不吃文字格式，菜单只留块操作 */
+const blockTarget = computed(
+  () =>
+    !!attachmentId.value ||
+    imageActive.value ||
+    !!contentBlockKind.value ||
+    codeBlockActive.value,
+);
+const canAppend = computed(() => !codeBlockActive.value);
+const deleteKind = computed(() =>
+  attachmentId.value
+    ? "deleteAttachment"
+    : imageActive.value
+      ? "deleteImage"
+      : contentBlockKind.value
+        ? "deleteContentBlock"
+        : "deleteCodeBlock",
+);
+const deleteLabel = computed(() =>
+  attachmentId.value
+    ? "删除附件"
+    : imageActive.value
+      ? "删除图片"
+      : contentBlockKind.value === "formula"
+        ? "删除公式"
+        : contentBlockKind.value
+          ? "删除图表"
+          : "删除代码块",
+);
 
 function onContext(e: MouseEvent) {
   const t = e.target as HTMLElement | null;
@@ -51,6 +84,16 @@ function onContext(e: MouseEvent) {
       /* DOM 已经换掉时退回按 id 查找 */
     }
   }
+  const img = t.closest(".ProseMirror img") as HTMLImageElement | null;
+  imageDom =
+    img && !img.classList.contains("ProseMirror-separator") && !img.closest(".md-attachment-card")
+      ? img
+      : null;
+  imageActive.value = !!imageDom;
+  const mathDom = t.closest(".md-math-block, .md-math-inline") as HTMLElement | null;
+  const diagramDom = t.closest(".md-diagram-mermaid, .md-diagram-chart") as HTMLElement | null;
+  contentBlockDom = mathDom ?? diagramDom;
+  contentBlockKind.value = mathDom ? "formula" : diagramDom ? "diagram" : "";
   const code = t.closest(".milkdown-code-block") as HTMLElement | null;
   codeBlockDom = code;
   codeBlockActive.value = !!code;
@@ -152,6 +195,19 @@ async function act(kind: string) {
     case "duplicate":
       await duplicateActive();
       break;
+    case "appendBreak": {
+      if (!editable.value) return;
+      const target = attachmentDom ?? imageDom ?? contentBlockDom;
+      const names = attachmentDom
+        ? (["attachment"] as const)
+        : imageDom
+          ? (["image"] as const)
+          : (["math_block", "math_inline", "mermaid_block", "chart_block"] as const);
+      const added = target ? el.appendBreakAfterDom(target, names) : false;
+      if (added) toast("已在下方追加一行");
+      else toast("没找到这个块，可能已经被删掉了");
+      break;
+    }
     case "deleteAttachment":
       if (!editable.value || !attachmentId.value) return;
       const removed = attachmentDom
@@ -163,6 +219,24 @@ async function act(kind: string) {
         toast("没找到这个附件，可能已经被删掉了");
       }
       break;
+    case "deleteImage":
+      if (!editable.value || !imageDom) return;
+      if (el.deleteImageDom(imageDom)) {
+        toast("已从正文删除图片，附件库仍保留");
+      } else {
+        toast("没找到这张图片，可能已经被删掉了");
+      }
+      break;
+    case "deleteContentBlock": {
+      if (!editable.value || !contentBlockDom) return;
+      const kind = contentBlockKind.value;
+      if (el.deleteContentNodeDom(contentBlockDom)) {
+        toast(kind === "formula" ? "已删除公式" : "已删除图表");
+      } else {
+        toast(kind === "formula" ? "没找到这个公式" : "没找到这张图表");
+      }
+      break;
+    }
     case "deleteCodeBlock":
       if (!editable.value || !codeBlockDom) return;
       if (el.deleteCodeBlockDom(codeBlockDom)) toast("已删除代码块");
@@ -204,25 +278,24 @@ async function act(kind: string) {
     <div class="sep"></div>
 
     <template v-if="editable">
-      <button class="mi" @click="act('bold')"><span>加粗</span><em>Ctrl+B</em></button>
-      <button class="mi" @click="act('italic')"><span>斜体</span><em>Ctrl+I</em></button>
-      <button class="mi" @click="act('code')"><span>行内代码</span></button>
-      <button class="mi" @click="act('h2')"><span>设为二级标题</span></button>
-      <div class="sep"></div>
-      <button class="mi" :disabled="!hasDoc" @click="act('duplicate')">
-        <span>另存为副本</span>
-      </button>
-      <button class="mi" @click="act('toRead')"><span>切换到阅读</span></button>
-      <template v-if="attachmentId">
+      <template v-if="!blockTarget">
+        <button class="mi" @click="act('bold')"><span>加粗</span><em>Ctrl+B</em></button>
+        <button class="mi" @click="act('italic')"><span>斜体</span><em>Ctrl+I</em></button>
+        <button class="mi" @click="act('code')"><span>行内代码</span></button>
+        <button class="mi" @click="act('h2')"><span>设为二级标题</span></button>
         <div class="sep"></div>
-        <button class="mi danger" @click="act('deleteAttachment')">
-          <span>删除附件</span>
+        <button class="mi" :disabled="!hasDoc" @click="act('duplicate')">
+          <span>另存为副本</span>
         </button>
+        <button class="mi" @click="act('toRead')"><span>切换到阅读</span></button>
       </template>
-      <template v-else-if="codeBlockActive">
-        <div class="sep"></div>
-        <button class="mi danger" @click="act('deleteCodeBlock')">
-          <span>删除代码块</span>
+      <template v-else>
+        <button v-if="canAppend" class="mi" @click="act('appendBreak')">
+          <span>追加换行</span>
+        </button>
+        <div v-if="canAppend" class="sep"></div>
+        <button class="mi danger" @click="act(deleteKind)">
+          <span>{{ deleteLabel }}</span>
         </button>
       </template>
     </template>

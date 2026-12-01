@@ -8,6 +8,17 @@
  * 点「保存」/ Ctrl+Enter 提交，Esc 取消，失焦也会自动提交。
  */
 
+export type SourceEditorTool = {
+  /** 按钮上显示的短标签，如 a/b、√、∑ */
+  label: string;
+  /** 悬停提示，写清楚会插入什么 LaTeX */
+  title: string;
+  /** 真正插入的 LaTeX 片段 */
+  insert: string;
+  /** 插入后光标放在片段内的哪个偏移；不填就放在末尾 */
+  caret?: number;
+};
+
 export type SourceEditorOptions = {
   /** 卡片标题，如「公式」「Mermaid 图表」「统计图」 */
   title?: string;
@@ -15,6 +26,8 @@ export type SourceEditorOptions = {
   tag: string;
   value: string;
   minRows?: number;
+  /** 标题栏里的快捷插入按钮，如公式的分数、根号、积分 */
+  tools?: SourceEditorTool[];
   /** 把 value 画进 host；实现方自己防抖与防竞态 */
   onPreview: (value: string, host: HTMLElement) => void;
   onCommit: (value: string) => void;
@@ -79,6 +92,40 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
   area.setAttribute("autocomplete", "off");
   area.setAttribute("autocorrect", "off");
   area.setAttribute("autocapitalize", "off");
+
+  if (o.tools?.length) {
+    const tools = document.createElement("div");
+    tools.className = "md-src-tools";
+    tools.setAttribute("role", "toolbar");
+    tools.setAttribute("aria-label", "插入公式");
+    for (const tool of o.tools) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "md-src-tool";
+      btn.textContent = tool.label;
+      btn.title = tool.title;
+      btn.tabIndex = -1;
+      // 不抢 textarea 焦点，否则点一下按钮就先触发 blur 自动提交
+      btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+      btn.addEventListener("click", () => {
+        if (closed) return;
+        const start = area.selectionStart ?? area.value.length;
+        const end = area.selectionEnd ?? start;
+        area.focus();
+        const before = area.value;
+        // execCommand 会同时触发 input，并保留 textarea 自己的撤销栈
+        const native = document.execCommand("insertText", false, tool.insert);
+        if (!native || area.value === before) {
+          area.setRangeText(tool.insert, start, end, "end");
+          area.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        const caret = start + (tool.caret ?? tool.insert.length);
+        area.setSelectionRange(caret, caret);
+      });
+      tools.append(btn);
+    }
+    bar.insertBefore(tools, right);
+  }
 
   const preview = document.createElement("div");
   preview.className = "md-src-preview";
@@ -149,11 +196,27 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
     }
   });
 
-  // 编辑区里的粘贴 / 输入不要冒泡给 ProseMirror
+  // 编辑区里的粘贴 / 输入 / 输入法事件都不要冒泡给 ProseMirror
+  area.addEventListener("input", (ev) => ev.stopPropagation());
   area.addEventListener("paste", (ev) => ev.stopPropagation());
+  for (const type of [
+    "beforeinput",
+    "keypress",
+    "keyup",
+    "cut",
+    "copy",
+    "compositionstart",
+    "compositionupdate",
+    "compositionend",
+  ]) {
+    area.addEventListener(type, (ev) => ev.stopPropagation());
+  }
 
   area.addEventListener("blur", () => {
     if (closed) return;
+    // 整个窗口失焦（切到别的 App）不算离开编辑卡：这时自动提交，
+    // 会把刚开始写的内容直接关掉，看起来就像「一输入就没了」
+    if (!document.hasFocus()) return;
     window.clearTimeout(timer);
     o.onCommit(area.value);
   });

@@ -5,6 +5,7 @@ import { copyText } from "./clipboard";
 import { fontKindOf, fontStack, loadFonts } from "./fonts";
 import { DEFAULT_PREVIEW_EXT } from "./preview-defaults";
 import { toStoreMd } from "./images";
+import { renderMermaidForExport } from "./mermaid";
 import type { Attachment, Security, Settings, TreeNode, TreeSort, VaultProbe } from "./types";
 
 export interface Tab {
@@ -34,7 +35,7 @@ export const app = reactive({
     editorFont: "noto-sans-sc",
     editorSize: 16,
     editorLineHeight: 1.85,
-    editorWidth: 760,
+    editorWidth: 860,
     editorParaGap: 14,
     editorIndent: false,
     editorMono: "jetbrains-mono",
@@ -254,9 +255,31 @@ export function toast(msg: string) {
 
 /* ------------------------------- 启动 ------------------------------- */
 
+/**
+ * 预设代码扩展名补种：老配置里的 previewCodeExt 是完整数组，改 DEFAULT_PREVIEW_EXT 不会自动生效。
+ * 这里按版本号只补一次 nsh / toml；之后用户手动移除就不会再被加回来。
+ */
+const PRESET_CODE_EXT_REV = "2026-12-01-nsh-toml";
+const PRESET_CODE_EXT_ADDED = ["nsh", "toml"] as const;
+
+async function ensurePresetCodeExt() {
+  if (localStorage.getItem("dd.previewCodeExtRev") === PRESET_CODE_EXT_REV) return;
+  const list = app.settings.previewCodeExt;
+  let saved = true;
+  if (Array.isArray(list)) {
+    const missing = PRESET_CODE_EXT_ADDED.filter((ext) => !list.includes(ext));
+    if (missing.length) {
+      list.push(...missing);
+      saved = await api.saveSettings(app.settings).then(() => true).catch(() => false);
+    }
+  }
+  if (saved) localStorage.setItem("dd.previewCodeExtRev", PRESET_CODE_EXT_REV);
+}
+
 export async function boot() {
   const s = await api.loadSettings();
   app.settings = { ...app.settings, ...s };
+  await ensurePresetCodeExt();
   // 设置文件可能被重新引导 / 重装重置；排序偏好优先认本机副本，没有才用默认「名称」
   if (!isTreeSort(app.settings.treeSort)) app.settings.treeSort = "name";
   const pref = readTreePref();
@@ -950,7 +973,10 @@ export async function exportDocAsHtml(path?: string) {
   if (!dest) return;
   exportJob.value = { kind: "html", stage: "准备导出", pct: 2 };
   try {
-    await api.exportDocHtml(doc.path, doc.title, dest);
+    const md = await api.readDoc(doc.path);
+    exportJob.value = { kind: "html", stage: "渲染图表", pct: 6 };
+    const mermaid = await renderMermaidForExport(md);
+    await api.exportDocHtml(doc.path, doc.title, dest, md, mermaid);
     toast("已导出 HTML，图片已内联");
   } catch (e) {
     toast(`导出 HTML 失败：${e}`);
@@ -971,7 +997,10 @@ export async function exportDocAsPdf(path?: string) {
   if (!dest) return;
   exportJob.value = { kind: "pdf", stage: "准备导出", pct: 2 };
   try {
-    await api.exportDocPdf(doc.path, doc.title, dest);
+    const md = await api.readDoc(doc.path);
+    exportJob.value = { kind: "pdf", stage: "渲染图表", pct: 6 };
+    const mermaid = await renderMermaidForExport(md);
+    await api.exportDocPdf(doc.path, doc.title, dest, md, mermaid);
     toast("已导出 PDF");
   } catch (e) {
     toast(`导出 PDF 失败：${e}`);

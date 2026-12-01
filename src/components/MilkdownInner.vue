@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, watch } from "vue";
 import { Milkdown, useEditor } from "@milkdown/vue";
 import { Editor, rootCtx, defaultValueCtx } from "@milkdown/kit/core";
+import { NodeSelection, Selection, TextSelection } from "@milkdown/kit/prose/state";
 import { commonmark } from "@milkdown/kit/preset/commonmark";
 import { gfm } from "@milkdown/kit/preset/gfm";
 import { history } from "@milkdown/kit/plugin/history";
@@ -218,6 +219,7 @@ function bindCodeLanguageInput() {
   if (codeLanguageBound || !rootEl) return;
   rootEl.addEventListener("keydown", onCodeLanguageKeydown, true);
   rootEl.addEventListener("keydown", onEmptyCodeBlockKey, true);
+  rootEl.addEventListener("keydown", onAttachmentKey, true);
   codeLanguageBound = true;
 }
 
@@ -234,6 +236,80 @@ function onEmptyCodeBlockKey(e: KeyboardEvent) {
   e.preventDefault();
   e.stopPropagation();
   deleteCodeBlockDom(block);
+}
+
+/** 删除空行 / 附件卡后，光标放到最近的可编辑段落，避免落到下一张卡上被整卡选中 */
+function textSelectionNear(doc: any, pos: number) {
+  let offset = 0;
+  let before: any = null;
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    if (child.isTextblock) {
+      const start = offset + 1;
+      const end = start + child.content.size;
+      if (start >= pos) return TextSelection.create(doc, start);
+      before = TextSelection.create(doc, Math.min(Math.max(pos, start), end));
+    }
+    offset += child.nodeSize;
+  }
+  return before ?? Selection.near(doc.resolve(Math.min(pos, doc.content.size)));
+}
+
+/**
+ * 附件卡与附件之间那条空行（Markdown 里就是一个 br）：
+ * - 选中附件卡后按 Delete / Backspace 直接删卡；
+ * - 光标停在紧挨附件卡的空段落里，按 Delete / Backspace 只删空行，不误删卡片。
+ */
+function onAttachmentKey(e: KeyboardEvent) {
+  if (app.mode !== "edit" || e.isComposing) return;
+  if (e.key !== "Backspace" && e.key !== "Delete") return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+  const target = e.target as HTMLElement | null;
+  if (target?.closest?.("input, textarea, select, button, .cm-content, iframe")) return;
+
+  const view = getView();
+  if (!view || !view.editable) return;
+  const sel = view.state.selection;
+
+  // 点附件卡后是 NodeSelection：Delete / Backspace 都只删这张卡
+  if (sel instanceof NodeSelection && sel.node.type.name === "attachment") {
+    e.preventDefault();
+    e.stopPropagation();
+    let tr = view.state.tr.delete(sel.from, sel.to);
+    if (tr.doc.childCount === 0) {
+      const p = view.state.schema.nodes.paragraph?.create();
+      if (p) tr.insert(0, p);
+    }
+    tr.setSelection(textSelectionNear(tr.doc, sel.from));
+    view.dispatch(tr.scrollIntoView());
+    view.focus();
+    return;
+  }
+
+  if (!sel.empty || sel.$from.parent.type.name !== "paragraph") return;
+  const parent = sel.$from.parent;
+  const blank =
+    parent.content.size === 0 ||
+    (parent.content.size === 1 && parent.firstChild?.type.name === "hardbreak");
+  if (!blank) return;
+
+  const start = sel.$from.before(sel.$from.depth);
+  const end = sel.$from.after(sel.$from.depth);
+  const prev = view.state.doc.resolve(start).nodeBefore;
+  const next = view.state.doc.resolve(end).nodeAfter;
+  if (prev?.type.name !== "attachment" && next?.type.name !== "attachment") return;
+
+  e.preventDefault();
+  e.stopPropagation();
+  let tr = view.state.tr.delete(start, end);
+  if (tr.doc.childCount === 0) {
+    const p = view.state.schema.nodes.paragraph?.create();
+    if (p) tr.insert(0, p);
+  }
+  tr.setSelection(textSelectionNear(tr.doc, start));
+  view.dispatch(tr.scrollIntoView());
+  view.focus();
 }
 
 function onCodeLanguageKeydown(e: KeyboardEvent) {
@@ -319,6 +395,8 @@ onBeforeUnmount(() => {
     rootEl.removeEventListener("paste", onPaste, true);
     rootEl.removeEventListener("click", onLinkClick, true);
     rootEl.removeEventListener("keydown", onCodeLanguageKeydown, true);
+    rootEl.removeEventListener("keydown", onEmptyCodeBlockKey, true);
+    rootEl.removeEventListener("keydown", onAttachmentKey, true);
   }
   pasteBound = false;
   linkBound = false;

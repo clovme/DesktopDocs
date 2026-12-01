@@ -313,6 +313,8 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
   };
 
   dom.addEventListener("mousedown", (ev) => {
+    // 只响应左键；右键留给上下文菜单，不进入编辑
+    if (ev.button !== 0) return;
     // 卡片已展开时，卡里的点击让 textarea 自己处理光标定位
     if (editor) return;
     ev.preventDefault();
@@ -338,6 +340,8 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       return true;
     },
     ignoreMutation: () => true,
+    // 源码卡打开时，输入事件不要落到 ProseMirror 手里，否则会把整张图替换成普通文本
+    stopEvent: () => !!editor,
     destroy: () => {
       destroyed = true;
       themeOb.disconnect();

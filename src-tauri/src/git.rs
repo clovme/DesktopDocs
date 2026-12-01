@@ -132,6 +132,11 @@ fn run(dir: Option<&Path>, args: &[&str], timeout: Duration) -> Result<String, S
     for a in args {
         cmd.arg(a);
     }
+    run_command(cmd, timeout).map_err(|e| friendly(&e))
+}
+
+/// 真正执行命令；错误保持 git 原文，调用方可以据此判断是不是网络问题。
+fn run_command(mut cmd: Command, timeout: Duration) -> Result<String, String> {
     let mut child = cmd.spawn().map_err(|e| {
         format!("调用 git 失败：{e}。先确认这台机器装了 Git for Windows，并且 git 在 PATH 里。")
     })?;
@@ -196,9 +201,31 @@ fn run(dir: Option<&Path>, args: &[&str], timeout: Duration) -> Result<String, S
             } else {
                 tail_lines(&stderr, 4)
             };
-            Err(friendly(&detail))
+            Err(detail)
         }
     }
+}
+
+/// 这些报错基本都能确定是「现在连不上网 / 连不上远端」，不是仓库本身坏了。
+fn looks_offline(msg: &str) -> bool {
+    let low = msg.to_lowercase();
+    [
+        "could not resolve host",
+        "temporary failure in name resolution",
+        "failed to connect",
+        "connection timed out",
+        "connection refused",
+        "operation timed out",
+        "network is unreachable",
+        "no route to host",
+        "unable to access",
+        "could not resolve proxy",
+        "proxy connect aborted",
+        "the remote end hung up unexpectedly",
+        "git 超过",
+    ]
+    .iter()
+    .any(|p| low.contains(p))
 }
 
 /// 把 git 的英文报错换成能看懂的话
@@ -394,6 +421,26 @@ pub fn has_remote(dir: &Path) -> bool {
     run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20))
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false)
+}
+
+/// 本机有没有「新快照还没推」：只看本地标签和 ddc.pushed，不访问远端。
+pub fn has_pending_push(dir: &Path) -> bool {
+    let Some(tag) = latest_snapshot(dir) else {
+        return false;
+    };
+    pushed_tag(dir) != tag && has_remote(dir)
+}
+
+/// 自动推送前的轻量网络探测：只读 ls-remote，10 秒超时，不弹凭据窗。
+/// 返回 true 代表现在明显离线；认证失败之类的问题不算离线，交给真正的 push 去报。
+pub fn remote_offline(dir: &Path) -> bool {
+    let mut cmd = command(Some(dir));
+    cmd.env("GCM_INTERACTIVE", "never");
+    cmd.arg("ls-remote").arg("--heads").arg("origin");
+    match run_command(cmd, Duration::from_secs(10)) {
+        Ok(_) => false,
+        Err(e) => looks_offline(&e),
+    }
 }
 
 /// 本机最新快照的标签已经推过没有（推过就返回 None，等于跳过）
@@ -1187,10 +1234,13 @@ mod git_local_tests {
         let st3 = state(&work);
         assert_eq!(st3.dirty, 0);
         assert_ne!(st3.latest_tag, st3.pushed_tag, "还没推的快照要能看出来");
+        assert!(has_pending_push(&work), "本地新快照应当算待推送");
+        assert!(!remote_offline(&work), "本地裸仓库是通的，不该判成离线");
 
         // 再推一次就推上去，之后同样的标签不再重复推
         assert_eq!(push_latest(&work, 5).unwrap(), Some(c.tag.clone()));
         assert_eq!(state(&work).pushed_tag, c.tag);
+        assert!(!has_pending_push(&work), "推过的快照不该再算待推送");
         assert_eq!(push_latest(&work, 5).unwrap(), None, "推过的标签不该再推");
 
         let _ = fs::remove_dir_all(&root);
@@ -1231,6 +1281,34 @@ mod git_local_tests {
             "真库旁边的窗口状态也不该动"
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn offline_errors_are_recognized() {
+        assert!(looks_offline(
+            "fatal: unable to access 'https://github.com/a/b.git/': Could not resolve host: github.com"
+        ));
+        assert!(looks_offline(
+            "ssh: connect to host github.com port 22: Connection timed out"
+        ));
+        assert!(looks_offline("git 超过 10 秒没有返回，已经中止。"));
+        assert!(!looks_offline(
+            "fatal: Authentication failed for 'https://github.com/a/b.git/'"
+        ));
+        assert!(!looks_offline("fatal: repository 'https://github.com/a/b.git/' not found"));
+    }
+
+    #[test]
+    fn unreachable_remote_counts_as_offline() {
+        let root = scratch("offline");
+        let remote = root.join("remote.git");
+        let work = root.join("vault");
+        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        clone(remote.to_str().unwrap(), &work).unwrap();
+        // 127.0.0.1:1 一定拒绝连接：不用真的拔网线也能验证「离线就跳过」
+        remote_set(&work, "http://127.0.0.1:1/vault.git").unwrap();
+        assert!(remote_offline(&work), "连不上的远端应当判成离线");
         let _ = fs::remove_dir_all(&root);
     }
 }

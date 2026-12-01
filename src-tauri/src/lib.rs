@@ -244,7 +244,7 @@ fn default_preview_code_ext() -> Vec<String> {
         "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties",
         "xml", "xsl", "xslt", "plist",
         "sql", "graphql", "gql", "prisma", "proto",
-        "sh", "bash", "zsh", "fish", "ksh", "ps1", "psm1", "bat", "cmd",
+        "sh", "bash", "zsh", "fish", "ksh", "nsh", "ps1", "psm1", "bat", "cmd",
         "py", "pyw", "rb", "go", "rs", "java", "kt", "kts",
         "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "php", "swift", "dart",
         "lua", "r", "rmd", "scala", "groovy", "gradle", "pl", "pm",
@@ -272,7 +272,7 @@ impl Default for Settings {
             editor_font: "noto-sans-sc".into(),
             editor_size: 16.0,
             editor_line_height: 1.85,
-            editor_width: 760,
+            editor_width: 860,
             editor_para_gap: 14.0,
             editor_indent: false,
             editor_mono: "jetbrains-mono".into(),
@@ -1407,23 +1407,47 @@ fn emit_export(app: &AppHandle, kind: &str, stage: &str, pct: u8) {
     );
 }
 
+#[derive(serde::Deserialize)]
+struct MermaidSvg {
+    source: String,
+    svg: String,
+}
+
 /// 渲染成一份自带样式的 HTML：正文里的 docimg://@id 会解密成 base64 内联，发给别人也不掉图
 fn render_doc_html(
     app: &AppHandle,
     state: &State<AppState>,
     path: &str,
     title: &str,
+    md: &str,
+    mermaid: &[MermaidSvg],
     kind: &str,
 ) -> Result<String, String> {
     let root = vault_root(app, state)?;
     emit_export(app, kind, "读取正文", 6);
     with_lib(app, state, |l| {
-        let md = l
-            .doc_content(path)
-            .ok_or_else(|| "读不到这篇文档的正文".to_string())?;
+        let md = if md.trim().is_empty() {
+            l.doc_content(path)
+                .ok_or_else(|| "读不到这篇文档的正文".to_string())?
+        } else {
+            md.to_string()
+        };
         emit_export(app, kind, "排版", 14);
         let body = export::md_to_html(&md);
-        let total = md.matches("docimg://").count().max(1) as u32;
+        let cards = export::attachment_cards(&body, |id| {
+            l.attachment_by_id(id).map(|row| export::AttachMeta {
+                name: row.name.clone(),
+                ext: row.ext.clone(),
+                size: row.size,
+                mime: row.mime.clone(),
+            })
+        });
+        let pairs: Vec<(String, String)> = mermaid
+            .iter()
+            .map(|m| (m.source.clone(), m.svg.clone()))
+            .collect();
+        let body = export::mermaid_blocks(&cards, &pairs);
+        let total = body.matches("docimg://").count().max(1) as u32;
         let mut done = 0u32;
         let body = export::inline_images(&body, |id| {
             let row = l.attachment_by_id(id)?;
@@ -1450,10 +1474,12 @@ async fn export_doc_html(
     path: String,
     title: String,
     dest: String,
+    md: String,
+    mermaid: Vec<MermaidSvg>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let html = render_doc_html(&app, &state, &path, &title, "html")?;
+        let html = render_doc_html(&app, &state, &path, &title, &md, &mermaid, "html")?;
         emit_export(&app, "html", "写出文件", 88);
         let p = PathBuf::from(&dest);
         if let Some(dir) = p.parent() {
@@ -1474,10 +1500,12 @@ async fn export_doc_pdf(
     path: String,
     title: String,
     dest: String,
+    md: String,
+    mermaid: Vec<MermaidSvg>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let html = render_doc_html(&app, &state, &path, &title, "pdf")?;
+        let html = render_doc_html(&app, &state, &path, &title, &md, &mermaid, "pdf")?;
         emit_export(&app, "pdf", "正在打印 PDF（十几秒）", 78);
         export::html_to_pdf(&html, Path::new(&dest))?;
         emit_export(&app, "pdf", "完成", 100);
@@ -3254,6 +3282,8 @@ pub fn run() {
                 std::thread::spawn(move || {
                     let mut last_commit: Option<std::time::Instant> = None;
                     let mut last_push: Option<std::time::Instant> = None;
+                    // 检测到离线后先安静一阵，别每 15 秒都去撞一次网络
+                    let mut offline_until: Option<std::time::Instant> = None;
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(15));
                         let s = read_settings(&handle);
@@ -3299,6 +3329,32 @@ pub fn run() {
                                 continue;
                             }
                         }
+
+                        let now = std::time::Instant::now();
+                        if let Some(t) = offline_until {
+                            if now < t {
+                                continue;
+                            }
+                        }
+                        // 没有未推送的新快照就不碰网络；有的话先做一次 10 秒轻量探测
+                        if !git::has_pending_push(&dir) {
+                            last_push = Some(now);
+                            continue;
+                        }
+                        if git::remote_offline(&dir) {
+                            // 只在刚掉线时记一条安静的状态，别把每次探测都写成错误
+                            if offline_until.is_none() {
+                                remember_git(
+                                    true,
+                                    true,
+                                    "当前网络不可用，自动推送已暂缓；本机快照仍然保存",
+                                );
+                            }
+                            offline_until = Some(now + std::time::Duration::from_secs(180));
+                            continue;
+                        }
+                        offline_until = None;
+
                         if GIT_BUSY.swap(true, Ordering::SeqCst) {
                             continue;
                         }

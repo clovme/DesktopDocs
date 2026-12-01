@@ -1063,7 +1063,7 @@ async function openSub(path: string) {
                   <input
                     class="git-in"
                     v-model="gitRemoteDraft"
-                    placeholder="https://github.com/clovme/DesktopDocsData.git"
+                    placeholder="https://github.com/clovme/docs.git"
                     @keyup.enter="applyRemote"
                   />
                   <button class="btn" @click="applyRemote">保存</button>
@@ -1107,7 +1107,7 @@ async function openSub(path: string) {
                 <div class="ctl"><button class="switch" :class="{ on: gitAutoCommit }" @click="gitAutoCommit = !gitAutoCommit"></button></div>
               </div>
               <div class="set-row">
-                <div class="txt"><b>推到远端</b><span>只推标签，不推分支；推之前不 fetch、不比对，永远不会有「被抢先」这回事。</span></div>
+                <div class="txt"><b>推到远端</b><span>只推标签，不推分支；推之前不 fetch、不比对，永远不会有「被抢先」这回事。离线时会自动跳过，不会刷报错。</span></div>
                 <div class="ctl"><button class="switch" :class="{ on: gitAutoPush }" @click="gitAutoPush = !gitAutoPush"></button></div>
               </div>
               <div class="set-row">
@@ -1407,8 +1407,8 @@ async function openSub(path: string) {
                   <select class="select" v-model.number="editorWidth">
                     <option :value="640">640 px · 窄</option>
                     <option :value="700">700 px</option>
-                    <option :value="760">760 px · 默认</option>
-                    <option :value="860">860 px</option>
+                    <option :value="760">760 px</option>
+                    <option :value="860">860 px · 默认</option>
                     <option :value="960">960 px · 宽</option>
                     <option :value="0">铺满窗口</option>
                   </select>
@@ -1553,7 +1553,7 @@ async function openSub(path: string) {
               </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                PDF、Word、HTML 已有渲染器；Excel、PowerPoint、PSD、AI 等需要额外插件，目前仍会显示“无法预览”，接入后自动生效。
+                PDF、Word（.docx / .docm / .dotx）、HTML（.html / .htm / .xhtml）、Excel（.xlsx / .xls / .xlsm / .xlsb / .ods）、PowerPoint（.pptx / .pptm / .ppsx / .potx）、PSD / PSB、AI 均为内置渲染器；.ai 需要文件里带 PDF 兼容数据，PSD / PSB 只显示合成图。
               </div>
             </div>
           </div>
@@ -2101,7 +2101,7 @@ async function openSub(path: string) {
               </div>
               <div class="set-row">
                 <div class="txt"><b>新建文档位置</b><span>新建的文档一律落在当前目录树的「笔记」根下，可在左侧目录里拖动归档。</span></div>
-                <div class="ctl"><span class="chip">笔记/</span></div>
+                <div class="ctl"><span class="chip">文档库/</span></div>
               </div>
             </div>
           </div>

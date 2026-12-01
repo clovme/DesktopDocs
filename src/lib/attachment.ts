@@ -12,17 +12,16 @@
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import { EditorState } from "@codemirror/state";
+import { NodeSelection } from "@milkdown/kit/prose/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { LanguageDescription, syntaxHighlighting } from "@codemirror/language";
 import { languages as codeLanguages } from "@codemirror/language-data";
 import { app, toast } from "./store";
+import { copyText } from "./clipboard";
 import { codeHighlight, codeTheme } from "./codeblock";
 import { attachmentUrl, fetchAttachmentBlob, prepareAttachment, saveAttachmentAs } from "./api";
 import { extOf, previewMode } from "./preview";
-
-/** design/svg/document-file-html.svg：HTML 附件的 32×32 文件图标 */
-const HTML_ICON =
-  '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M19 13h10.006c1.654 0 2.994 1.343 2.994 2.999v7.002c0 1.657-1.341 2.999-2.994 2.999h-10.006v2.009c0 1.093-0.894 1.991-1.997 1.991h-15.005c-1.107 0-1.997-0.899-1.997-2.007v-22.985c0-1.109 0.897-2.007 2.003-2.007h10.997l6 7v3zM18 26h-12.006c-1.654 0-2.994-1.343-2.994-2.999v-7.002c0-1.657 1.341-2.999 2.994-2.999h12.006v-2h-4.002c-1.103 0-1.998-0.887-1.998-2.006v-4.994h-10.004c-0.55 0-0.996 0.455-0.996 0.995v23.009c0 0.55 0.455 0.995 1 0.995h15c0.552 0 1-0.445 1-0.993v-2.007zM13 4.5v4.491c0 0.557 0.451 1.009 0.997 1.009h3.703l-4.7-5.5zM6.007 14c-1.109 0-2.007 0.9-2.007 1.992v7.016c0 1.1 0.898 1.992 2.007 1.992h22.985c1.109 0 2.007-0.9 2.007-1.992v-7.016c0-1.1-0.898-1.992-2.007-1.992h-22.985zM29 22v1h-5v-7h1v6h4zM14 17v6h1v-6h2v-1h-5v1h2zM10 19v-3h1v7h-1v-3h-3v3h-1v-7h1v3h3zM20.5 19l-1.5-3h-1v7h1v-5l1 2h1l1-2v5h1v-7h-1l-1.5 3z"></path></svg>';
+import { fileIconSvg } from "./file-icon";
 
 /** 预览页白底，滚动条按应用自身 10px 细条样式来，去掉 Windows 原生箭头按钮 */
 const HTML_PREVIEW_CSS = `<style data-dd-preview-scrollbar>
@@ -67,16 +66,28 @@ const EXT_KIND: Record<string, string> = {
   pdf: "pdf",
   doc: "doc",
   docx: "doc",
+  docm: "doc",
+  dotx: "doc",
   html: "html",
   htm: "html",
+  xhtml: "html",
   md: "doc",
   markdown: "doc",
   txt: "doc",
   rtf: "doc",
   xls: "doc",
   xlsx: "doc",
+  xlsm: "doc",
+  xlsb: "doc",
+  ods: "doc",
   ppt: "doc",
   pptx: "doc",
+  pptm: "doc",
+  ppsx: "doc",
+  potx: "doc",
+  psd: "doc",
+  psb: "doc",
+  ai: "doc",
   mp4: "video",
   mov: "video",
   webm: "video",
@@ -267,7 +278,7 @@ function bufferAudioDeck(ctx: AudioContext, buffer: AudioBuffer, notify: () => v
 function labelOf(kind: string, name: string) {
   const pm = previewMode(name);
   if (pm === "pdf") return "PDF";
-  if (pm === "docx") return "DOCX";
+  if (pm === "docx") return extOf(name).toUpperCase() || "DOCX";
   if (pm === "html") return "HTML";
   if (pm === "video") return "VIDEO";
   if (pm === "audio") return "AUDIO";
@@ -275,19 +286,6 @@ function labelOf(kind: string, name: string) {
   if (pm === "text") return extOf(name).toUpperCase() || "TEXT";
   if (kind === "image") return "IMAGE";
   return extOf(name).toUpperCase() || "FILE";
-}
-
-function iconName(kind: string, name = "") {
-  const pm = previewMode(name);
-  if (pm === "docx") return "docx";
-  if (pm === "audio") return "music";
-  if (pm === "video") return "film";
-  if (pm === "html") return "html";
-  if (pm === "code") return "codeBlock";
-  if (pm === "pdf" || pm === "text") return "file";
-  if (kind === "image") return "img";
-  if (kind === "doc") return "file";
-  return "inbox";
 }
 
 /* ------------------------------ Markdown 节点 ------------------------------ */
@@ -358,33 +356,12 @@ export const attachmentSchema = $nodeSchema("attachment", () => ({
 
 /* ------------------------------ NodeView ------------------------------ */
 
-const ICON_PATHS: Record<string, string> = {
-  file:
-    '<path d="M6.5 3.5h7l3.5 3.5v11.5a1 1 0 0 1-1 1H6.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M13.5 3.5v3.5H17"/><path d="M8.5 12h6M8.5 15h4"/>',
-  // Word 文档单独一个「W」标记，别再和 PDF / 普通文件共用同一个图标
-  docx:
-    '<path d="M6.5 3.5h8l4.5 4.5v12.5a1 1 0 0 1-1 1H6.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M14.5 3.5v4.5H19"/><path d="M8.6 11.2l1.8 5.4 1.9-3.6 1.9 3.6 1.8-5.4"/>',
-  film:
-    '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M10 9.2l4.6 2.8-4.6 2.8Z"/><path d="M8 2.8v2.2M16 2.8v2.2"/>',
-  music:
-    '<path d="M9 19.4V7.2l11-2.1v10.8"/><circle cx="6.4" cy="19.6" r="2.7" fill="currentColor" stroke="none"/><circle cx="17.4" cy="15.8" r="2.7" fill="currentColor" stroke="none"/>',
-  codeBlock:
-    '<path d="M9.2 7.2 4.8 12l4.4 4.8"/><path d="M14.8 7.2 19.2 12l-4.4 4.8"/><path d="M13.2 5.2 10.8 18.8"/>',
-  inbox:
-    '<path d="M4 8.5l2.2-4h11.6L20 8.5v8a1.5 1.5 0 0 1-1.5 1.5H5.5A1.5 1.5 0 0 1 4 16.5z"/><path d="M4 12.5h4l1.5 2.5h5l1.5-2.5H20"/>',
-};
-
+/** 附件卡左上角的文件类型徽标：直接按扩展名取 SVG */
 function iconEl(name: string) {
   const span = document.createElement("span");
   span.className = "md-att-ic";
   span.setAttribute("aria-hidden", "true");
-  if (name === "html") {
-    // 图标本身是 32×32 的 IcoMoon SVG，保留它自己的 viewBox
-    span.innerHTML = HTML_ICON;
-    return span;
-  }
-  const paths = ICON_PATHS[name] ?? ICON_PATHS.inbox;
-  span.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+  span.innerHTML = fileIconSvg(name);
   return span;
 }
 
@@ -409,12 +386,15 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   let audioStatus: HTMLElement | null = null;
   let audioRaf = 0;
   let codeView: EditorView | null = null;
+  /** pptx 预览器需要显式销毁；AI 的 PDF iframe 用 Blob URL，也要回收 */
+  let disposeOffice: (() => void) | null = null;
+  let officeObjectUrl: string | null = null;
   /** .ts 之类的歧义扩展名：第一次读头部确认是代码后固定走代码预览 */
   let forceCode = false;
 
   const head = document.createElement("div");
   head.className = "md-att-head";
-  const ic = iconEl(iconName(kindOf(name), name));
+  const ic = iconEl(name);
   const text = document.createElement("div");
   text.className = "md-att-text";
   const title = document.createElement("b");
@@ -434,7 +414,15 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   saveBtn.type = "button";
   saveBtn.textContent = "另存为";
   saveBtn.title = "把附件解密后另存到电脑上";
-  actions.append(previewBtn, collapseBtn, saveBtn);
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.textContent = "复制";
+  copyBtn.title = "复制这份文本 / 代码到剪贴板";
+  copyBtn.hidden = true;
+  actions.append(previewBtn, collapseBtn, copyBtn, saveBtn);
+  // 按钮自己处理点击，不要让编辑器把 mousedown 当成“选中附件卡”，
+  // 否则点完复制 / 预览后焦点会落到相邻卡片上。
+  actions.addEventListener("mousedown", (ev) => ev.stopPropagation());
   const grip = document.createElement("div");
   grip.className = "md-att-grip";
   grip.title = "拖动调整附件顺序";
@@ -446,6 +434,22 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
   const panel = document.createElement("div");
   panel.className = "md-att-preview";
   dom.append(head, panel);
+
+  // 点卡片标题区域直接选中整张卡，随后按 Delete / Backspace 就能删掉它；
+  // 按钮、预览区和拖动把手不抢这个选择，避免影响各自的交互。
+  head.addEventListener("mousedown", (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest("button, .md-att-grip")) return;
+    if (!editorView.editable) return;
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    editorView.dispatch(
+      editorView.state.tr.setSelection(NodeSelection.create(editorView.state.doc, pos))
+    );
+    editorView.focus();
+  });
 
   function fillMeta() {
     const a = app.attachments.find((x) => x.id === id);
@@ -477,8 +481,12 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
                 : "播放音频"
               : pm === "code"
                 ? "在编辑器里查看代码，带语法高亮和行号"
-                : "在编辑器里预览";
+                : previewOpen
+                  ? "收起预览"
+                  : "在编辑器里预览";
     previewBtn.classList.toggle("on", pm === "audio" ? audioPlaying : previewOpen);
+    // 只有纯文本和代码附件复制；HTML 等以渲染身份出现的附件不显示复制
+    copyBtn.hidden = !(pm === "text" || pm === "code");
   }
 
   function playAudio() {
@@ -520,6 +528,22 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     }
   }
 
+  function disposeOfficePreview() {
+    const fn = disposeOffice;
+    disposeOffice = null;
+    if (fn) {
+      try {
+        fn();
+      } catch {
+        /* 预览器可能已经随面板卸载 */
+      }
+    }
+    if (officeObjectUrl) {
+      URL.revokeObjectURL(officeObjectUrl);
+      officeObjectUrl = null;
+    }
+  }
+
   async function renderPreview() {
     if (!previewOpen || rendered || destroyed) return;
     let pm = forceCode ? "code" : previewMode(name);
@@ -527,6 +551,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     rendered = true;
     const seq = ++renderSeq;
     disposeCodePreview();
+    disposeOfficePreview();
     panel.innerHTML = "";
     panel.classList.add("open");
     const state = document.createElement("div");
@@ -551,7 +576,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
         if (looksLikeText(head)) {
           forceCode = true;
           pm = "code";
-          ic.innerHTML = iconEl("codeBlock").innerHTML;
+          ic.innerHTML = fileIconSvg(name);
           fillMeta();
         }
       } catch {
@@ -563,13 +588,21 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     state.textContent =
       pm === "docx"
         ? "正在排版 Word 文档…"
-        : pm === "video"
-          ? "正在加载视频…"
-          : pm === "audio"
-            ? "正在加载音频…"
-            : pm === "code"
-              ? "正在加载代码…"
-              : "正在加载预览…";
+        : pm === "xlsx"
+          ? "正在读取表格…"
+          : pm === "pptx"
+            ? "正在渲染幻灯片…"
+            : pm === "psd"
+              ? "正在合成 PSD 预览…"
+              : pm === "ai"
+                ? "正在读取 Illustrator 文件…"
+                : pm === "video"
+                  ? "正在加载视频…"
+                  : pm === "audio"
+                    ? "正在加载音频…"
+                    : pm === "code"
+                      ? "正在加载代码…"
+                      : "正在加载预览…";
 
     try {
       if (pm === "video") {
@@ -813,6 +846,57 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
         panel.appendChild(frame);
         return;
       }
+      if (pm === "ai") {
+        // 现代 .ai 通常内嵌一份 PDF 兼容数据；把 Blob 标成 application/pdf 交给 PDF 查看器。
+        // 纯 EPS 结构的旧 .ai 没有这段数据，不能硬当 PDF 打开。
+        const blob = await fetchAttachmentBlob(id);
+        const head = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+        const isPdf =
+          head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46 && head[4] === 0x2d;
+        if (!isPdf) throw new Error("这个 .ai 没有 PDF 兼容数据，暂时无法预览，可以另存后用 Illustrator 打开");
+        if (destroyed || !previewOpen || seq !== renderSeq) return;
+        const url = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
+        officeObjectUrl = url;
+        const frame = document.createElement("iframe");
+        frame.className = "md-att-pdf";
+        frame.title = name;
+        frame.src = url;
+        state.remove();
+        panel.appendChild(frame);
+        return;
+      }
+      if (pm === "xlsx") {
+        const blob = await fetchAttachmentBlob(id);
+        if (destroyed || !previewOpen || seq !== renderSeq) return;
+        const { renderSpreadsheet } = await import("./office-preview");
+        if (destroyed || !previewOpen || seq !== renderSeq) return;
+        state.remove();
+        await renderSpreadsheet(panel, blob);
+        return;
+      }
+      if (pm === "pptx") {
+        const blob = await fetchAttachmentBlob(id);
+        if (destroyed || !previewOpen || seq !== renderSeq) return;
+        const { renderPptx } = await import("./office-preview");
+        if (destroyed || !previewOpen || seq !== renderSeq) return;
+        state.remove();
+        const handle = await renderPptx(panel, blob, 920);
+        if (destroyed || !previewOpen || seq !== renderSeq) {
+          handle.dispose();
+          return;
+        }
+        disposeOffice = handle.dispose;
+        return;
+      }
+      if (pm === "psd") {
+        const blob = await fetchAttachmentBlob(id);
+        if (destroyed || !previewOpen || seq !== renderSeq) return;
+        const { renderPsd } = await import("./office-preview");
+        if (destroyed || !previewOpen || seq !== renderSeq) return;
+        state.remove();
+        await renderPsd(panel, blob);
+        return;
+      }
       if (pm === "html") {
         // 附件库里 HTML 的 MIME 可能是 application/octet-stream，直接给 iframe URL 会被当成下载。
         // 读到明文后用 srcdoc 交给沙箱 iframe，静态样式照常渲染，脚本不会执行。
@@ -888,26 +972,30 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
         panel.appendChild(pre);
         return;
       }
-      // docx-preview 体积不小，只有第一次真的要预览 Word 时才加载
-      const blob = await fetchAttachmentBlob(id);
-      const { renderAsync } = await import("docx-preview");
-      if (destroyed) return;
-      state.remove();
-      const docx = document.createElement("div");
-      docx.className = "md-att-docx";
-      panel.appendChild(docx);
-      await renderAsync(blob, docx, docx, {
-        className: "dd-docx",
-        inWrapper: true,
-        breakPages: false,
-        ignoreWidth: true,
-        ignoreHeight: true,
-        renderHeaders: false,
-        renderFooters: false,
-        renderFootnotes: false,
-        renderEndnotes: false,
-      });
-      if (destroyed) docx.remove();
+      if (pm === "docx") {
+        // docx-preview 体积不小，只有第一次真的要预览 Word 时才加载
+        const blob = await fetchAttachmentBlob(id);
+        const { renderAsync } = await import("docx-preview");
+        if (destroyed) return;
+        state.remove();
+        const docx = document.createElement("div");
+        docx.className = "md-att-docx";
+        panel.appendChild(docx);
+        await renderAsync(blob, docx, docx, {
+          className: "dd-docx",
+          inWrapper: true,
+          breakPages: false,
+          ignoreWidth: true,
+          ignoreHeight: true,
+          renderHeaders: false,
+          renderFooters: false,
+          renderFootnotes: false,
+          renderEndnotes: false,
+        });
+        if (destroyed) docx.remove();
+        return;
+      }
+      throw new Error(`暂不支持 .${extOf(name)} 预览`);
     } catch (e: any) {
       if (destroyed) return;
       state.className = "md-att-preview-state error";
@@ -960,6 +1048,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     stopActiveVideo();
     stopActiveAudio();
     disposeCodePreview();
+    disposeOfficePreview();
     panel.innerHTML = "";
     panel.classList.remove("open");
     fillMeta();
@@ -1016,6 +1105,33 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
     } finally {
       saveBtn.disabled = false;
       saveBtn.textContent = label || "另存为";
+    }
+  });
+
+  copyBtn.addEventListener("click", async (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (copyBtn.disabled) return;
+    copyBtn.disabled = true;
+    copyBtn.textContent = "复制中…";
+    try {
+      const blob = await fetchAttachmentBlob(id);
+      const text = (await blob.text()).replace(/^\uFEFF/, "");
+      if (await copyText(text)) {
+        copyBtn.textContent = "已复制";
+        toast(`已复制「${name}」`);
+      } else {
+        copyBtn.textContent = "复制失败";
+        toast("复制失败：剪贴板不可用");
+      }
+    } catch (e: any) {
+      copyBtn.textContent = "复制失败";
+      toast(`复制失败：${e?.message ?? e}`);
+    } finally {
+      setTimeout(() => {
+        copyBtn.textContent = "复制";
+        copyBtn.disabled = false;
+      }, 1200);
     }
   });
 
@@ -1176,7 +1292,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
         dom.dataset.docAttachment = id;
         dom.dataset.name = name;
         title.textContent = name;
-        ic.innerHTML = iconEl(iconName(kindOf(name), name)).innerHTML;
+        ic.innerHTML = fileIconSvg(name);
         collapsePreview();
         fillMeta();
       }
@@ -1189,6 +1305,7 @@ const view: NodeViewConstructor = (node, editorView, getPos) => {
       stopActiveVideo();
       stopActiveAudio();
       disposeCodePreview();
+      disposeOfficePreview();
       dom.remove();
     },
   };

@@ -537,16 +537,28 @@ export async function pickSaveRich(defaultName: string, kind: "html" | "pdf"): P
   return typeof picked === "string" ? picked : null;
 }
 
-/** 单篇导出成自带样式的 HTML（图片解密后内联） */
-export async function exportDocHtml(path: string, title: string, dest: string): Promise<void> {
+/** 单篇导出成自带样式的 HTML（图片解密后内联，Mermaid 用前端渲染好的 SVG） */
+export async function exportDocHtml(
+  path: string,
+  title: string,
+  dest: string,
+  md: string,
+  mermaid: { source: string; svg: string }[],
+): Promise<void> {
   if (!isTauri) return;
-  await invoke("export_doc_html", { path, title, dest });
+  await invoke("export_doc_html", { path, title, dest, md, mermaid });
 }
 
 /** 单篇导出成 PDF（本机 Edge 无头打印） */
-export async function exportDocPdf(path: string, title: string, dest: string): Promise<void> {
+export async function exportDocPdf(
+  path: string,
+  title: string,
+  dest: string,
+  md: string,
+  mermaid: { source: string; svg: string }[],
+): Promise<void> {
   if (!isTauri) return;
-  await invoke("export_doc_pdf", { path, title, dest });
+  await invoke("export_doc_pdf", { path, title, dest, md, mermaid });
 }
 
 /** 把文本写到任意路径（导出用，不经过文档库） */
@@ -1143,7 +1155,7 @@ export async function gitRepoState(path?: string): Promise<GitRepoState> {
     return {
       isRepo: true,
       branch: "main",
-      remote: "https://github.com/clovme/DesktopDocsData.git",
+      remote: "https://github.com/clovme/docs.git",
       dirty: 0,
       snapshots: 3,
       latestTag: "snap-20261129-2010",
