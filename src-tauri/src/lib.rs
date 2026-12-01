@@ -943,10 +943,22 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     Ok(())
 }
 
-/// 朗读当前文档：在后台线程里联网合成，避免卡住界面。
+/// 朗读前清洗 Markdown 并切片：返回纯文本片段，前端逐段合成。
 #[tauri::command]
-async fn tts_synthesize(text: String, voice: String, rate: i32) -> Result<tts::TtsAudio, String> {
-    tauri::async_runtime::spawn_blocking(move || tts::synthesize(&text, &voice, rate))
+async fn tts_segments(text: String) -> Result<tts::TtsSegments, String> {
+    tauri::async_runtime::spawn_blocking(move || tts::segments(&text))
+        .await
+        .map_err(|e| format!("语音任务异常：{e}"))?
+}
+
+/// 逐段合成：每段独立缓存、独立 mp3，播完一段接下一段。
+#[tauri::command]
+async fn tts_synthesize_piece(
+    text: String,
+    voice: String,
+    rate: i32,
+) -> Result<tts::TtsAudio, String> {
+    tauri::async_runtime::spawn_blocking(move || tts::synthesize_piece(&text, &voice, rate))
         .await
         .map_err(|e| format!("语音任务异常：{e}"))?
 }
@@ -3423,7 +3435,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_settings,
-            tts_synthesize,
+            tts_segments,
+            tts_synthesize_piece,
             tts_preview,
             list_fonts,
             fonts_dir_path,

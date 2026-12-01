@@ -1205,14 +1205,22 @@ export async function gitLastSync(): Promise<GitSyncInfo | null> {
   return invoke<GitSyncInfo | null>("git_last_sync");
 }
 
-/** 朗读：把 Markdown 交给后端合成 mp3，返回本地缓存路径 */
-export async function ttsSynthesize(
+/** 朗读前清洗 Markdown 并切片：返回纯文本片段 */
+export async function ttsSegments(
+  text: string,
+): Promise<{ segments: string[]; chars: number }> {
+  if (!isTauri) throw new Error("浏览器预览里没有语音合成");
+  return invoke("tts_segments", { text });
+}
+
+/** 朗读：逐段合成 mp3，返回该段本地缓存路径 */
+export async function ttsSynthesizePiece(
   text: string,
   voice: string,
   rate: number,
 ): Promise<{ path: string; chars: number; cached: boolean }> {
   if (!isTauri) throw new Error("浏览器预览里没有语音合成");
-  return invoke("tts_synthesize", { text, voice, rate });
+  return invoke("tts_synthesize_piece", { text, voice, rate });
 }
 
 /** 音色试听：返回 base64 编码的 mp3 */

@@ -72,6 +72,14 @@ pub struct TtsAudio {
     pub cached: bool,
 }
 
+/// 把整篇 Markdown 拆成可直接逐段合成的纯文本片段。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsSegments {
+    pub segments: Vec<String>,
+    pub chars: usize,
+}
+
 fn rol16(value: u32) -> u32 {
     value.rotate_left(16)
 }
@@ -717,7 +725,7 @@ fn cache_path(text: &str, voice: &str, rate: i32) -> PathBuf {
         .join(format!("{name}.mp3"))
 }
 
-pub fn synthesize(text: &str, voice: &str, rate: i32) -> Result<TtsAudio, String> {
+fn check_voice(voice: &str) -> Result<(), String> {
     if voice.is_empty()
         || !voice
             .chars()
@@ -725,19 +733,38 @@ pub fn synthesize(text: &str, voice: &str, rate: i32) -> Result<TtsAudio, String
     {
         return Err("音色 id 不合法".into());
     }
-    let rate = rate.clamp(-50, 100);
+    Ok(())
+}
+
+/// 清洗 Markdown 并切成朗读片段，供前端逐段合成、边合成边播。
+pub fn segments(text: &str) -> Result<TtsSegments, String> {
     let plain = plain_text(text);
     if plain.trim().is_empty() {
         return Err("这篇文档没有可朗读的文字".into());
     }
-    if plain.chars().count() > MAX_TEXT_CHARS {
+    let chars = plain.chars().count();
+    if chars > MAX_TEXT_CHARS {
         return Err(format!(
-            "文档太长，一次最多朗读 {MAX_TEXT_CHARS} 个字符（当前约 {} 个）",
-            plain.chars().count()
+            "文档太长，一次最多朗读 {MAX_TEXT_CHARS} 个字符（当前约 {chars} 个）"
         ));
     }
-    let chars = plain.chars().count();
-    let path = cache_path(&plain, voice, rate);
+    let segments = split_chunks(&plain);
+    if segments.is_empty() {
+        return Err("这篇文档没有可朗读的文字".into());
+    }
+    Ok(TtsSegments { segments, chars })
+}
+
+/// 合成一个片段并缓存成独立 mp3；前端播完一段再播下一段。
+pub fn synthesize_piece(text: &str, voice: &str, rate: i32) -> Result<TtsAudio, String> {
+    check_voice(voice)?;
+    let rate = rate.clamp(-50, 100);
+    let piece = text.trim();
+    if piece.is_empty() {
+        return Err("朗读片段为空".into());
+    }
+    let chars = piece.chars().count();
+    let path = cache_path(piece, voice, rate);
     if path.is_file() {
         return Ok(TtsAudio {
             path: path.to_string_lossy().to_string(),
@@ -749,11 +776,7 @@ pub fn synthesize(text: &str, voice: &str, rate: i32) -> Result<TtsAudio, String
         std::fs::create_dir_all(dir).map_err(|e| format!("创建语音缓存目录失败：{e}"))?;
     }
 
-    let chunks = split_chunks(&plain);
-    let mut audio = Vec::new();
-    for chunk in chunks {
-        audio.extend_from_slice(&synthesize_chunk(&chunk, voice, rate)?);
-    }
+    let audio = synthesize_chunk(piece, voice, rate)?;
     let mut file = std::fs::File::create(&path).map_err(|e| format!("写入语音缓存失败：{e}"))?;
     file.write_all(&audio)
         .map_err(|e| format!("写入语音缓存失败：{e}"))?;
@@ -771,13 +794,7 @@ pub fn preview(text: &str, voice: &str, rate: i32) -> Result<String, String> {
     if chunk.is_empty() {
         return Err("试听文本为空".into());
     }
-    if voice.is_empty()
-        || !voice
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        return Err("音色 id 不合法".into());
-    }
+    check_voice(voice)?;
     let audio = synthesize_chunk(&chunk, voice, rate)?;
     Ok(STANDARD.encode(audio))
 }

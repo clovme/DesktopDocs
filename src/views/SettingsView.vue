@@ -1721,7 +1721,7 @@ async function openSub(path: string) {
               <div class="set-row">
                 <div class="txt">
                   <b>启用语音朗读</b>
-                  <span>在编辑区顶部显示「朗读」按钮。走微软 Edge 的在线自然音色，不需要 Azure 账号；第一次朗读要联网，之后同一篇会直接用临时缓存。</span>
+                  <span>在编辑区顶部显示「朗读」按钮。走微软 Edge 的在线自然音色，不需要 Azure 账号；长文按段合成，第一段出来就开始播，不用整篇等完，之后同一段会直接用临时缓存。</span>
                 </div>
                 <div class="ctl">
                   <button class="switch" :class="{ on: ttsOn }" @click="ttsOn = !ttsOn"></button>

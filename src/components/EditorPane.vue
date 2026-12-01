@@ -44,13 +44,22 @@ const mode = computed(() => app.mode);
 const ttsBusy = ref(false);
 const reading = ref(false);
 let ttsAudio: HTMLAudioElement | null = null;
+let ttsResolve: (() => void) | null = null;
 let ttsRun = 0;
 
 function stopReading() {
   ttsRun += 1;
   if (ttsAudio) {
-    ttsAudio.pause();
+    const audio = ttsAudio;
     ttsAudio = null;
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+  }
+  if (ttsResolve) {
+    const done = ttsResolve;
+    ttsResolve = null;
+    done();
   }
   ttsBusy.value = false;
   reading.value = false;
@@ -64,33 +73,78 @@ async function toggleRead() {
   const tab = activeTab.value;
   if (!tab) return;
   const run = ++ttsRun;
+  const voice = app.settings.ttsVoice;
+  const rate = app.settings.ttsRate ?? 0;
   ttsBusy.value = true;
   try {
-    const out = await api.ttsSynthesize(tab.content, app.settings.ttsVoice, app.settings.ttsRate ?? 0);
+    // 先把 Markdown 清洗成片段；每次只合成一段，第一段出来就能播。
+    const prepared = await api.ttsSegments(tab.content);
     if (run !== ttsRun) return;
-    const audio = new Audio(api.fileUrl(out.path));
-    ttsAudio = audio;
-    audio.onended = () => {
-      if (run === ttsRun) {
-        reading.value = false;
-        ttsAudio = null;
-      }
+    const pieces = prepared.segments;
+    if (!pieces.length) throw new Error("这篇文档没有可朗读的文字");
+
+    const pending: Array<Promise<{ path: string; chars: number; cached: boolean }> | undefined> = [];
+    const prefetch = (index: number) => {
+      if (index >= pieces.length || pending[index]) return;
+      const task = api.ttsSynthesizePiece(pieces[index], voice, rate);
+      // 停止后未消费的预取可能失败；这里先兜住，避免未处理 rejection。
+      task.catch(() => {});
+      pending[index] = task;
     };
-    audio.onerror = () => {
-      if (run === ttsRun) {
-        stopReading();
-        toast("播放失败：音频文件读不出来");
+    // 首段先单独合成，尽量缩短第一声等待；等它开始播放再预取下一段。
+    prefetch(0);
+
+    for (let i = 0; i < pieces.length; i++) {
+      const out = await pending[i]!;
+      pending[i] = undefined;
+      if (run !== ttsRun) return;
+      prefetch(i + 1);
+
+      const audio = new Audio(api.fileUrl(out.path));
+      ttsAudio = audio;
+      try {
+        await audio.play();
+      } catch (e: any) {
+        throw new Error(`播放失败：${e?.message ?? e}`);
       }
-    };
-    await audio.play();
-    if (run === ttsRun) {
+      if (run !== ttsRun) {
+        audio.pause();
+        return;
+      }
+      const first = i === 0;
       reading.value = true;
       ttsBusy.value = false;
-      toast(`正在朗读 · ${out.chars} 字符${out.cached ? " · 已用缓存" : ""}`);
+      if (first) {
+        toast(`正在朗读 · ${prepared.chars} 字符 · ${pieces.length} 段，边合成边播`);
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        ttsResolve = () => resolve();
+        audio.onended = () => {
+          audio.onended = null;
+          audio.onerror = null;
+          if (ttsAudio === audio) ttsAudio = null;
+          ttsResolve = null;
+          resolve();
+        };
+        audio.onerror = () => {
+          audio.onended = null;
+          audio.onerror = null;
+          ttsResolve = null;
+          reject(new Error("播放失败：音频文件读不出来"));
+        };
+      });
+      if (run !== ttsRun) return;
+    }
+    if (run === ttsRun) {
+      ttsAudio = null;
+      ttsResolve = null;
+      reading.value = false;
+      ttsBusy.value = false;
     }
   } catch (e: any) {
     if (run === ttsRun) {
-      ttsBusy.value = false;
+      stopReading();
       toast(`朗读失败：${e?.message ?? e}`);
     }
   }
