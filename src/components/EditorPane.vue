@@ -83,7 +83,7 @@ async function toggleRead() {
     const pieces = prepared.segments;
     if (!pieces.length) throw new Error("这篇文档没有可朗读的文字");
 
-    const pending: Array<Promise<{ path: string; chars: number; cached: boolean }> | undefined> = [];
+    const pending: Array<Promise<{ path: string; chars: number; cached: boolean; playbackRate: number }> | undefined> = [];
     const prefetch = (index: number) => {
       if (index >= pieces.length || pending[index]) return;
       const task = api.ttsSynthesizePiece(pieces[index], voice, rate);
@@ -101,9 +101,12 @@ async function toggleRead() {
       prefetch(i + 1);
 
       const audio = new Audio(api.fileUrl(out.path));
+      audio.defaultPlaybackRate = out.playbackRate;
+      audio.playbackRate = out.playbackRate;
       ttsAudio = audio;
       try {
         await audio.play();
+        audio.playbackRate = out.playbackRate;
       } catch (e: any) {
         throw new Error(`播放失败：${e?.message ?? e}`);
       }

@@ -120,12 +120,14 @@ async function testTtsVoice() {
   stopTtsTest();
   ttsTesting.value = true;
   try {
-    const b64 = await ttsPreview(
+    const preview = await ttsPreview(
       "你好，我是" + (READ_ALOUD_VOICES.find((v) => v.id === ttsVoice.value)?.name ?? "朗读音色") + "，这是试听。",
       ttsVoice.value,
       ttsRate.value,
     );
-    const audio = new Audio(`data:audio/mpeg;base64,${b64}`);
+    const audio = new Audio(`data:audio/mpeg;base64,${preview.audio}`);
+    audio.defaultPlaybackRate = preview.playbackRate;
+    audio.playbackRate = preview.playbackRate;
     testAudio = audio;
     audio.onended = () => {
       if (testAudio === audio) stopTtsTest();
@@ -135,6 +137,7 @@ async function testTtsVoice() {
       toast("试听失败：音频播放不了");
     };
     await audio.play();
+    audio.playbackRate = preview.playbackRate;
   } catch (e: any) {
     ttsTesting.value = false;
     toast(`试听失败：${e?.message ?? e}`);
@@ -1746,11 +1749,11 @@ async function openSub(path: string) {
                 <div class="set-row">
                   <div class="txt">
                     <b>语速</b>
-                    <span>负值慢一点，正值快一点；只影响合成，不改系统音量。当前 {{ ttsRate > 0 ? "+" : "" }}{{ ttsRate }}%。</span>
+                    <span>负值慢一点，正值快一点，最高 6 倍速；超过 2 倍速的部分由播放器继续加速，不改系统音量。当前 {{ (1 + ttsRate / 100).toFixed(1) }}x。</span>
                   </div>
                   <div class="ctl">
-                    <input class="range" type="range" min="-40" max="60" step="5" v-model.number="ttsRate" />
-                    <span class="range-val">{{ ttsRate > 0 ? "+" : "" }}{{ ttsRate }}%</span>
+                    <input class="range" type="range" min="-50" max="500" step="10" v-model.number="ttsRate" />
+                    <span class="range-val">{{ (1 + ttsRate / 100).toFixed(1) }}x</span>
                   </div>
                 </div>
 

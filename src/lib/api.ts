@@ -1218,13 +1218,17 @@ export async function ttsSynthesizePiece(
   text: string,
   voice: string,
   rate: number,
-): Promise<{ path: string; chars: number; cached: boolean }> {
+): Promise<{ path: string; chars: number; cached: boolean; playbackRate: number }> {
   if (!isTauri) throw new Error("浏览器预览里没有语音合成");
   return invoke("tts_synthesize_piece", { text, voice, rate });
 }
 
-/** 音色试听：返回 base64 编码的 mp3 */
-export async function ttsPreview(text: string, voice: string, rate: number): Promise<string> {
+/** 音色试听：返回 base64 编码的 mp3，以及播放器还需要补的倍率 */
+export async function ttsPreview(
+  text: string,
+  voice: string,
+  rate: number,
+): Promise<{ audio: string; playbackRate: number }> {
   if (!isTauri) throw new Error("浏览器预览里没有语音合成");
   return invoke("tts_preview", { text, voice, rate });
 }

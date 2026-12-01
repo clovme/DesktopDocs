@@ -20,6 +20,10 @@ const ORIGIN: &str = "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold";
 const MAX_TEXT_CHARS: usize = 120_000;
 /// 单次 SSML 的正文上限，留足 XML 与请求头的字节余量
 const CHUNK_BYTES: usize = 2_800;
+/// 设置里的语速上限：+500% = 6 倍速
+const MAX_RATE: i32 = 500;
+/// Edge 的 SSML rate 实际上最多到 +100%（2 倍速），再快由播放器继续加速
+const MAX_SYNTH_RATE: i32 = 100;
 
 const SHA256_INITIAL: [u32; 8] = [
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -70,6 +74,15 @@ pub struct TtsAudio {
     pub path: String,
     pub chars: usize,
     pub cached: bool,
+    /// 播放器还需要额外加速的倍率；Edge 合成最多 2x，更高语速由 audio.playbackRate 补足
+    pub playback_rate: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsPreview {
+    pub audio: String,
+    pub playback_rate: f64,
 }
 
 /// 把整篇 Markdown 拆成可直接逐段合成的纯文本片段。
@@ -736,6 +749,18 @@ fn check_voice(voice: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 设置值是总倍速百分比；SSML 只用到 +100%，余下交给播放器。
+fn synth_rate(rate: i32) -> i32 {
+    rate.clamp(-50, MAX_RATE).min(MAX_SYNTH_RATE)
+}
+
+/// 总倍速减去 SSML 已经加速的部分，得到播放器还要补的倍率。
+fn playback_rate(rate: i32) -> f64 {
+    let total = 1.0 + rate.clamp(-50, MAX_RATE) as f64 / 100.0;
+    let synth = 1.0 + synth_rate(rate) as f64 / 100.0;
+    total / synth
+}
+
 /// 清洗 Markdown 并切成朗读片段，供前端逐段合成、边合成边播。
 pub fn segments(text: &str) -> Result<TtsSegments, String> {
     let plain = plain_text(text);
@@ -758,25 +783,27 @@ pub fn segments(text: &str) -> Result<TtsSegments, String> {
 /// 合成一个片段并缓存成独立 mp3；前端播完一段再播下一段。
 pub fn synthesize_piece(text: &str, voice: &str, rate: i32) -> Result<TtsAudio, String> {
     check_voice(voice)?;
-    let rate = rate.clamp(-50, 100);
+    let rate = rate.clamp(-50, MAX_RATE);
+    let synth = synth_rate(rate);
     let piece = text.trim();
     if piece.is_empty() {
         return Err("朗读片段为空".into());
     }
     let chars = piece.chars().count();
-    let path = cache_path(piece, voice, rate);
+    let path = cache_path(piece, voice, synth);
     if path.is_file() {
         return Ok(TtsAudio {
             path: path.to_string_lossy().to_string(),
             chars,
             cached: true,
+            playback_rate: playback_rate(rate),
         });
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建语音缓存目录失败：{e}"))?;
     }
 
-    let audio = synthesize_chunk(piece, voice, rate)?;
+    let audio = synthesize_chunk(piece, voice, synth)?;
     let mut file = std::fs::File::create(&path).map_err(|e| format!("写入语音缓存失败：{e}"))?;
     file.write_all(&audio)
         .map_err(|e| format!("写入语音缓存失败：{e}"))?;
@@ -784,19 +811,24 @@ pub fn synthesize_piece(text: &str, voice: &str, rate: i32) -> Result<TtsAudio, 
         path: path.to_string_lossy().to_string(),
         chars,
         cached: false,
+        playback_rate: playback_rate(rate),
     })
 }
 
 /// 音色试听：不走缓存，直接返回 base64 给前端播放。
-pub fn preview(text: &str, voice: &str, rate: i32) -> Result<String, String> {
-    let rate = rate.clamp(-50, 100);
+pub fn preview(text: &str, voice: &str, rate: i32) -> Result<TtsPreview, String> {
+    let rate = rate.clamp(-50, MAX_RATE);
+    let synth = synth_rate(rate);
     let chunk = split_chunks(text).into_iter().next().unwrap_or_default();
     if chunk.is_empty() {
         return Err("试听文本为空".into());
     }
     check_voice(voice)?;
-    let audio = synthesize_chunk(&chunk, voice, rate)?;
-    Ok(STANDARD.encode(audio))
+    let audio = synthesize_chunk(&chunk, voice, synth)?;
+    Ok(TtsPreview {
+        audio: STANDARD.encode(audio),
+        playback_rate: playback_rate(rate),
+    })
 }
 
 #[cfg(test)]
@@ -817,5 +849,16 @@ mod tests {
                 .1,
             "6D50DDDB91812C33-DD68EFB01898B0750C9797D51A5FF93471DFDAE6888A1039D532CBDCCE54545D"
         );
+    }
+
+    #[test]
+    fn rate_mapping_caps_ssml_at_2x() {
+        assert_eq!(synth_rate(0), 0);
+        assert_eq!(synth_rate(100), 100);
+        assert_eq!(synth_rate(300), 100);
+        assert_eq!(synth_rate(500), 100);
+        assert!((playback_rate(100) - 1.0).abs() < 1e-9);
+        assert!((playback_rate(300) - 2.0).abs() < 1e-9);
+        assert!((playback_rate(500) - 3.0).abs() < 1e-9);
     }
 }
