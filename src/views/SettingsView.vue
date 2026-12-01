@@ -27,10 +27,11 @@ import {
   updateLook,
   verifyAccess,
 } from "../lib/store";
-import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex } from "../lib/api";
+import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex, ttsPreview } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { APP_NAME } from "../lib/brand";
 import { fontLibrary, fontsOfKind, loadFonts } from "../lib/fonts";
+import { READ_ALOUD_VOICES, DEFAULT_READ_ALOUD_VOICE } from "../lib/readaloud";
 import {
   AMBIGUOUS_PREVIEW_EXT,
   DEFAULT_PREVIEW_EXT,
@@ -42,13 +43,14 @@ import {
 } from "../lib/preview-defaults";
 import type { SearchIndexStatus, Settings } from "../lib/types";
 
-const nav = ref<"general" | "appearance" | "editor" | "preview" | "extensions" | "index" | "storage" | "sync" | "security" | "keys" | "about" | "api">("appearance");
+const nav = ref<"general" | "appearance" | "editor" | "preview" | "extensions" | "speech" | "index" | "storage" | "sync" | "security" | "keys" | "about" | "api">("appearance");
 
 const navs = [
   { id: "appearance", name: "外观", icon: "sun" },
   { id: "editor", name: "编辑器", icon: "pen" },
   { id: "preview", name: "附件", icon: "clip" },
   { id: "extensions", name: "扩展", icon: "sigma" },
+  { id: "speech", name: "语音", icon: "volume" },
   { id: "index", name: "索引", icon: "search" },
   { id: "general", name: "通用", icon: "settings" },
   { id: "storage", name: "存储与数据", icon: "disk" },
@@ -67,6 +69,77 @@ const theme = computed({
     await saveSettings(app.settings);
   },
 });
+
+/* ---------- 语音朗读 ---------- */
+const ttsOn = computed({
+  get: () => !!app.settings.ttsEnabled,
+  set: async (v: boolean) => {
+    app.settings.ttsEnabled = v;
+    if (!v) stopTtsTest();
+    await saveSettings(app.settings);
+  },
+});
+
+const ttsVoice = computed({
+  get: () => app.settings.ttsVoice || DEFAULT_READ_ALOUD_VOICE,
+  set: async (v: string) => {
+    app.settings.ttsVoice = v;
+    await saveSettings(app.settings);
+  },
+});
+
+const ttsRate = computed({
+  get: () => Number(app.settings.ttsRate ?? 0),
+  set: (v: number) => {
+    app.settings.ttsRate = Number(v);
+    if (ttsSaveTimer) clearTimeout(ttsSaveTimer);
+    ttsSaveTimer = setTimeout(() => {
+      ttsSaveTimer = null;
+      saveSettings(app.settings).catch(() => {});
+    }, 300);
+  },
+});
+let ttsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+const ttsTesting = ref(false);
+let testAudio: HTMLAudioElement | null = null;
+function stopTtsTest() {
+  if (testAudio) {
+    testAudio.pause();
+    testAudio = null;
+  }
+  ttsTesting.value = false;
+}
+
+async function testTtsVoice() {
+  if (ttsTesting.value) {
+    stopTtsTest();
+    return;
+  }
+  if (!isTauri) return toast("浏览器预览里听不到语音");
+  stopTtsTest();
+  ttsTesting.value = true;
+  try {
+    const b64 = await ttsPreview(
+      "你好，我是" + (READ_ALOUD_VOICES.find((v) => v.id === ttsVoice.value)?.name ?? "朗读音色") + "，这是试听。",
+      ttsVoice.value,
+      ttsRate.value,
+    );
+    const audio = new Audio(`data:audio/mpeg;base64,${b64}`);
+    testAudio = audio;
+    audio.onended = () => {
+      if (testAudio === audio) stopTtsTest();
+    };
+    audio.onerror = () => {
+      stopTtsTest();
+      toast("试听失败：音频播放不了");
+    };
+    await audio.play();
+  } catch (e: any) {
+    ttsTesting.value = false;
+    toast(`试听失败：${e?.message ?? e}`);
+  }
+}
 
 /* ---------- 数据库密码：明文库设、加密库换（整库 rekey） ---------- */
 
@@ -853,7 +926,10 @@ watch(nav, async (v) => {
 });
 
 onMounted(() => window.addEventListener("keydown", onWinKey, true));
-onBeforeUnmount(() => window.removeEventListener("keydown", onWinKey, true));
+onBeforeUnmount(() => {
+  stopTtsTest();
+  window.removeEventListener("keydown", onWinKey, true);
+});
 
 /** 按键事件 → 全局快捷键插件认识的键名 */
 function keyName(e: KeyboardEvent): string {
@@ -1623,6 +1699,78 @@ async function openSub(path: string) {
                 <Icon name="info" size="sm" />
                 图表都支持点一下就地改源码（公式改 LaTeX），改完点「保存」或 Ctrl+Enter；开启后用编辑区工具栏的「插入图表」下拉选图种，插进去就是带示例的代码块。<br />
                 这些开关会同时写进数据文件夹的 <code>.desktopdocs/desktopdocs.cfg</code>，用 AES-256-GCM 加密成二进制，换机器时随库一起带走。
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 语音 -->
+      <template v-else-if="nav === 'speech'">
+        <div class="hd">
+          <h2>语音</h2>
+          <p>给文档加一个「朗读」按钮。默认关闭；打开后只对当前打开的文档生效，不改正文、不写库。</p>
+        </div>
+        <div class="stack">
+          <div class="set-card">
+            <div class="t">
+              <b>朗读当前文档</b>
+              <span class="tag">{{ ttsOn ? "已开启" : "默认关闭" }}</span>
+            </div>
+            <div class="bd">
+              <div class="set-row">
+                <div class="txt">
+                  <b>启用语音朗读</b>
+                  <span>在编辑区顶部显示「朗读」按钮。走微软 Edge 的在线自然音色，不需要 Azure 账号；第一次朗读要联网，之后同一篇会直接用临时缓存。</span>
+                </div>
+                <div class="ctl">
+                  <button class="switch" :class="{ on: ttsOn }" @click="ttsOn = !ttsOn"></button>
+                </div>
+              </div>
+
+              <template v-if="ttsOn">
+                <div class="set-row">
+                  <div class="txt">
+                    <b>音色</b>
+                    <span>普通话、粤语、台湾国语、东北话、陕西话和英文都在同一份列表里。</span>
+                  </div>
+                  <div class="ctl">
+                    <select class="select" v-model="ttsVoice">
+                      <option v-for="v in READ_ALOUD_VOICES" :key="v.id" :value="v.id">
+                        {{ v.name }} · {{ v.lang }} · {{ v.gender }}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="set-row">
+                  <div class="txt">
+                    <b>语速</b>
+                    <span>负值慢一点，正值快一点；只影响合成，不改系统音量。当前 {{ ttsRate > 0 ? "+" : "" }}{{ ttsRate }}%。</span>
+                  </div>
+                  <div class="ctl">
+                    <input class="range" type="range" min="-40" max="60" step="5" v-model.number="ttsRate" />
+                    <span class="range-val">{{ ttsRate > 0 ? "+" : "" }}{{ ttsRate }}%</span>
+                  </div>
+                </div>
+
+                <div class="set-row">
+                  <div class="txt">
+                    <b>试听</b>
+                    <span>用上面这句固定短句听一下音色和语速；试听不落缓存，也不占文档的朗读额度。</span>
+                  </div>
+                  <div class="ctl">
+                    <button class="btn" @click="testTtsVoice">
+                      <Icon :name="ttsTesting ? 'pause' : 'volume'" size="sm" />{{ ttsTesting ? "停止" : "试听" }}
+                    </button>
+                  </div>
+                </div>
+              </template>
+
+              <div class="set-note">
+                <Icon name="info" size="sm" />
+                这是个人自用通道，不是微软公开授权的正式 API：不承诺长期可用，也不要用在商用产品里。音频只落在系统临时目录
+                <code>DesktopDocs\tts</code>，不会进文档库，也不会被 Git 备份；退出系统后可自行清理。关闭总开关后，「朗读」按钮和设置项都会消失。
               </div>
             </div>
           </div>

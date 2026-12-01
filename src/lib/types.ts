@@ -182,6 +182,12 @@ export interface Settings {
   treeOrder: Record<string, string[]>;
   /** 是否开启 API（开了才出现侧栏「接口」入口与标记入口） */
   apiEnabled: boolean;
+  /** 语音朗读总开关；默认关闭，打开后编辑栏出现朗读按钮 */
+  ttsEnabled: boolean;
+  /** Edge 在线音色 id */
+  ttsVoice: string;
+  /** 朗读语速，百分比 -50 ~ 100 */
+  ttsRate: number;
   /** 全文索引总开关；默认开启，关掉后不再建索引、搜索返回空 */
   searchIndexEnabled: boolean;
   /** 附件预览：音频扩展名（小写、不带点） */

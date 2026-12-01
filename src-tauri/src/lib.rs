@@ -13,6 +13,7 @@ mod docfile;
 mod export;
 mod git;
 mod settings_store;
+mod tts;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -103,6 +104,12 @@ pub struct Settings {
     pub tree_order: std::collections::HashMap<String, Vec<String>>,
     /// 是否开启 API：开了才在侧栏露出「接口」入口、才允许把文档标记成可调用
     pub api_enabled: bool,
+    /// 语音朗读总开关：默认关闭，设置里打开后才显示朗读按钮
+    pub tts_enabled: bool,
+    /// 在线音色 id（Edge Read Aloud），如 zh-CN-XiaoxiaoNeural
+    pub tts_voice: String,
+    /// 朗读语速，百分比：-50 ~ +100
+    pub tts_rate: i32,
     /// 全文索引总开关：关掉后不再建索引，搜索直接返回空结果
     pub search_index_enabled: bool,
     /// 附件预览：音频扩展名（小写、不带点）
@@ -297,6 +304,9 @@ impl Default for Settings {
             tree_sort: "name".into(),
             tree_order: std::collections::HashMap::new(),
             api_enabled: false,
+            tts_enabled: false,
+            tts_voice: "zh-CN-XiaoxiaoNeural".into(),
+            tts_rate: 0,
             search_index_enabled: true,
             preview_audio_ext: default_preview_audio_ext(),
             preview_video_ext: default_preview_video_ext(),
@@ -931,6 +941,22 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     // 接口开关变了就同步 api.json（开了写、关了删）
     api::sync_state(&app);
     Ok(())
+}
+
+/// 朗读当前文档：在后台线程里联网合成，避免卡住界面。
+#[tauri::command]
+async fn tts_synthesize(text: String, voice: String, rate: i32) -> Result<tts::TtsAudio, String> {
+    tauri::async_runtime::spawn_blocking(move || tts::synthesize(&text, &voice, rate))
+        .await
+        .map_err(|e| format!("语音任务异常：{e}"))?
+}
+
+/// 音色试听：返回 base64 音频，不落缓存。
+#[tauri::command]
+async fn tts_preview(text: String, voice: String, rate: i32) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || tts::preview(&text, &voice, rate))
+        .await
+        .map_err(|e| format!("语音任务异常：{e}"))?
 }
 
 /// 设置页「服务状态」用：接口是否开着、本地服务地址是多少
@@ -3397,6 +3423,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_settings,
+            tts_synthesize,
+            tts_preview,
             list_fonts,
             fonts_dir_path,
             default_vault_path,

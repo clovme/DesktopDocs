@@ -1204,3 +1204,19 @@ export async function gitLastSync(): Promise<GitSyncInfo | null> {
   if (!isTauri) return null;
   return invoke<GitSyncInfo | null>("git_last_sync");
 }
+
+/** 朗读：把 Markdown 交给后端合成 mp3，返回本地缓存路径 */
+export async function ttsSynthesize(
+  text: string,
+  voice: string,
+  rate: number,
+): Promise<{ path: string; chars: number; cached: boolean }> {
+  if (!isTauri) throw new Error("浏览器预览里没有语音合成");
+  return invoke("tts_synthesize", { text, voice, rate });
+}
+
+/** 音色试听：返回 base64 编码的 mp3 */
+export async function ttsPreview(text: string, voice: string, rate: number): Promise<string> {
+  if (!isTauri) throw new Error("浏览器预览里没有语音合成");
+  return invoke("tts_preview", { text, voice, rate });
+}

@@ -40,6 +40,66 @@ import { copyText } from "../lib/clipboard";
 
 const mode = computed(() => app.mode);
 
+/* ---------- 语音朗读 ---------- */
+const ttsBusy = ref(false);
+const reading = ref(false);
+let ttsAudio: HTMLAudioElement | null = null;
+let ttsRun = 0;
+
+function stopReading() {
+  ttsRun += 1;
+  if (ttsAudio) {
+    ttsAudio.pause();
+    ttsAudio = null;
+  }
+  ttsBusy.value = false;
+  reading.value = false;
+}
+
+async function toggleRead() {
+  if (ttsBusy.value || reading.value) {
+    stopReading();
+    return;
+  }
+  const tab = activeTab.value;
+  if (!tab) return;
+  const run = ++ttsRun;
+  ttsBusy.value = true;
+  try {
+    const out = await api.ttsSynthesize(tab.content, app.settings.ttsVoice, app.settings.ttsRate ?? 0);
+    if (run !== ttsRun) return;
+    const audio = new Audio(api.fileUrl(out.path));
+    ttsAudio = audio;
+    audio.onended = () => {
+      if (run === ttsRun) {
+        reading.value = false;
+        ttsAudio = null;
+      }
+    };
+    audio.onerror = () => {
+      if (run === ttsRun) {
+        stopReading();
+        toast("播放失败：音频文件读不出来");
+      }
+    };
+    await audio.play();
+    if (run === ttsRun) {
+      reading.value = true;
+      ttsBusy.value = false;
+      toast(`正在朗读 · ${out.chars} 字符${out.cached ? " · 已用缓存" : ""}`);
+    }
+  } catch (e: any) {
+    if (run === ttsRun) {
+      ttsBusy.value = false;
+      toast(`朗读失败：${e?.message ?? e}`);
+    }
+  }
+}
+
+watch(() => activeTab.value?.path, stopReading);
+watch(() => app.settings.ttsEnabled, (on) => { if (!on) stopReading(); });
+
+
 /* 工具栏状态：跟光标所在的那个块走（标题级别 / 列表 / 引用 / 加粗斜体等） */
 const bs = ref<el.BlockState>({ heading: 0, list: null, quote: false, marks: {} });
 const HEAD_NAMES = ["正文内容", "一级标题", "二级标题", "三级标题", "四级标题", "五级标题", "六级标题"];
@@ -812,6 +872,7 @@ onMounted(() => {
   window.addEventListener("keydown", onEscKey, true);
 });
 onBeforeUnmount(() => {
+  stopReading();
   window.removeEventListener("pointerdown", onDocDown, true);
   window.removeEventListener("keydown", onDocKey, true);
   window.removeEventListener("keydown", onEscKey, true);
@@ -937,6 +998,16 @@ onBeforeUnmount(() => {
         </button>
         <button class="chip-btn" title="复制全文到剪贴板（Ctrl+Shift+C）" @click="copyDocText()">
           <Icon name="copy" size="sm" />复制
+        </button>
+        <button
+          v-if="app.settings.ttsEnabled"
+          class="chip-btn tts-btn"
+          :class="{ on: reading }"
+          :title="reading ? '停止朗读' : '朗读当前文档'"
+          @click="toggleRead()"
+        >
+          <Icon :name="reading ? 'pause' : 'volume'" size="sm" />
+          {{ ttsBusy ? "生成中…" : reading ? "停止" : "朗读" }}
         </button>
         <span class="bar-sep"></span>
 

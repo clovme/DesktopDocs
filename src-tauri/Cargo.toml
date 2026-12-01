@@ -46,6 +46,8 @@ windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
 ] }
+# 语音朗读：直连微软 Edge Read Aloud 的 WebSocket，不依赖 Python / Node
+tungstenite = { version = "0.26", features = ["native-tls"] }
 
 [features]
 default = []
