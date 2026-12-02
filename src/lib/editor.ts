@@ -7,6 +7,8 @@ import { editorViewCtx } from "@milkdown/kit/core";
 import { callCommand } from "@milkdown/kit/utils";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { DOMParser } from "@milkdown/kit/prose/model";
+import { sinkListItem, liftListItem } from "@milkdown/kit/prose/schema-list";
+import { goToNextCell } from "@milkdown/kit/prose/tables";
 import { wrapInBulletListCommand, toggleLinkCommand } from "@milkdown/kit/preset/commonmark";
 
 export const editorRef = shallowRef<any>(null);
@@ -99,6 +101,44 @@ export function run(cmd: any, payload?: any): boolean {
 
 export function focus() {
   view()?.focus();
+}
+
+/**
+ * Tab / Shift+Tab 的编辑语义：
+ * - 列表项里：Tab 降级成子项（sink），Shift+Tab 提回上一级（lift）；
+ * - 表格里：Tab 去下一格，Shift+Tab 回上一格；
+ * - 其余文本块：什么都不做，但调用方要吃掉这个键，别让焦点跑到右侧大纲上。
+ * 返回 none 表示这里不该拦（比如阅读模式、代码块），交给原生行为。
+ */
+export function tabIndent(back: boolean): "handled" | "blocked" | "none" {
+  const v = view();
+  if (!v || !v.editable) return "none";
+  const { state } = v;
+  const $from = state.selection.$from;
+  let inItem = false;
+  let inCell = false;
+  for (let d = $from.depth; d > 0; d--) {
+    const name = $from.node(d).type.name;
+    if (name === "list_item") {
+      inItem = true;
+      break;
+    }
+    if (name === "table_cell" || name === "table_header") {
+      inCell = true;
+      break;
+    }
+  }
+  if (inCell) {
+    return goToNextCell(back ? -1 : 1)(state, v.dispatch) ? "handled" : "blocked";
+  }
+  if (inItem) {
+    const type = state.schema.nodes.list_item;
+    if (!type) return "none";
+    const cmd = back ? liftListItem(type) : sinkListItem(type);
+    return cmd(state, v.dispatch) ? "handled" : "blocked";
+  }
+  // 普通段落 / 标题：属于编辑器内的文本块，但 Tab 没有缩进语义
+  return $from.parent.isTextblock ? "blocked" : "none";
 }
 
 export function selectionInfo(): { text: string; empty: boolean } {

@@ -12,7 +12,7 @@ import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, saveAttachmentAs } from "../lib/api";
 import { app, askConfirm, refreshAttachments, toast } from "../lib/store";
-import { setEditor, clearEditor, applyEditable, insertImage, getView, deleteCodeBlockDom } from "../lib/editor";
+import { setEditor, clearEditor, applyEditable, insertImage, getView, deleteCodeBlockDom, tabIndent } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
 import { mermaidPlugins } from "../lib/mermaid";
@@ -220,7 +220,24 @@ function bindCodeLanguageInput() {
   rootEl.addEventListener("keydown", onCodeLanguageKeydown, true);
   rootEl.addEventListener("keydown", onEmptyCodeBlockKey, true);
   rootEl.addEventListener("keydown", onAttachmentKey, true);
+  rootEl.addEventListener("keydown", onTabKey, true);
   codeLanguageBound = true;
+}
+
+/**
+ * Tab 留在编辑器里：列表里缩进/回退、表格里换格、普通段落不做别的也不让焦点跑掉。
+ * 代码块（CodeMirror）、输入框这些自己管 Tab 的地方直接放过。
+ */
+function onTabKey(e: KeyboardEvent) {
+  if (app.mode !== "edit" || e.isComposing) return;
+  if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest?.("input, textarea, select, button, .cm-content, iframe")) return;
+  if (!target?.closest?.(".ProseMirror")) return;
+  const res = tabIndent(e.shiftKey);
+  if (res === "none") return;
+  e.preventDefault();
+  e.stopPropagation();
 }
 
 /** 空代码块里的退格会被 CodeMirror 自己吃掉，直接在捕获阶段把整块删掉 */
@@ -397,6 +414,7 @@ onBeforeUnmount(() => {
     rootEl.removeEventListener("keydown", onCodeLanguageKeydown, true);
     rootEl.removeEventListener("keydown", onEmptyCodeBlockKey, true);
     rootEl.removeEventListener("keydown", onAttachmentKey, true);
+    rootEl.removeEventListener("keydown", onTabKey, true);
   }
   pasteBound = false;
   linkBound = false;
