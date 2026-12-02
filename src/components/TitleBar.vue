@@ -86,7 +86,8 @@ async function winCtl(action: "min" | "max" | "close") {
       >
         <Icon name="lock" />
       </button>
-      <button v-if="!firstRun" class="icon-btn" title="设置" @click="emit('open-settings')">
+      <!-- 锁着的时候不给齿轮：设置里的库路径 / 附件 / 索引都该在锁后面 -->
+      <button v-if="!firstRun && !locked" class="icon-btn" title="设置" @click="emit('open-settings')">
         <Icon name="settings" />
       </button>
       <div class="tb-sep"></div>

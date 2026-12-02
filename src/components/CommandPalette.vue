@@ -10,6 +10,7 @@ import {
   lockNow,
   newDoc,
   openDoc,
+  openSettings,
   toast,
   toggleTheme,
 } from "../lib/store";
@@ -58,7 +59,7 @@ const docs = computed(() => flatten(app.tree));
 const actions = computed<Item[]>(() => [
   { id: "a-new", label: "新建文档", hint: "Ctrl N", icon: "plus", kind: "action", run: () => newDoc() },
   { id: "a-att", label: "打开附件库", hint: "Ctrl Shift A", icon: "clip", kind: "action", run: () => { app.view = "attachments"; } },
-  { id: "a-set", label: "打开设置", hint: "Ctrl ,", icon: "settings", kind: "action", run: () => { app.view = "settings"; } },
+  { id: "a-set", label: "打开设置", hint: "Ctrl ,", icon: "settings", kind: "action", run: () => openSettings() },
   { id: "a-theme", label: "切换明暗主题", hint: "", icon: "moon", kind: "action", run: () => toggleTheme() },
   { id: "a-html", label: "当前文档导出 HTML", hint: "图片内联，单文件", icon: "export", kind: "action", run: () => exportDocAsHtml() },
   { id: "a-pdf", label: "当前文档导出 PDF", hint: "A4 排版", icon: "export", kind: "action", run: () => exportDocAsPdf() },

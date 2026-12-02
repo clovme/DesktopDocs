@@ -1764,6 +1764,16 @@ export async function lockNow() {
   app.view = "lock";
 }
 
+/**
+ * 进设置页的唯一入口：库锁着的时候一律不开。
+ * 设置里有库路径、附件、索引、凭据这些该遮起来的东西，锁屏状态下从标题栏齿轮、
+ * Ctrl+, 或命令面板随手点进去，等于给锁开了个后门。
+ */
+export function openSettings() {
+  if (app.locked || app.view === "lock" || app.view === "welcome") return;
+  app.view = "settings";
+}
+
 let idleTimer: number | undefined;
 export function touchActivity() {
   window.clearTimeout(idleTimer);

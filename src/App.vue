@@ -26,6 +26,7 @@ import {
   importDocs,
   lockNow,
   newDoc,
+  openSettings,
   saveActive,
   saveAll,
   togglePanel,
@@ -153,15 +154,19 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     return;
   }
+  // 锁屏 / 空闲自动锁定 / 首次引导：上面该挡的照挡，但应用自己的快捷键一律不响应。
+  // 否则锁着的时候 Ctrl+K 能翻出全部文档标题、Ctrl+, 直接进设置，锁等于没锁。
+  if (app.locked || app.view === "lock" || app.view === "welcome") return;
   if (ctrl && k === "k") {
     e.preventDefault();
     palette.value = !palette.value;
     return;
   }
   // 锁定文档库：Ctrl+L。没设访问密码时不响应——那时锁了也没有解锁的门
+  // （锁屏 / 引导页已经在上面被挡掉了，走到这里一定在库里面）
   if (ctrl && k === "l") {
     e.preventDefault();
-    if (app.hasKey && app.view !== "lock" && app.view !== "welcome") lockNow();
+    if (app.hasKey) lockNow();
     return;
   }
   // 文内查找 / 替换：Ctrl+F 查，Ctrl+H 带替换行（浏览器自带的那个由 Rust 侧屏蔽）
@@ -201,7 +206,7 @@ function onKey(e: KeyboardEvent) {
   }
   if (ctrl && e.key === ",") {
     e.preventDefault();
-    app.view = "settings";
+    openSettings();
     return;
   }
   if (ctrl && k === "l") {
@@ -250,11 +255,11 @@ onBeforeUnmount(() => {
 <template>
   <div class="shell">
     <div v-if="app.settings.bgImage" class="app-bg" aria-hidden="true"></div>
-    <TitleBar @search="palette = true" @open-settings="app.view = 'settings'" />
+    <TitleBar @search="palette = true" @open-settings="openSettings" />
 
     <div class="body">
       <div
-        v-if="app.view === 'workspace'"
+        v-if="app.view === 'workspace' && !app.locked"
         class="workspace"
         :class="{ 'no-side': !app.settings.sidebar, 'no-ins': !app.settings.inspector, dragging: !!dragging }"
         :style="{ '--side-w': sideW + 'px', '--ins-w': insW + 'px' }"
@@ -292,7 +297,7 @@ onBeforeUnmount(() => {
           @dblclick="resetWidth('ins')"
         ></div>
       </div>
-      <LockView v-else-if="app.view === 'lock'" />
+      <LockView v-else-if="app.locked || app.view === 'lock'" />
       <WelcomeView v-else-if="app.view === 'welcome'" />
       <AttachmentsView v-else-if="app.view === 'attachments'" />
       <SettingsView v-else />
@@ -317,7 +322,8 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <CommandPalette :open="palette" @close="palette = false" />
+    <!-- 锁着的时候面板也不许留：自动锁定可能在面板开着时触发 -->
+    <CommandPalette :open="palette && !app.locked" @close="palette = false" />
     <ContextMenu />
     <ConfirmDialog />
 
