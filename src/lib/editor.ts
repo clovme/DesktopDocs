@@ -497,3 +497,55 @@ export function setTaskList(checked = false): boolean {
   v.focus();
   return n > 0;
 }
+
+/* ------------------------------ 语音朗读 ------------------------------ */
+
+/** 朗读单元：一段（标题 / 段落 / 列表项 / 引用…）以及它在文档里的位置 */
+export type SpeechBlock = { pos: number; text: string };
+
+/** 代码块、表格、纯图片这些不朗读，其余文本块按顺序收集成段 */
+export function speechBlocks(): SpeechBlock[] {
+  const v = view();
+  if (!v) return [];
+  const out: SpeechBlock[] = [];
+  try {
+    v.state.doc.descendants((node: any, pos: number) => {
+      const name = node.type.name;
+      if (name === "code_block" || name === "table" || name === "math_block") return false;
+      if (!node.isTextblock) return true;
+      if (node.childCount === 0) return false;
+      const text = String(node.textBetween(0, node.content.size, " ", " "))
+        .replace(/\s+/g, " ")
+        .trim();
+      if (text) out.push({ pos, text });
+      return false;
+    });
+  } catch {
+    return out;
+  }
+  return out;
+}
+
+let speakingEl: HTMLElement | null = null;
+
+/** 高亮正在朗读的那一段；传 null 清掉。返回该段 DOM，方便调用方滚动 */
+export function highlightSpeech(pos: number | null): HTMLElement | null {
+  if (speakingEl) {
+    speakingEl.classList.remove("tts-speaking");
+    speakingEl = null;
+  }
+  if (pos == null) return null;
+  const v = view();
+  if (!v) return null;
+  let dom: HTMLElement | null = null;
+  try {
+    dom = v.nodeDOM(pos) as HTMLElement | null;
+  } catch {
+    dom = null;
+  }
+  if (!dom || !dom.classList) return null;
+  dom.classList.add("tts-speaking");
+  speakingEl = dom;
+  return dom;
+}
+

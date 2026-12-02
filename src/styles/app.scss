@@ -1878,6 +1878,14 @@ textarea,
   padding: 34px 40px 120px;
 }
 
+/* 朗读中的那一段：淡底色 + 左侧竖条，不加内边距免得文字跳动 */
+.tts-speaking {
+  background: var(--brand-soft);
+  border-radius: 4px;
+  box-shadow: inset 3px 0 0 var(--brand);
+  transition: background 0.18s ease;
+}
+
 /* 源码视图：同一块纸面位置，换成可编辑的 Markdown 原文 */
 .src-pane {
   max-width: min(calc(var(--paper-w) + 80px), 100%);

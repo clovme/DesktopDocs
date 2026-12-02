@@ -47,8 +47,58 @@ let ttsAudio: HTMLAudioElement | null = null;
 let ttsResolve: (() => void) | null = null;
 let ttsRun = 0;
 
+type Piece = { pos: number; text: string };
+
+/** 一段最多合成这么多字；更长的段落按标点再切几刀，高亮仍落回整段 */
+const PIECE_MAX = 420;
+
+function speechPieces(): Piece[] {
+  const out: Piece[] = [];
+  for (const b of el.speechBlocks()) {
+    if (b.text.length <= PIECE_MAX) {
+      out.push({ pos: b.pos, text: b.text });
+      continue;
+    }
+    let rest = b.text;
+    while (rest.length > PIECE_MAX) {
+      let cut = -1;
+      for (let i = PIECE_MAX; i > 120; i--) {
+        if ("。！？；…".includes(rest[i - 1])) {
+          cut = i;
+          break;
+        }
+      }
+      if (cut < 0) {
+        for (let i = PIECE_MAX; i > 120; i--) {
+          if ("，、, ".includes(rest[i - 1])) {
+            cut = i;
+            break;
+          }
+        }
+      }
+      if (cut < 0) cut = PIECE_MAX;
+      out.push({ pos: b.pos, text: rest.slice(0, cut).trim() });
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) out.push({ pos: b.pos, text: rest });
+  }
+  return out.filter((p) => p.text);
+}
+
+/** 高亮当前这段；只有它没完整露出来时才滚动 */
+function followSpeech(pos: number) {
+  const dom = el.highlightSpeech(pos >= 0 ? pos : null);
+  const box = scrollEl.value;
+  if (!dom || !box) return;
+  const d = dom.getBoundingClientRect();
+  const s = box.getBoundingClientRect();
+  if (d.top >= s.top + 24 && d.bottom <= s.bottom - 24) return;
+  dom.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
 function stopReading() {
   ttsRun += 1;
+  el.highlightSpeech(null);
   if (ttsAudio) {
     const audio = ttsAudio;
     ttsAudio = null;
@@ -77,16 +127,22 @@ async function toggleRead() {
   const rate = app.settings.ttsRate ?? 0;
   ttsBusy.value = true;
   try {
-    // 先把 Markdown 清洗成片段；每次只合成一段，第一段出来就能播。
-    const prepared = await api.ttsSegments(tab.content);
-    if (run !== ttsRun) return;
-    const pieces = prepared.segments;
+    // 按文档里的「段」朗读：一段一个 mp3，播到哪段就高亮哪段。
+    // 源码模式 / 没有编辑器时退回按字符切片的旧路径（不带高亮）。
+    let pieces = speechPieces();
+    let chars = pieces.reduce((n, p) => n + p.text.length, 0);
+    if (!pieces.length) {
+      const prepared = await api.ttsSegments(tab.content);
+      if (run !== ttsRun) return;
+      pieces = prepared.segments.map((t) => ({ pos: -1, text: t }));
+      chars = prepared.chars;
+    }
     if (!pieces.length) throw new Error("这篇文档没有可朗读的文字");
 
     const pending: Array<Promise<{ path: string; chars: number; cached: boolean; playbackRate: number }> | undefined> = [];
     const prefetch = (index: number) => {
       if (index >= pieces.length || pending[index]) return;
-      const task = api.ttsSynthesizePiece(pieces[index], voice, rate);
+      const task = api.ttsSynthesizePiece(pieces[index].text, voice, rate);
       // 停止后未消费的预取可能失败；这里先兜住，避免未处理 rejection。
       task.catch(() => {});
       pending[index] = task;
@@ -117,8 +173,9 @@ async function toggleRead() {
       const first = i === 0;
       reading.value = true;
       ttsBusy.value = false;
+      followSpeech(pieces[i].pos);
       if (first) {
-        toast(`正在朗读 · ${prepared.chars} 字符 · ${pieces.length} 段，边合成边播`);
+        toast(`正在朗读 · ${chars} 字符 · ${pieces.length} 段，边合成边播`);
       }
 
       await new Promise<void>((resolve, reject) => {
@@ -144,6 +201,7 @@ async function toggleRead() {
       ttsResolve = null;
       reading.value = false;
       ttsBusy.value = false;
+      el.highlightSpeech(null);
     }
   } catch (e: any) {
     if (run === ttsRun) {
@@ -155,6 +213,13 @@ async function toggleRead() {
 
 watch(() => activeTab.value?.path, stopReading);
 watch(() => app.settings.ttsEnabled, (on) => { if (!on) stopReading(); });
+
+/** 正文一改，段落位置就变了，正在朗读的高亮会对不上，直接停掉 */
+function onEditorChange(md: string) {
+  if (!activeTab.value) return;
+  if (reading.value || ttsBusy.value) stopReading();
+  markDirty(activeTab.value.path, md);
+}
 
 
 /* 工具栏状态：跟光标所在的那个块走（标题级别 / 列表 / 引用 / 加粗斜体等） */
@@ -319,6 +384,8 @@ function toggleSrc() {
     closeSrc();
     return;
   }
+  // 切到源码面板时编辑器会卸载，正在朗读的那一段就没地方高亮了
+  stopReading();
   srcOpen.value = true;
   srcDraft.value = activeTab.value.content;
   imgPop.open = false;
@@ -1415,7 +1482,7 @@ onBeforeUnmount(() => {
         <MilkdownEditor
           :markdown="toEditorMd(activeTab.content)"
           :doc-path="activeTab.path"
-          @change="(md) => markDirty(activeTab!.path, md)"
+          @change="(md) => onEditorChange(md)"
         />
       </div>
       <div v-else class="empty-state">
