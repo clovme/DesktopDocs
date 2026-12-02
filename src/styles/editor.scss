@@ -110,26 +110,54 @@
       }
     }
 
-    /* 列表文字要和段落同一条左缘：留白只取 editor-gap，项目符号挂在留白里；
+    /* 列表文字和段落同一条左缘，符号和文字自己画（list-style: none + ::before），
+       位置可控：符号整个收在 editor-gap 的留白里，不会甩到正文列左边外面；
        嵌套列表再往里缩 1.5em，层级才看得出来 */
     ul,
     ol {
       margin: 0 0 var(--editor-gap);
       padding-left: var(--editor-gap);
-      list-style-position: outside;
+      list-style: none;
 
       ul,
       ol {
         padding-left: 1.5em;
       }
+
+      > li {
+        position: relative;
+      }
+
+      > li::before {
+        position: absolute;
+        top: 0;
+        left: calc(0px - 2.6em);
+        width: 2.5em;
+        text-align: right;
+        color: var(--text-3);
+        pointer-events: none;
+      }
+    }
+
+    ul > li::before {
+      content: "•";
+    }
+
+    ol {
+      counter-reset: dd-ol;
+    }
+
+    ol > li {
+      counter-increment: dd-ol;
+
+      &::before {
+        content: counter(dd-ol) ".";
+        font-variant-numeric: tabular-nums;
+      }
     }
 
     li {
       margin: 0.25em 0;
-
-      &::marker {
-        color: var(--text-3);
-      }
 
       &[data-checked="true"] {
         color: var(--text-3);
@@ -143,6 +171,11 @@
         align-items: flex-start;
         gap: 8px;
         list-style: none;
+
+        /* 勾选框代替符号，别再画一个圆点 */
+        &::before {
+          content: none;
+        }
       }
 
       .dd-check {
