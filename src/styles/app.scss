@@ -1878,12 +1878,10 @@ textarea,
   padding: 34px 40px 120px;
 }
 
-/* 朗读中的那一段：淡底色，上下右留白、左边贴齐文字（负外边距抵消内边距，位置不跳） */
+/* 朗读中的那一段：只留淡底色，不加内边距和竖条，免得文字跳动 / 花 */
 .tts-speaking {
   background: var(--brand-soft);
   border-radius: 4px;
-  padding: 4px 12px 4px 0;
-  margin: -4px 0;
   transition: background 0.18s ease;
 }
 
