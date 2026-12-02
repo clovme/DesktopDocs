@@ -719,32 +719,77 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-/// 保留最近 keep 个快照，多出来的本地删标签、远端删引用，再 gc 掉对象
+/// 保留最近 keep 个快照：本地删标签、远端也删引用，再 gc 掉对象。
+///
+/// 远端不自己算「哪几个算旧」：它只留本地保留的那几个，其余全删。
+/// 远端可能还留着别的机器推的、本地早就裁掉的老标签，只拿「本地这批」去删远端，
+/// 远端就会只增不减（历史上就这么堆到一百多个）；反过来按名字猜新旧，
+/// 同一分钟里的 -2/-3 后缀又会排错。
 fn prune(dir: &Path, keep: u32, push_enabled: bool) -> u32 {
     if keep == 0 {
         return 0;
     }
-    let all = snapshots(dir);
-    if all.len() <= keep as usize {
-        return 0;
-    }
-    let old: Vec<String> = all.into_iter().skip(keep as usize).collect();
-    for t in &old {
-        let _ = run(Some(dir), &["tag", "-d", t], Duration::from_secs(30));
+    let local = snapshots(dir);
+    let kept: Vec<String> = local.iter().take(keep as usize).cloned().collect();
+    let mut pruned = 0u32;
+    if local.len() > keep as usize {
+        for t in local.iter().skip(keep as usize) {
+            let _ = run(Some(dir), &["tag", "-d", t], Duration::from_secs(30));
+            pruned += 1;
+        }
     }
     if push_enabled {
-        let mut args: Vec<&str> = vec!["push", "origin", "--delete"];
-        for t in &old {
-            args.push(t.as_str());
-        }
-        let _ = run(Some(dir), &args, Duration::from_secs(600));
+        prune_remote(dir, &kept);
     }
-    let _ = run(
-        Some(dir),
-        &["gc", "--prune=now", "--quiet"],
-        Duration::from_secs(900),
-    );
-    old.len() as u32
+    if pruned > 0 {
+        let _ = run(
+            Some(dir),
+            &["gc", "--prune=now", "--quiet"],
+            Duration::from_secs(900),
+        );
+    }
+    pruned
+}
+
+/// 远端只留 `kept` 里那几个，返回删掉的个数。
+/// 批处理删除在「有标签已经不在远端」时会整批失败、一个都删不掉，所以失败就退回逐个删。
+fn prune_remote(dir: &Path, kept: &[String]) -> u32 {
+    if kept.is_empty() {
+        // 本地一个快照都没有时不动云端，避免把别人的备份误删干净
+        return 0;
+    }
+    let remote = match remote_snapshots(dir) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    let old: Vec<String> = remote
+        .into_iter()
+        .filter(|t| !kept.iter().any(|k| k == t))
+        .collect();
+    if old.is_empty() {
+        return 0;
+    }
+    let mut deleted = 0u32;
+    for chunk in old.chunks(30) {
+        let mut args: Vec<&str> = vec!["push", "origin", "--delete"];
+        args.extend(chunk.iter().map(|s| s.as_str()));
+        if run(Some(dir), &args, Duration::from_secs(600)).is_ok() {
+            deleted += chunk.len() as u32;
+            continue;
+        }
+        for t in chunk {
+            if run(
+                Some(dir),
+                &["push", "origin", "--delete", t.as_str()],
+                Duration::from_secs(120),
+            )
+            .is_ok()
+            {
+                deleted += 1;
+            }
+        }
+    }
+    deleted
 }
 
 /// 一次备份 = 一个孤儿提交 + 一个标签。不推进任何分支，所以永远不会有冲突，
@@ -849,7 +894,8 @@ pub fn snapshot(
         out.message.push_str("；已推到远端");
     }
     if out.pruned > 0 {
-        out.message.push_str(&format!("；按保留策略清掉 {} 个旧快照", out.pruned));
+        out.message
+            .push_str(&format!("；按保留策略清掉 {} 个旧快照", out.pruned));
     }
     Ok(out)
 }
@@ -1126,6 +1172,47 @@ mod git_local_tests {
             "克隆后应当检出最新快照里的文件"
         );
         assert!(restored.join(".desktopdocs").join("library.db").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_clears_remote_tags_local_no_longer_knows() {
+        let root = scratch("prunestale");
+        let remote = root.join("remote.git");
+        let work = root.join("vault");
+        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        clone(remote.to_str().unwrap(), &work).unwrap();
+
+        fs::create_dir_all(work.join(".desktopdocs")).unwrap();
+        fs::write(work.join(".desktopdocs").join("library.db"), b"fake-db").unwrap();
+        fs::write(work.join("a.md"), b"one").unwrap();
+        snapshot(&work, true, 2, "一").unwrap();
+
+        // 模拟「别的机器 / 开发时期留下的」标签：只存在于云端，本地根本不认识
+        let stale = "snap-20250101-0000";
+        let head = run(Some(&work), &["rev-parse", "HEAD"], Duration::from_secs(30))
+            .unwrap()
+            .trim()
+            .to_string();
+        run(Some(&work), &["tag", stale, &head], Duration::from_secs(30)).unwrap();
+        run(
+            Some(&work),
+            &["push", "origin", &format!("refs/tags/{stale}")],
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        run(Some(&work), &["tag", "-d", stale], Duration::from_secs(30)).unwrap();
+
+        fs::write(work.join("b.md"), b"two").unwrap();
+        snapshot(&work, true, 2, "二").unwrap();
+
+        let cloud = remote_snapshots(&work).unwrap();
+        assert!(
+            !cloud.iter().any(|t| t == stale),
+            "云端的历史遗留标签应当被清掉：{cloud:?}"
+        );
+        assert_eq!(cloud.len(), 2, "云端只该留本地保留的那两个：{cloud:?}");
 
         let _ = fs::remove_dir_all(&root);
     }
