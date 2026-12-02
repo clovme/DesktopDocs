@@ -537,56 +537,6 @@ textarea,
       color: var(--brand);
     }
   }
-
-  // 排序方式：小菜单挂在按钮下面，点外面就收起
-  .sort-wrap {
-    position: relative;
-    display: flex;
-  }
-
-  .sort-menu {
-    position: absolute;
-    top: 25px;
-    right: 0;
-    min-width: 132px;
-    padding: 5px;
-    border-radius: t.$r-md;
-    border: 1px solid var(--line);
-    background: var(--win);
-    box-shadow: var(--shadow-3);
-    z-index: 80;
-    animation: fade-up 0.12s ease;
-
-    .lbl {
-      padding: 5px 9px 4px;
-      font-size: 10.5px;
-      color: var(--text-3);
-      letter-spacing: 0.06em;
-    }
-
-    .it {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      width: 100%;
-      padding: 6px 9px;
-      border-radius: 5px;
-      font-size: 12px;
-      color: var(--text-2);
-      text-align: left;
-      letter-spacing: 0;
-
-      &:hover {
-        background: var(--panel-2);
-        color: var(--text);
-      }
-
-      &.on {
-        color: var(--brand);
-      }
-    }
-  }
 }
 
 .tree {

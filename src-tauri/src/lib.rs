@@ -102,6 +102,9 @@ pub struct Settings {
     /// 手动排序：父目录 path（空串为根）→ 子项 path 的顺序
     #[serde(default)]
     pub tree_order: std::collections::HashMap<String, Vec<String>>,
+    /// 导航树顺序：path → sort 值，越小越靠前；没记过的项落在同组末尾
+    #[serde(default)]
+    pub tree_sort_index: std::collections::HashMap<String, i64>,
     /// 是否开启 API：开了才在侧栏露出「接口」入口、才允许把文档标记成可调用
     pub api_enabled: bool,
     /// 语音朗读总开关：默认关闭，设置里打开后才显示朗读按钮
@@ -303,6 +306,7 @@ impl Default for Settings {
             open_dirs: None,
             tree_sort: "name".into(),
             tree_order: std::collections::HashMap::new(),
+            tree_sort_index: std::collections::HashMap::new(),
             api_enabled: false,
             tts_enabled: false,
             tts_voice: "zh-CN-XiaoxiaoNeural".into(),

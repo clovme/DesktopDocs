@@ -59,6 +59,7 @@ export const app = reactive({
     openDirs: null,
     treeSort: "name",
     treeOrder: {},
+    treeSortIndex: {},
     apiEnabled: false,
     ttsEnabled: false,
     ttsVoice: "zh-CN-XiaoxiaoNeural",
@@ -200,31 +201,43 @@ let toastTimer: number | undefined;
 
 /* ---------------- 目录排序：设置文件之外再留一份本机副本 ----------------
  * 设置文件会在重新引导 / 重装时被重置，排序却只是「看起来」的偏好，不该跟着丢。
- * 这里把 treeSort 和手动顺序同步到 localStorage：启动时优先恢复它，
- * 没有这份副本才回到默认「名称」。 */
-const TREE_PREF_KEY = "dd.treePref.v1";
-const TREE_SORTS: TreeSort[] = ["name", "type", "mtime", "usage", "manual"];
+ * 这里把 sort 值同步到 localStorage：启动时优先恢复它。 */
+const TREE_PREF_KEY = "dd.treePref.v2";
+const LEGACY_TREE_PREF_KEY = "dd.treePref.v1";
 let treeSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-function isTreeSort(v: unknown): v is TreeSort {
-  return typeof v === "string" && TREE_SORTS.includes(v as TreeSort);
+/** 只收 path → 有限数字，别把坏数据写进设置 */
+function readIndexMap(v: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, n] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof n === "number" && Number.isFinite(n)) out[k] = n;
+  }
+  return out;
 }
 
-function readTreePref(): { sort?: TreeSort; order?: Record<string, string[]> } | null {
+/** 旧版「父目录 → 子项顺序」换算成 sort 值：同一层按出现次序排开 */
+function orderToIndex(order: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!order || typeof order !== "object" || Array.isArray(order)) return out;
+  for (const list of Object.values(order as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    list.forEach((p, i) => {
+      if (typeof p === "string") out[p] = (i + 1) * 1000;
+    });
+  }
+  return out;
+}
+
+function readTreePref(): Record<string, number> | null {
   try {
-    const raw = localStorage.getItem(TREE_PREF_KEY);
+    const raw = localStorage.getItem(TREE_PREF_KEY) ?? localStorage.getItem(LEGACY_TREE_PREF_KEY);
     if (!raw) return null;
-    const v = JSON.parse(raw) as { sort?: unknown; order?: unknown };
-    const out: { sort?: TreeSort; order?: Record<string, string[]> } = {};
-    if (isTreeSort(v.sort)) out.sort = v.sort;
-    if (v.order && typeof v.order === "object" && !Array.isArray(v.order)) {
-      const order: Record<string, string[]> = {};
-      for (const [k, list] of Object.entries(v.order as Record<string, unknown>)) {
-        if (Array.isArray(list) && list.every((x) => typeof x === "string")) order[k] = list as string[];
-      }
-      out.order = order;
-    }
-    return out;
+    const v = JSON.parse(raw) as { index?: unknown; order?: unknown };
+    const index = readIndexMap(v.index);
+    if (Object.keys(index).length) return index;
+    const legacy = orderToIndex(v.order);
+    return Object.keys(legacy).length ? legacy : null;
   } catch {
     return null;
   }
@@ -232,10 +245,7 @@ function readTreePref(): { sort?: TreeSort; order?: Record<string, string[]> } |
 
 function writeTreePref() {
   try {
-    localStorage.setItem(
-      TREE_PREF_KEY,
-      JSON.stringify({ sort: app.settings.treeSort, order: app.settings.treeOrder })
-    );
+    localStorage.setItem(TREE_PREF_KEY, JSON.stringify({ index: app.settings.treeSortIndex ?? {} }));
   } catch {
     /* localStorage 不可用时只靠设置文件 */
   }
@@ -283,16 +293,21 @@ export async function boot() {
   const s = await api.loadSettings();
   app.settings = { ...app.settings, ...s };
   await ensurePresetCodeExt();
-  // 设置文件可能被重新引导 / 重装重置；排序偏好优先认本机副本，没有才用默认「名称」
-  if (!isTreeSort(app.settings.treeSort)) app.settings.treeSort = "name";
+  // 设置文件可能被重新引导 / 重装重置；排序偏好优先认本机副本。
+  // 老版本存的是「排序模式 + 父目录子项数组」，这里一次性换算成 sort 值。
+  app.settings.treeSortIndex = readIndexMap(app.settings.treeSortIndex);
+  const legacy = orderToIndex(app.settings.treeOrder);
+  if (Object.keys(legacy).length) {
+    app.settings.treeSortIndex = { ...legacy, ...app.settings.treeSortIndex };
+    app.settings.treeOrder = {};
+  }
   const pref = readTreePref();
   if (pref) {
-    if (pref.sort) app.settings.treeSort = pref.sort;
-    if (pref.order) app.settings.treeOrder = pref.order;
+    app.settings.treeSortIndex = { ...app.settings.treeSortIndex, ...pref };
     api.saveSettings(app.settings).catch(() => {});
-  } else {
-    writeTreePref();
   }
+  app.settings.treeSort = "type";
+  writeTreePref();
   // 字体库要在应用外观之前注册好 @font-face
   await loadFonts();
   applyTheme(app.settings.theme);
@@ -494,14 +509,34 @@ export async function updateLook(patch: Partial<Settings>) {
   }, 250);
 }
 
-/** 目录树的展开状态 / 排序方式：改了就攒一下落盘，下次启动沿用 */
+/** 目录树的展开状态 / 排序值：改了就攒一下落盘，下次启动沿用 */
 export function rememberTree(patch: {
   openDirs?: string[] | null;
   treeSort?: TreeSort;
-  treeOrder?: Record<string, string[]>;
+  treeSortIndex?: Record<string, number>;
 }) {
   Object.assign(app.settings, patch);
   persistTreePref();
+}
+
+/** 改名后把 sort 值的键跟着搬过去；离开原来的层（移动 / 删除）就丢掉，让它落到新位置末尾 */
+function remapTreeSortIndex(oldPath: string, newPath: string | null) {
+  const cur = app.settings.treeSortIndex ?? {};
+  if (newPath === oldPath) return;
+  let hit = false;
+  const next: Record<string, number> = {};
+  for (const [k, v] of Object.entries(cur)) {
+    if (k === oldPath) {
+      if (newPath) next[newPath] = v;
+      hit = true;
+    } else if (k.startsWith(`${oldPath}/`)) {
+      if (newPath) next[`${newPath}${k.slice(oldPath.length)}`] = v;
+      hit = true;
+    } else {
+      next[k] = v;
+    }
+  }
+  if (hit) rememberTree({ treeSortIndex: next });
 }
 
 export async function toggleTheme() {
@@ -1141,6 +1176,7 @@ export async function commitRename(path: string, raw: string) {
   try {
     const newPath = await api.renamePath(path, name);
     remapTabPaths(path, newPath);
+    remapTreeSortIndex(path, newPath);
     await refreshTree();
   } catch (e) {
     toast(String(e).replace(/^Error: /, ""));
@@ -1150,6 +1186,8 @@ export async function commitRename(path: string, raw: string) {
 export async function move(path: string, targetDir: string) {
   const newPath = await api.movePath(path, targetDir);
   remapTabPaths(path, newPath);
+  // 换了父目录，旧的 sort 值不再有意义，丢掉让它排到新位置末尾
+  remapTreeSortIndex(path, null);
   await refreshTree();
   toast("已移动");
 }
@@ -1167,6 +1205,7 @@ export async function remove(path: string) {
   const gone = await api.deletePath(path);
   closeTabsForPaths([path]);
   app.selected = "";
+  remapTreeSortIndex(path, null);
   await refreshTree();
   if (gone.length) {
     await refreshAttachments();
@@ -1190,6 +1229,7 @@ export async function removeMany(paths: string[]) {
   for (const p of paths) gone += (await api.deletePath(p)).length;
   closeTabsForPaths(paths);
   app.selected = "";
+  for (const p of paths) remapTreeSortIndex(p, null);
   await refreshTree();
   if (gone) {
     await refreshAttachments();

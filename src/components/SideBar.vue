@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import TreeItem from "./TreeItem.vue";
-import type { ApiClient, TreeNode, TreeSort } from "../lib/types";
+import type { ApiClient, TreeNode } from "../lib/types";
 import {
   app,
   askConfirm,
@@ -22,7 +22,6 @@ import {
   rememberTree,
   remove,
   removeMany,
-  refreshTree,
   rename,
   toast,
   toggleDocApi,
@@ -34,7 +33,6 @@ import { absPathOf, deleteApiClient, fsExists, listApiClients, newApiClient, ren
 import { copyText } from "../lib/clipboard";
 
 const openPaths = ref<string[]>([]);
-const sortMenu = ref(false);
 const selected = ref<string[]>([]);
 const ctx = reactive<{ node: TreeNode | null; x: number; y: number; reveal: boolean }>({
   node: null,
@@ -109,7 +107,6 @@ onBeforeUnmount(() => {
 /** 点到菜单以外的任何地方（左键、右键、滚轮按下）都收起菜单 */
 function onAway(ev: Event) {
   const t = ev.target as HTMLElement | null;
-  if (sortMenu.value && !t?.closest(".sort-wrap")) sortMenu.value = false;
   if (rootMenu.value && !t?.closest(".dropdown")) rootMenu.value = false;
   if (!ctx.node) return;
   if (t?.closest(".dropdown")) return;
@@ -235,7 +232,6 @@ function clearSel() {
 function openRootCtx(ev: MouseEvent) {
   ev.preventDefault();
   ctx.node = null;
-  sortMenu.value = false;
   // 贴边时把菜单夹回窗口里
   root.x = Math.min(ev.clientX, window.innerWidth - 190);
   root.y = Math.min(ev.clientY, window.innerHeight - 150);
@@ -385,6 +381,11 @@ function updateDropTarget() {
     const mode = dropEdgeAt(row, ptrDrag.y);
     if (!mode) return;
     const name = row.querySelector(".name")?.textContent?.trim() || nameOfPath(p);
+    // 文件夹和文件各自成组，跨组插位没有意义，直接不给落点
+    if (mode !== "move" && isDirPath(p) !== isDirPath(ptrDrag.src)) {
+      dragHint.value = "文件夹固定排在文件前面";
+      return;
+    }
     ptrDrag.mode = mode;
     ptrDrag.target = p;
     if (mode === "move") {
@@ -516,13 +517,15 @@ function onDragClick(ev: MouseEvent) {
   suppressClick = false;
 }
 
-/** 拖到树尾空白：排到当前这一层的最后，而不是移出文件夹 */
+/** 拖到树尾空白：排到当前这一层「同一组」的最后，而不是移出文件夹 */
 function appendToParent(src: string) {
   const parent = parentOf(src);
   const parentNode = parent ? findNode(treeSorted.value ?? app.tree!, parent) : treeSorted.value ?? app.tree;
-  const kids = parentNode?.children ?? [];
-  const last = kids[kids.length - 1];
-  if (last && last.path !== src) reorder(src, last.path, false);
+  if (!parentNode) return;
+  const self = findNode(parentNode, src);
+  const group = (parentNode.children ?? []).filter((c) => c.path !== src && c.isDir === !!self?.isDir);
+  const last = group[group.length - 1];
+  if (last) reorder(src, last.path, false);
 }
 
 function collapseAll() {
@@ -541,46 +544,40 @@ function expandAll() {
   openPaths.value = out;
 }
 
-/* ---------- 排序方式 ---------- */
+/* ---------- 排序：文件夹优先 + sort 值 ---------- */
+/* 菜单整个去掉了，规则只剩一条：文件夹永远在文件前面，
+   组内按 path 记的 sort 值从小到大排；没记过 sort 的（新建的、从外部放进来的）
+   按最大值处理，落在同组末尾并按名称排。拖动后整层重算 sort 值。 */
 
-const SORTS: { id: TreeSort; label: string }[] = [
-  { id: "name", label: "名称" },
-  { id: "type", label: "文件夹优先" },
-  { id: "mtime", label: "修改时间" },
-  { id: "usage", label: "使用频率" },
-  { id: "manual", label: "手动排序" },
-];
+const SORT_GAP = 1000;
 
-const sortMode = computed<TreeSort>(() => app.settings.treeSort || "name");
-const sortLabel = computed(() => SORTS.find((s) => s.id === sortMode.value)?.label ?? "名称");
-
-/** 把当前屏幕上看到的顺序拍一张快照，切到手动排序时原样保留 */
-function snapshotOrder(): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  const walk = (n: TreeNode) => {
-    if (n.children.length) out[n.path] = n.children.map((c) => c.path);
-    n.children.forEach(walk);
-  };
-  const root = treeSorted.value;
-  if (root) walk(root);
-  return out;
+function sortOf(path: string): number {
+  const v = app.settings.treeSortIndex?.[path];
+  return typeof v === "number" && Number.isFinite(v) ? v : Number.MAX_SAFE_INTEGER;
 }
 
-function setSort(id: TreeSort) {
-  sortMenu.value = false;
-  if (id === sortMode.value) return;
-  if (id === "manual") {
-    // 从「名称 / 时间 / 频率」切过来时，别把眼前这版顺序打乱
-    rememberTree({ treeSort: "manual", treeOrder: snapshotOrder() });
-    return;
-  }
-  // 「使用频率 / 修改时间」要看后端记的计数：先重新拉一次目录再排，
-  // 否则用的是启动时那份旧数，排出来跟没排一样
-  rememberTree({ treeSort: id });
-  if (id !== "name" && id !== "type") refreshTree().catch(() => {});
+function isDirPath(path: string): boolean {
+  return !!findNode(treeSorted.value ?? app.tree!, path)?.isDir;
 }
 
-/** 把 src 插到同一层的 target 前 / 后；拖动会自动切到手动排序 */
+/** 排一层：文件夹优先 → sort 升序 → 名称 */
+function sortLayer(kids: TreeNode[]): TreeNode[] {
+  return [...kids].sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    const d = sortOf(a.path) - sortOf(b.path);
+    if (d) return d;
+    return a.name.localeCompare(b.name, "zh");
+  });
+}
+
+const treeSorted = computed<TreeNode | null>(() => {
+  const root = app.tree;
+  if (!root) return null;
+  const walk = (n: TreeNode): TreeNode => ({ ...n, children: sortLayer(n.children.map(walk)) });
+  return walk(root);
+});
+
+/** 拖动排序：把 src 插到同层 target 前 / 后，再按新顺序整层重编 sort 值 */
 function reorder(src: string, target: string, before: boolean) {
   if (src === target) return;
   if (parentOf(src) !== parentOf(target)) {
@@ -590,64 +587,29 @@ function reorder(src: string, target: string, before: boolean) {
   const parent = parentOf(src);
   const parentNode = parent ? findNode(treeSorted.value ?? app.tree!, parent) : treeSorted.value;
   if (!parentNode) return;
-  const ids = parentNode.children.map((c) => c.path);
-  const from = ids.indexOf(src);
-  if (from < 0) return;
-  ids.splice(from, 1);
-  let to = ids.indexOf(target);
+  const moving = parentNode.children.find((c) => c.path === src);
+  const anchor = parentNode.children.find((c) => c.path === target);
+  if (!moving || !anchor) return;
+  if (moving.isDir !== anchor.isDir) {
+    toast("文件夹固定排在文件前面");
+    return;
+  }
+  const ids = parentNode.children.map((c) => c.path).filter((p) => p !== src);
+  const to = ids.indexOf(target);
   if (to < 0) return;
+  const group = new Map(parentNode.children.map((c) => [c.path, c.isDir] as const));
+  group.set(src, moving.isDir);
   ids.splice(before ? to : to + 1, 0, src);
-  const order = { ...(app.settings.treeOrder ?? {}), ...snapshotOrder(), [parent]: ids };
-  rememberTree({ treeOrder: order, treeSort: "manual" });
+
+  // 整层重编：文件夹、文件各自从 1 开始，间隔 1000，以后插中间也有余量
+  const index = { ...(app.settings.treeSortIndex ?? {}) };
+  let dirSeq = 0;
+  let fileSeq = 0;
+  for (const p of ids) {
+    index[p] = (group.get(p) ? ++dirSeq : ++fileSeq) * SORT_GAP;
+  }
+  rememberTree({ treeSortIndex: index });
 }
-
-/** 文件夹自己没有时间戳，取子树里最新的一篇 */
-function latestMtime(n: TreeNode): number {
-  let v = n.mtime || 0;
-  for (const c of n.children) v = Math.max(v, latestMtime(c));
-  return v;
-}
-
-/** 文件夹的「使用率」= 子树所有文档的打开次数之和 */
-function openWeight(n: TreeNode): number {
-  if (!n.isDir) return n.opens ?? 0;
-  return n.children.reduce((sum, c) => sum + openWeight(c), 0);
-}
-
-/** 按当前排序方式重排整棵树 */
-const treeSorted = computed<TreeNode | null>(() => {
-  const root = app.tree;
-  if (!root) return null;
-  const mode = sortMode.value;
-
-  const weight = (n: TreeNode) => (mode === "mtime" ? latestMtime(n) : openWeight(n));
-
-  const walk = (n: TreeNode): TreeNode => {
-    const kids = n.children.map(walk);
-    kids.sort((a, b) => {
-      if (mode === "manual") {
-        // 手动排序：父目录记过的顺序优先，没记过的（新文档 / 新文件夹）按名称落到后面
-        const order = app.settings.treeOrder?.[n.path] ?? [];
-        const ia = order.indexOf(a.path);
-        const ib = order.indexOf(b.path);
-        if (ia !== ib) {
-          if (ia < 0) return 1;
-          if (ib < 0) return -1;
-          return ia - ib;
-        }
-        return a.name.localeCompare(b.name, "zh");
-      }
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      if (mode !== "name" && mode !== "type") {
-        const d = weight(b) - weight(a);
-        if (d) return d;
-      }
-      return a.name.localeCompare(b.name, "zh");
-    });
-    return { ...n, children: kids };
-  };
-  return walk(root);
-});
 
 const flatDirs = computed(() => {
   const out: { path: string; name: string; depth: number }[] = [
@@ -770,11 +732,6 @@ const todayOnly = ref(false);
 
 /** 当前是不是「筛选视图」（今日 / 星标 / 标签 / 接口）——列表是扁平的，树操作要收起来 */
 const filtered = computed(() => todayOnly.value || starOnly.value || tagOnly.value || apiOnly.value);
-
-// 切进筛选视图时排序菜单跟着收起，回来时不会自己又弹出来
-watch(filtered, (on) => {
-  if (on) sortMenu.value = false;
-});
 
 /** 今天动过的文档（按修改时间倒序） */
 const todayDocs = computed(() => {
@@ -955,21 +912,6 @@ function fmtSeen(t: number) {
         <!-- 筛选视图（今日 / 星标 / 标签）下列表是扁平的，树相关的新建、展开、折叠都不适用，只留收起侧栏 -->
         <button v-if="!filtered" class="icon-btn" :title="`新建文档（${targetName}）`" @click="newDoc()"><Icon name="fileAdd" /></button>
         <button v-if="!filtered" class="icon-btn" :title="`新建文件夹（${targetName}）`" @click="newFolder()"><Icon name="folderAdd" /></button>
-        <div v-if="!filtered" class="sort-wrap">
-          <button class="icon-btn" :class="{ on: sortMenu }" :title="`排序：${sortLabel}`" @click.stop="sortMenu = !sortMenu">
-            <Icon name="sortAsc" />
-          </button>
-          <div v-if="sortMenu" class="sort-menu" @click.stop>
-            <div class="lbl">排序方式</div>
-            <button v-for="s in SORTS" :key="s.id" class="it" :class="{ on: s.id === sortMode }" @click="setSort(s.id)">
-              {{ s.label }}
-              <Icon v-if="s.id === sortMode" name="check" size="sm" />
-            </button>
-            <div class="lbl" style="border-top: 1px solid var(--line); margin-top: 4px; padding-top: 7px">
-              拖动行到另一项的上沿 / 下沿，也能直接排序
-            </div>
-          </div>
-        </div>
         <button v-if="!filtered" class="icon-btn" title="全部展开" @click="expandAll"><Icon name="expandAll" /></button>
         <button v-if="!filtered" class="icon-btn" title="全部折叠" @click="collapseAll"><Icon name="collapseAll" /></button>
         <button class="icon-btn" title="收起导航树" @click="togglePanel('sidebar')"><Icon name="panel" /></button>

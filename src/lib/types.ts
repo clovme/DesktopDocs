@@ -176,10 +176,15 @@ export interface Settings {
   hotkeyToggle: string;
   /** 导航树里展开着的文件夹；null / 缺省 = 还没记过 */
   openDirs?: string[] | null;
-  /** 导航树排序：name / mtime / usage / manual */
+  /** 旧版排序方式，已停用，只为读老配置保留 */
   treeSort: TreeSort;
-  /** 手动排序：父目录 path（空串为根）→ 子项 path 的顺序；没记过的目录按名称兜底 */
+  /** 旧版手动排序（父目录 → 子项顺序），已停用，启动时一次性迁到 treeSortIndex */
   treeOrder: Record<string, string[]>;
+  /**
+   * 导航树顺序：每一项 path → sort 值，越小越靠前。
+   * 文件夹始终排在文件前面；没记过的项按「最大值」处理，落在同组末尾。
+   */
+  treeSortIndex: Record<string, number>;
   /** 是否开启 API（开了才出现侧栏「接口」入口与标记入口） */
   apiEnabled: boolean;
   /** 语音朗读总开关；默认关闭，打开后编辑栏出现朗读按钮 */
