@@ -113,7 +113,9 @@
     ul,
     ol {
       margin: 0 0 var(--editor-gap);
-      padding-left: 2.1em;
+      /* 缩进固定成像素：33.6px = 2.1em（16px 字号），此时项目符号左缘正好压住
+         正文文字的左缘，条目文字在符号右边一格的固定距离上 */
+      padding-left: 33.6px;
     }
 
     li {
