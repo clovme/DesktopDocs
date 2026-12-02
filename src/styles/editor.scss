@@ -112,10 +112,11 @@
 
     ul,
     ol {
-      margin: 0 0 var(--editor-gap);
-      /* 缩进固定成像素：33.6px = 2.1em（16px 字号），此时项目符号左缘正好压住
-         正文文字的左缘，条目文字在符号右边一格的固定距离上 */
-      padding-left: 33.6px;
+      /* 用 margin 平移整个列表（不是用 padding 把条目文字推远）：符号跟着条目一起走，
+         符号与文字间距保持浏览器默认比例，14–22px 各档字号下都不会挤或越界。
+         25px 在 16px 字号下符号左缘贴着正文左缘，22px 时仍留有余量。 */
+      margin: 0 0 var(--editor-gap) 25px;
+      padding-left: var(--editor-gap);
     }
 
     li {
