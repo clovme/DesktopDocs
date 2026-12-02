@@ -1878,22 +1878,11 @@ textarea,
   padding: 34px 40px 120px;
 }
 
-/* 朗读中的那一段：底色靠伪元素往「上 / 下 / 右」各撑出一点，
-   文字盒子本身不动，所以高亮在段落间移动时不会跳动 */
+/* 朗读中的那一段：只留淡底色，不加内边距和竖条，免得文字跳动 / 花 */
 .tts-speaking {
-  position: relative;
-  isolation: isolate;
+  background: var(--brand-soft);
+  border-radius: 4px;
   transition: background 0.18s ease;
-
-  &::before {
-    content: "";
-    position: absolute;
-    inset: -4px -12px -4px 0;
-    z-index: -1;
-    background: var(--brand-soft);
-    border-radius: 6px;
-    pointer-events: none;
-  }
 }
 
 /* 朗读时整篇都能点：指一下就从那段接着读 */
