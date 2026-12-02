@@ -1154,7 +1154,7 @@ function fmtSeen(t: number) {
         <Icon name="pen" size="sm" />重命名
       </button>
       <button class="it" @click="startMove([ctx.node!.path])">
-        <Icon name="arrowRight" size="sm" />移动到…
+        <Icon name="move" size="sm" />移动到…
       </button>
       <button v-if="ctx.reveal" class="it" @click="revealPath(ctx.node!.path); closeCtx()">
         <Icon name="folder" size="sm" />在资源管理器中显示
