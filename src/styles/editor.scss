@@ -110,10 +110,18 @@
       }
     }
 
+    /* 列表文字要和段落同一条左缘：留白只取 editor-gap，项目符号挂在留白里；
+       嵌套列表再往里缩 1.5em，层级才看得出来 */
     ul,
     ol {
       margin: 0 0 var(--editor-gap);
-      padding-left: 1.5em;
+      padding-left: var(--editor-gap);
+      list-style-position: outside;
+
+      ul,
+      ol {
+        padding-left: 1.5em;
+      }
     }
 
     li {
@@ -135,7 +143,6 @@
         align-items: flex-start;
         gap: 8px;
         list-style: none;
-        margin-left: -1.35em;
       }
 
       .dd-check {
