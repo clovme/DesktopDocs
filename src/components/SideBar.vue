@@ -311,6 +311,11 @@ function startMove(paths: string[]) {
 function doMove(dir: string) {
   if (!moving.value) return;
   const list = [...moving.value];
+  // 自己搬到自己身上，或者搬进自己的子目录，都会把整棵树弄坏，直接拦掉
+  if (list.some((p) => dir === p || dir.startsWith(`${p}/`))) {
+    toast("不能移动到自己或自己的子文件夹里");
+    return;
+  }
   moving.value = null;
   withBusy(list.length > 1 ? `正在移动 ${list.length} 项…` : "正在移动…", () => Promise.all(list.map((p) => move(p, dir))))
     .then(() => {
@@ -616,14 +621,16 @@ function reorder(src: string, target: string, before: boolean) {
   rememberTree({ treeSortIndex: index });
 }
 
-/** 移动到… 的候选目录：跟导航树一个顺序（文件夹优先 + sort 值） */
+/** 移动到… 的候选目录：跟导航树一个顺序（文件夹优先 + sort 值）；正在移动的项及其子目录不列出来 */
 const flatDirs = computed(() => {
   const out: { path: string; name: string; depth: number }[] = [
     { path: "", name: "文档库根目录", depth: 0 },
   ];
+  const movingPaths = moving.value ?? [];
+  const blocked = (p: string) => movingPaths.some((m) => p === m || p.startsWith(`${m}/`));
   const walk = (n: TreeNode, depth: number) => {
     for (const c of n.children) {
-      if (!c.isDir) continue;
+      if (!c.isDir || blocked(c.path)) continue;
       out.push({ path: c.path, name: c.name, depth });
       walk(c, depth + 1);
     }
