@@ -2563,6 +2563,8 @@ impl Library {
     }
 
     /// 新附件：加密写盘 + 只记元信息，库体积不跟着图片涨
+    /// 只给测试用一条龙；正式路径走 reserve_attachment + 库外加密写盘 + commit_attachment
+    #[cfg(test)]
     pub fn add_attachment(&self, vault: &Path, name: &str, mime: &str, data: &[u8]) -> AttachRow {
         let id = self.unique_attach_id();
         let name = self.unique_attach_name(name);
