@@ -101,6 +101,20 @@ const ttsRate = computed({
 });
 let ttsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** 预加载段数：边读当前段，提前合成后面几段 */
+const TTS_PREFETCH_MAX = 8;
+const ttsPrefetch = computed({
+  get: () => Math.min(TTS_PREFETCH_MAX, Math.max(1, Number(app.settings.ttsPrefetch ?? 3))),
+  set: (v: number) => {
+    app.settings.ttsPrefetch = Math.min(TTS_PREFETCH_MAX, Math.max(1, Math.round(Number(v))));
+    if (ttsSaveTimer) clearTimeout(ttsSaveTimer);
+    ttsSaveTimer = setTimeout(() => {
+      ttsSaveTimer = null;
+      saveSettings(app.settings).catch(() => {});
+    }, 300);
+  },
+});
+
 const ttsTesting = ref(false);
 let testAudio: HTMLAudioElement | null = null;
 function stopTtsTest() {
@@ -1754,6 +1768,18 @@ async function openSub(path: string) {
                   <div class="ctl">
                     <input class="range" type="range" min="-50" max="500" step="10" v-model.number="ttsRate" />
                     <span class="range-val">{{ (1 + ttsRate / 100).toFixed(1) }}x</span>
+                  </div>
+                </div>
+
+                <div class="set-row">
+                  <div class="txt">
+                    <b>预加载</b>
+                    <span>读到第 N 段时，后台已经在合成后面这几段，接续播放不会卡；段数越多越顺，但同时连线的语音请求也越多，更容易被限流。</span>
+                  </div>
+                  <div class="ctl">
+                    <select class="select" v-model.number="ttsPrefetch">
+                      <option v-for="n in TTS_PREFETCH_MAX" :key="n" :value="n">{{ n }} 段</option>
+                    </select>
                   </div>
                 </div>
 

@@ -113,6 +113,8 @@ pub struct Settings {
     pub tts_voice: String,
     /// 朗读语速，百分比：-50 ~ +100
     pub tts_rate: i32,
+    /// 朗读预加载：边读当前段，提前合成后面多少段（1 ~ 8）
+    pub tts_prefetch: u32,
     /// 全文索引总开关：关掉后不再建索引，搜索直接返回空结果
     pub search_index_enabled: bool,
     /// 附件预览：音频扩展名（小写、不带点）
@@ -311,6 +313,7 @@ impl Default for Settings {
             tts_enabled: false,
             tts_voice: "zh-CN-XiaoxiaoNeural".into(),
             tts_rate: 0,
+            tts_prefetch: 3,
             search_index_enabled: true,
             preview_audio_ext: default_preview_audio_ext(),
             preview_video_ext: default_preview_video_ext(),

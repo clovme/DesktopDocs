@@ -193,6 +193,8 @@ export interface Settings {
   ttsVoice: string;
   /** 朗读语速，百分比 -50 ~ 100 */
   ttsRate: number;
+  /** 朗读预加载：提前合成后面多少段（1 ~ 8），默认 3 */
+  ttsPrefetch: number;
   /** 全文索引总开关；默认开启，关掉后不再建索引、搜索返回空 */
   searchIndexEnabled: boolean;
   /** 附件预览：音频扩展名（小写、不带点） */

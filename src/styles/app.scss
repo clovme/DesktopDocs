@@ -1886,6 +1886,28 @@ textarea,
   transition: background 0.18s ease;
 }
 
+/* 朗读时整篇都能点：指一下就从那段接着读 */
+.paper.tts-live {
+  p,
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  li,
+  blockquote,
+  td,
+  th {
+    cursor: pointer;
+
+    &:hover {
+      background: var(--panel-2);
+      border-radius: 4px;
+    }
+  }
+}
+
 /* 源码视图：同一块纸面位置，换成可编辑的 Markdown 原文 */
 .src-pane {
   max-width: min(calc(var(--paper-w) + 80px), 100%);

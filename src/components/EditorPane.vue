@@ -99,6 +99,7 @@ function followSpeech(pos: number) {
 function stopReading() {
   ttsRun += 1;
   el.highlightSpeech(null);
+  speakingPieces = [];
   if (ttsAudio) {
     const audio = ttsAudio;
     ttsAudio = null;
@@ -115,46 +116,52 @@ function stopReading() {
   reading.value = false;
 }
 
-async function toggleRead() {
-  if (ttsBusy.value || reading.value) {
-    stopReading();
-    return;
-  }
-  const tab = activeTab.value;
-  if (!tab) return;
+/** 当前这轮朗读的分段（点击某段跳读时按 pos 反查序号） */
+let speakingPieces: Piece[] = [];
+
+/** 预加载窗口：边读第 N 段，后面这几段同时在合成 */
+function prefetchSpan(): number {
+  const n = Number(app.settings.ttsPrefetch ?? 3);
+  return Math.min(8, Math.max(1, Math.round(n)));
+}
+
+async function playPieces(pieces: Piece[], start: number, chars: number) {
   const run = ++ttsRun;
   const voice = app.settings.ttsVoice;
   const rate = app.settings.ttsRate ?? 0;
-  ttsBusy.value = true;
+  const span = prefetchSpan();
+  speakingPieces = pieces;
+
+  const pending: Array<Promise<{ path: string; chars: number; cached: boolean; playbackRate: number }> | undefined> = [];
+  const prefetch = (index: number) => {
+    if (index < 0 || index >= pieces.length || pending[index]) return;
+    const task = api.ttsSynthesizePiece(pieces[index].text, voice, rate);
+    // 停止后未消费的预取可能失败；这里先兜住，避免未处理 rejection。
+    task.catch(() => {});
+    pending[index] = task;
+  };
+  /** 把 start 之后的 span 段排进流水线 */
+  const fill = (from: number) => {
+    for (let k = from; k < from + span; k++) prefetch(k);
+  };
+
+  // 先把要播的这段挂上，再填后面的窗口，保证它排在最前面
+  prefetch(start);
+  fill(start + 1);
+
   try {
-    // 按文档里的「段」朗读：一段一个 mp3，播到哪段就高亮哪段。
-    // 源码模式 / 没有编辑器时退回按字符切片的旧路径（不带高亮）。
-    let pieces = speechPieces();
-    let chars = pieces.reduce((n, p) => n + p.text.length, 0);
-    if (!pieces.length) {
-      const prepared = await api.ttsSegments(tab.content);
-      if (run !== ttsRun) return;
-      pieces = prepared.segments.map((t) => ({ pos: -1, text: t }));
-      chars = prepared.chars;
-    }
-    if (!pieces.length) throw new Error("这篇文档没有可朗读的文字");
-
-    const pending: Array<Promise<{ path: string; chars: number; cached: boolean; playbackRate: number }> | undefined> = [];
-    const prefetch = (index: number) => {
-      if (index >= pieces.length || pending[index]) return;
-      const task = api.ttsSynthesizePiece(pieces[index].text, voice, rate);
-      // 停止后未消费的预取可能失败；这里先兜住，避免未处理 rejection。
-      task.catch(() => {});
-      pending[index] = task;
-    };
-    // 首段先单独合成，尽量缩短第一声等待；等它开始播放再预取下一段。
-    prefetch(0);
-
-    for (let i = 0; i < pieces.length; i++) {
-      const out = await pending[i]!;
+    for (let i = start; i < pieces.length; i++) {
+      let out: { path: string; chars: number; cached: boolean; playbackRate: number };
+      try {
+        out = await pending[i]!;
+      } catch (e) {
+        // 预取的那次失败（限流 / 网络抖动）：这一段当场再来一次，别整轮掐断
+        pending[i] = undefined;
+        if (run !== ttsRun) return;
+        out = await api.ttsSynthesizePiece(pieces[i].text, voice, rate);
+      }
       pending[i] = undefined;
       if (run !== ttsRun) return;
-      prefetch(i + 1);
 
       const audio = new Audio(api.fileUrl(out.path));
       audio.defaultPlaybackRate = out.playbackRate;
@@ -170,12 +177,14 @@ async function toggleRead() {
         audio.pause();
         return;
       }
-      const first = i === 0;
+      // 这一段已经在放了，把窗口往后顺延
+      fill(i + 1);
+
       reading.value = true;
       ttsBusy.value = false;
       followSpeech(pieces[i].pos);
-      if (first) {
-        toast(`正在朗读 · ${chars} 字符 · ${pieces.length} 段，边合成边播`);
+      if (i === start) {
+        toast(`正在朗读 · ${chars} 字符 · ${pieces.length} 段，提前合成 ${span} 段`);
       }
 
       await new Promise<void>((resolve, reject) => {
@@ -201,6 +210,7 @@ async function toggleRead() {
       ttsResolve = null;
       reading.value = false;
       ttsBusy.value = false;
+      speakingPieces = [];
       el.highlightSpeech(null);
     }
   } catch (e: any) {
@@ -209,6 +219,70 @@ async function toggleRead() {
       toast(`朗读失败：${e?.message ?? e}`);
     }
   }
+}
+
+async function toggleRead() {
+  if (ttsBusy.value || reading.value) {
+    stopReading();
+    return;
+  }
+  const tab = activeTab.value;
+  if (!tab) return;
+  const stamp = ttsRun;
+  ttsBusy.value = true;
+  try {
+    // 按文档里的「段」朗读：一段一个 mp3，播到哪段就高亮哪段。
+    // 源码模式 / 没有编辑器时退回按字符切片的旧路径（不带高亮）。
+    let pieces = speechPieces();
+    let chars = pieces.reduce((n, p) => n + p.text.length, 0);
+    if (!pieces.length) {
+      const prepared = await api.ttsSegments(tab.content);
+      if (stamp !== ttsRun) return;
+      pieces = prepared.segments.map((t) => ({ pos: -1, text: t }));
+      chars = prepared.chars;
+    }
+    if (!pieces.length) throw new Error("这篇文档没有可朗读的文字");
+    await playPieces(pieces, 0, chars);
+  } catch (e: any) {
+    stopReading();
+    toast(`朗读失败：${e?.message ?? e}`);
+  }
+}
+
+/** 朗读中点某一段：从这一段重新开始 */
+function restartFrom(pos: number) {
+  const index = speakingPieces.findIndex((p) => p.pos === pos);
+  if (index < 0) return;
+  const pieces = speakingPieces;
+  const chars = pieces.reduce((n, p) => n + p.text.length, 0);
+  stopReading();
+  void playPieces(pieces, index, chars);
+  toast(`从第 ${index + 1} 段接着读`);
+}
+
+/** 朗读中的段落都可点：命中哪段就从哪段起读 */
+function onEditorClick(e: MouseEvent) {
+  if (!reading.value) return;
+  const view = el.getView();
+  if (!view) return;
+  const target = e.target as HTMLElement | null;
+  const node = target?.closest?.("p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,pre") as HTMLElement | null;
+  if (!node) return;
+  let pos = -1;
+  try {
+    pos = view.posAtDOM(node, 0);
+  } catch {
+    return;
+  }
+  let blockPos = -1;
+  try {
+    const $pos = view.state.doc.resolve(pos);
+    if ($pos.parent.isTextblock) blockPos = $pos.depth > 0 ? $pos.before($pos.depth) : 0;
+  } catch {
+    return;
+  }
+  if (blockPos < 0) return;
+  restartFrom(blockPos);
 }
 
 watch(() => activeTab.value?.path, stopReading);
@@ -1478,7 +1552,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-else-if="activeTab" class="paper">
+      <div v-else-if="activeTab" class="paper" :class="{ 'tts-live': reading }" @click="onEditorClick">
         <MilkdownEditor
           :markdown="toEditorMd(activeTab.content)"
           :doc-path="activeTab.path"
