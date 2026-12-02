@@ -16,6 +16,8 @@
     outline: none;
     caret-color: var(--brand);
     word-break: break-word;
+    /* 各块自己带了 padding-left，这里整体左移同样的量，正文起始位置不变 */
+    margin-left: calc(0px - var(--editor-gap));
 
     h1 {
       font-size: 1.8em;
@@ -53,6 +55,29 @@
       & + p {
         margin-top: 0;
       }
+    }
+
+    /* 左侧留白放在「块自身」上：朗读高亮时底色才有呼吸感。
+       所有同级块都加同一份，标题 / 列表 / 引用 / 代码块才不会看起来被缩进。
+       整列的左移由下面的 margin-left 抵消，文字位置和以前完全一致。 */
+    > p,
+    > h1,
+    > h2,
+    > h3,
+    > h4,
+    > h5,
+    > h6,
+    > ul,
+    > ol,
+    > blockquote,
+    > pre,
+    > table,
+    > hr {
+      padding-left: var(--editor-gap);
+    }
+
+    > * {
+      box-sizing: border-box;
     }
 
     /* Milkdown 把 Markdown 的单换行解析成 inline hardbreak（span 包一个空格），
