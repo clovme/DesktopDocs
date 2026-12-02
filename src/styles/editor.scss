@@ -57,25 +57,6 @@
       }
     }
 
-    /* 左侧留白放在「块自身」上：朗读高亮时底色才有呼吸感。
-       所有同级块都加同一份，标题 / 列表 / 引用 / 代码块才不会看起来被缩进。
-       整列的左移由下面的 margin-left 抵消，文字位置和以前完全一致。 */
-    > p,
-    > h1,
-    > h2,
-    > h3,
-    > h4,
-    > h5,
-    > h6,
-    > ul,
-    > ol,
-    > blockquote,
-    > pre,
-    > table,
-    > hr {
-      padding-left: var(--editor-gap);
-    }
-
     > * {
       box-sizing: border-box;
     }
@@ -115,8 +96,8 @@
       /* 用 margin 平移整个列表（不是用 padding 把条目文字推远）：符号跟着条目一起走，
          符号与文字间距保持浏览器默认比例，14–22px 各档字号下都不会挤或越界。
          25px 在 16px 字号下符号左缘贴着正文左缘，22px 时仍留有余量。 */
-      margin: 0 0 var(--editor-gap) 25px;
-      padding-left: var(--editor-gap);
+      margin: 0 0 var(--editor-gap);
+      //padding-left: var(--editor-gap);
     }
 
     li {
