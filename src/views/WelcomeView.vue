@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
 import {
+  adoptVaultSettings,
   app,
   chooseOnboardVault,
   completeOnboarding,
@@ -187,6 +188,9 @@ async function startClone() {
   try {
     await api.gitClone(remote.value.trim(), vault.value);
     cloned.value = true;
+    // 快照里的设置（排序、外观、朗读、备份策略）先读回来，再往下走，
+    // 否则下一步保存设置时会把它覆盖成默认
+    await adoptVaultSettings(vault.value);
     app.settings.dataLocation = loc.value;
     app.settings.gitEnabled = true;
     app.settings.gitRemote = remote.value.trim();

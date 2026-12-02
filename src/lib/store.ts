@@ -302,9 +302,11 @@ export async function boot() {
     app.settings.treeSortIndex = { ...legacy, ...app.settings.treeSortIndex };
     app.settings.treeOrder = {};
   }
+  // 排序跟着库走（设置文件在库目录里，会一起进备份）：库里有记录就以它为准，
+  // 只有库里完全没有排序记录（重装 / 配置被重置）时，才用本机副本兜底。
   const pref = readTreePref();
-  if (pref) {
-    app.settings.treeSortIndex = { ...app.settings.treeSortIndex, ...pref };
+  if (pref && !Object.keys(app.settings.treeSortIndex).length) {
+    app.settings.treeSortIndex = pref;
     api.saveSettings(app.settings).catch(() => {});
   }
   app.settings.treeSort = "type";
@@ -1635,6 +1637,31 @@ export async function forgetDevicePassword() {
 
 /* --------------------------- 引导 / 进入 / 锁定 --------------------------- */
 
+/**
+ * 克隆完一个已有仓库后，先把库里那份设置读回来。
+ *
+ * 设置文件（`.desktopdocs/desktopdocs.cfg`）跟着库一起进备份，所以快照里就带着上次的
+ * 排序、外观、朗读、备份策略。以前克隆完直接沿用内存里的默认设置，一保存就把快照
+ * 那份覆盖成默认——排序退回拼音序，配置也得重设一遍。这里改成：库里的为准，
+ * 只保留必须由本机重新决定的几项（数据文件夹、引导是否走完）。
+ */
+export async function adoptVaultSettings(dir: string, patch: Partial<Settings> = {}) {
+  const snap = await api.loadSettings().catch(() => null);
+  if (!snap) return;
+  app.settings = {
+    ...snap,
+    ...patch,
+    vaultPath: dir,
+    recentVaults: [dir, ...(snap.recentVaults ?? []).filter((v) => v !== dir)].slice(0, 5),
+    onboarded: false,
+  };
+  app.settings.treeSortIndex = readIndexMap(app.settings.treeSortIndex);
+  // 本机副本也换成库里的顺序，免得下次启动又被旧副本顶回去
+  writeTreePref();
+  applyTheme(app.settings.theme);
+  applyAppearance();
+}
+
 /** 首次配置：先记住数据文件夹，再判断这个文件夹里的库是什么状态 */
 export async function chooseOnboardVault(dir: string) {
   app.settings.vaultPath = dir;
@@ -1790,6 +1817,9 @@ export async function snapshotNow(): Promise<void> {
   if (app.git.busy) return;
   app.git.busy = true;
   try {
+    // 快照会把 `.desktopdocs/desktopdocs.cfg` 一起提交（排序、外观等配置都在里面），
+    // 所以先把还压在 400ms 防抖里的设置落盘，别让这一份快照少带东西
+    await api.saveSettings(app.settings).catch(() => {});
     const o = await api.gitSnapshotNow();
     app.git.lastOk = o.ok;
     app.git.lastMsg = o.message;
