@@ -378,12 +378,17 @@ function updateDropTarget() {
       dragHint.value = "";
       return;
     }
-    const mode = dropEdgeAt(row, ptrDrag.y);
-    if (!mode) return;
     const name = row.querySelector(".name")?.textContent?.trim() || nameOfPath(p);
-    // 文件夹和文件各自成组，跨组插位没有意义，直接不给落点
-    if (mode !== "move" && isDirPath(p) !== isDirPath(ptrDrag.src)) {
-      dragHint.value = "文件夹固定排在文件前面";
+    const srcIsDir = isDirPath(ptrDrag.src);
+    const dstIsDir = isDirPath(p);
+    let mode = dropEdgeAt(row, ptrDrag.y);
+    if (!mode) return;
+    if (dstIsDir && !srcIsDir) {
+      // 文件拖到文件夹上：整行都是「移入」，别为了排序把落点判定弄窄
+      mode = "move";
+    } else if (!dstIsDir && srcIsDir) {
+      // 文件夹插到文件前后没有意义（分组是固定的），这里不给落点
+      dragHint.value = "文件夹固定排在文件前面，换个位置放下";
       return;
     }
     ptrDrag.mode = mode;
@@ -611,6 +616,7 @@ function reorder(src: string, target: string, before: boolean) {
   rememberTree({ treeSortIndex: index });
 }
 
+/** 移动到… 的候选目录：跟导航树一个顺序（文件夹优先 + sort 值） */
 const flatDirs = computed(() => {
   const out: { path: string; name: string; depth: number }[] = [
     { path: "", name: "文档库根目录", depth: 0 },
@@ -622,7 +628,8 @@ const flatDirs = computed(() => {
       walk(c, depth + 1);
     }
   };
-  if (app.tree) walk(app.tree, 1);
+  const root = treeSorted.value ?? app.tree;
+  if (root) walk(root, 1);
   return out;
 });
 
