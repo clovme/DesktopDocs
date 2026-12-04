@@ -924,10 +924,11 @@ export async function setShotHotkey(accel: string): Promise<boolean> {
   return invoke<boolean>("set_shot_hotkey", { accel });
 }
 
-/** 开一轮截图：region = 框选，full = 光标所在屏整屏 */
+/** 开一轮截图：region = 框选，full = 光标所在屏整屏。
+ *  实现在 crates/tauri-plugin-shot，命令名带插件前缀。 */
 export async function startShot(mode: "region" | "full" = "region"): Promise<void> {
   if (!isTauri) return;
-  await invoke("shot_start", { mode });
+  await invoke("plugin:shot|start", { mode });
 }
 
 /** 托盘图标显示 / 隐藏；浏览器演示里当成成功 */

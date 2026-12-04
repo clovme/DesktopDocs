@@ -3,7 +3,7 @@
 把一座 Markdown 文档库装进桌面的小工具：多层级目录、所见即所得编辑、附件统一管理、明暗双主题。
 
 技术栈：Tauri 2 + Vue 3 + TypeScript + Vite + Milkdown，样式使用 SCSS。
-桌面能力：`tauri-plugin-dialog`、`tauri-plugin-clipboard-manager`、`tauri-plugin-single-instance`、`tauri-plugin-window-state`、`tauri-plugin-prevent-default`、`window-shadows-v2`，数据层为 `rusqlite`（bundled），截图抓屏用 `xcap` + 少量 Win32（`EnumWindows` / DWM）。
+桌面能力：`tauri-plugin-dialog`、`tauri-plugin-clipboard-manager`、`tauri-plugin-single-instance`、`tauri-plugin-window-state`、`tauri-plugin-prevent-default`、`window-shadows-v2`，数据层为 `rusqlite`（bundled），截图抓屏用自研插件 `tauri-plugin-shot`（`xcap` + 少量 Win32：`EnumWindows` / DWM）。
 
 ## 开发运行
 
@@ -162,8 +162,9 @@ pnpm tauri:build       # 加密版打包 → 只出 nsis（tauri.conf.json 的 b
 - **快捷键可改**：默认 `Alt+A`，设置 › 通用 ›「后台与快捷键」里点方框直接按键录制。它和显示/隐藏键一起注册，改任意一条都不会把另一条顶掉
 - **另外两个入口**：托盘右键「截图 / 全屏截图」，编辑器工具条上的相机按钮
 - 抓屏用 `xcap`（发布版单次抓屏 30–50 ms），标注层是自绘 Canvas，Win32 原生代码只用在上面的窗口感知和 DWM 开关；从按键到覆盖层可见实测约 1 秒（含抓屏 + 首帧 + 冻结帧解码）
+- **本体是独立插件**：整套冻结帧覆盖层住在 [`crates/tauri-plugin-shot/`](crates/tauri-plugin-shot/README.md)，覆盖层页面（Vue 单文件 HTML）也内嵌在插件里，宿主只留快捷键、托盘、设置项和「插入文档」的落点。别的 Tauri 项目想用截图，把这个目录拷走、加一条 `.plugin(tauri_plugin_shot::init())` 和两份 capability 即可
 
-细节、自测记录和已知限制见 [`docs/截图功能-实现与自测.md`](docs/截图功能-实现与自测.md)。
+细节、自测记录和已知限制见 [`docs/截图功能-实现与自测.md`](docs/截图功能-实现与自测.md)；插件怎么拆的、怎么搬到别的项目见 [`docs/截图插件-封装与接入.md`](docs/截图插件-封装与接入.md)。
 
 ## 快捷键
 
@@ -232,10 +233,12 @@ src/
   shot/         截图覆盖层：main.ts / api.ts / ShotOverlay.vue（框选 + 九种标注）/ shot.scss
   lib/          types.ts / api.ts（Tauri + 浏览器双后端）/ store.ts / editor.ts（编辑器总线）/ clipboard.ts / images.ts（docimg 地址转换）/ fonts.ts（字体库与 appfont 地址）
   styles/       _tokens.scss / _mixins.scss / base.scss / app.scss / editor.scss / views.scss
-shot.html      截图覆盖层的第二个 Vite 入口
-src-tauri/      lib.rs（命令层）/ db.rs（SQLite 元数据、加密落盘、导出）/ docfile.rs（NanoID、salt、AES-256-GCM、原子写）/ shot.rs（抓屏、覆盖窗、光标下窗口、剪贴板、插入暂存）+ 单例 / 窗口状态 / 剪贴板 / shot 与 docimg 与 appfont 协议 / 防默认行为 / 窗口阴影
+shot.html      截图覆盖层的第二个 Vite 入口（dev 下插件直接连它，改样式有 HMR）
+src-tauri/      lib.rs（命令层）/ db.rs（SQLite 元数据、加密落盘、导出）/ docfile.rs（NanoID、salt、AES-256-GCM、原子写）+ 单例 / 窗口状态 / 剪贴板 / docimg 与 appfont 协议 / 防默认行为 / 窗口阴影
 src-tauri/fonts/  内置字体库：fonts.json、woff2、OFL.txt
-scripts/        subset-fonts.py（字体子集化，GBK 全字转 woff2）
-docs/           截图功能-实现与自测.md（任务 / 自测记录 / 已知限制）
+src-tauri/capabilities/  default.json（主窗口）/ shot.json（截图覆盖层窗口）
+crates/tauri-plugin-shot/  截图插件：抓屏、覆盖窗、光标下窗口、剪贴板、插入暂存、内嵌覆盖层页面
+scripts/        subset-fonts.py（字体子集化，GBK 全字转 woff2）/ build-shot-overlay.mjs（把覆盖层压成单文件 HTML）
+docs/           截图功能-实现与自测.md（任务 / 自测记录 / 已知限制）、截图插件-封装与接入.md（插件设计 / 搬迁步骤）
 design/         ui-concept.html（设计稿）、icon.svg（应用图标源）、preview/（界面预览）
 ```

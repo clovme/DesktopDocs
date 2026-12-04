@@ -49,8 +49,9 @@ windows-sys = { version = "0.60", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Dwm",
 ] }
-# 截图：跨平台抓屏（Windows 走 GDI/PrintWindow，可选 wgc 特性切到 Windows Graphics Capture）
-xcap = "0.9"
+# 截图：整套冻结帧覆盖层已抽成独立插件（crates/tauri-plugin-shot），
+# 以后别的项目要截图，把这个目录一起拷走就行
+tauri-plugin-shot = { path = "../crates/tauri-plugin-shot" }
 # 语音朗读：直连微软 Edge Read Aloud 的 WebSocket，不依赖 Python / Node
 tungstenite = { version = "0.26", features = ["native-tls"] }
 

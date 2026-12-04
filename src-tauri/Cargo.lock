@@ -23,11 +23,11 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-prevent-default",
+ "tauri-plugin-shot",
  "tauri-plugin-single-instance",
  "tungstenite",
  "window-shadows-v2",
  "windows-sys 0.60.2",
- "xcap",
  "zeroize",
 ]
 
@@ -5076,6 +5076,21 @@ dependencies = [
  "thiserror 2.0.21",
  "webview2-com",
  "windows",
+]
+
+[[package]]
+name = "tauri-plugin-shot"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "tauri-plugin-clipboard-manager",
+ "windows-sys 0.60.2",
+ "xcap",
 ]
 
 [[package]]

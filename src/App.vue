@@ -41,9 +41,9 @@ const palette = ref(false);
 const savedAt = ref("刚刚");
 
 /**
- * 截图覆盖层把「插入文档」这条交给了后端：Rust 落一个临时 PNG，
- * 再把路径推过来。这里走和拖文件一样的 import_attachments，
- * 截图自然变成加密附件、docimg 渲染，不另开一条落盘通道。
+ * 截图覆盖层把「插入文档」这条交给了插件：插件落一个临时 PNG，
+ * 再 emit `shot:committed`（crates/tauri-plugin-shot）。这里走和拖文件一样的
+ * import_attachments，截图自然变成加密附件、docimg 渲染，不另开一条落盘通道。
  */
 async function onShotInsert(e: { payload: { path: string; name: string | null } }) {
   try {
@@ -262,8 +262,8 @@ onMounted(async () => {
       "attachment-transfer",
       (e) => applyAttachmentTransfer(e.payload)
     );
-    // 截图选了「插入文档」：后端把临时文件路径推过来，这里接着走附件导入
-    listen<{ path: string; name: string | null }>("shot-insert", onShotInsert);
+    // 截图选了「插入文档」：插件把临时文件路径 emit 过来，这里接着走附件导入
+    listen<{ path: string; name: string | null }>("shot:committed", onShotInsert);
   }
 });
 

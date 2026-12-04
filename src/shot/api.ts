@@ -1,4 +1,5 @@
-// 截图覆盖层与后端之间的窄接口：只这几个命令，别的都不碰
+// 截图覆盖层与后端之间的窄接口：只这几个命令，别的都不碰。
+// 后端是 crates/tauri-plugin-shot（Tauri 插件），所以全走 plugin:shot|*。
 import { invoke } from "@tauri-apps/api/core";
 
 export interface ShotMonitor {
@@ -40,18 +41,24 @@ export interface ShotDone {
   path: string | null;
 }
 
-export const shotInfo = (label: string) => invoke<ShotPage>("shot_info", { label });
+export const shotInfo = (label: string) => invoke<ShotPage>("plugin:shot|info", { label });
 
-export const shotReady = (label: string) => invoke<void>("shot_ready", { label });
+export const shotReady = (label: string) => invoke<void>("plugin:shot|ready", { label });
 
 export const shotWindowAt = (x: number, y: number) =>
-  invoke<ShotHit | null>("shot_window_at", { x, y });
+  invoke<ShotHit | null>("plugin:shot|window_at", { x, y });
 
 export const shotCommit = (
   png: string,
   action: "copy" | "save" | "insert",
   dest?: string | null,
   name?: string | null,
-) => invoke<ShotDone>("shot_commit", { png, action, dest: dest ?? null, name: name ?? null });
+) =>
+  invoke<ShotDone>("plugin:shot|commit", {
+    png,
+    action,
+    dest: dest ?? null,
+    name: name ?? null,
+  });
 
-export const shotCancel = () => invoke<void>("shot_cancel");
+export const shotCancel = () => invoke<void>("plugin:shot|cancel");

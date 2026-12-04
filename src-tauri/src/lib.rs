@@ -13,7 +13,6 @@ mod docfile;
 mod export;
 mod git;
 mod settings_store;
-mod shot;
 mod tts;
 
 use std::fs;
@@ -962,6 +961,8 @@ fn load_settings(app: AppHandle) -> Settings {
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     write_settings(&app, &settings)?;
+    // 截图默认去向跟着走，覆盖层回车行为才和设置页一致
+    tauri_plugin_shot::set_default_action(&settings.shot_default_action);
     // 接口开关变了就同步 api.json（开了写、关了删）
     api::sync_state(&app);
     Ok(())
@@ -3044,7 +3045,7 @@ pub fn run() {
                             .map(|sc| &sc == shortcut)
                             .unwrap_or(false);
                         if is_shot {
-                            let _ = shot::start(app, "region");
+                            let _ = tauri_plugin_shot::start(app, "region");
                         } else {
                             toggle_main(app);
                         }
@@ -3056,6 +3057,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // 截图：冻结帧覆盖层 + 整窗吸附都在插件里（crates/tauri-plugin-shot），
+        // 宿主只留入口（快捷键 / 托盘 / 设置项）和「插入文档」的落点。
+        .plugin(tauri_plugin_shot::init())
         // 字体直连：@font-face 的 src 走 http://appfont.localhost/<file>.woff2
         .register_uri_scheme_protocol("appfont", |ctx, req| {
             let dir = fonts_dir(ctx.app_handle());
@@ -3093,23 +3097,6 @@ pub fn run() {
                     .header("Content-Type", "text/plain; charset=utf-8")
                     .header("Access-Control-Allow-Origin", "*")
                     .body(b"font not found".to_vec())
-                    .unwrap(),
-            }
-        })
-        // 截图冻结帧：http://shot.localhost/mon-<i>.png，只放当前这一轮的抓屏结果
-        .register_uri_scheme_protocol("shot", |_ctx, req| {
-            match shot::frame_bytes(req.uri().path().trim_start_matches('/')) {
-                Some(bytes) => tauri::http::Response::builder()
-                    .header("Content-Type", "image/png")
-                    // 覆盖层要把这张图读进 canvas 做马赛克和合成，跨源就得放行
-                    .header("Access-Control-Allow-Origin", "*")
-                    .header("Cache-Control", "no-store")
-                    .body(bytes)
-                    .unwrap(),
-                None => tauri::http::Response::builder()
-                    .status(404)
-                    .header("Content-Type", "text/plain; charset=utf-8")
-                    .body(b"frame not found".to_vec())
                     .unwrap(),
             }
         })
@@ -3303,10 +3290,10 @@ pub fn run() {
                         "show" => show_main(app),
                         "hide" => hide_main(app),
                         "shot" => {
-                            let _ = shot::start(app, "region");
+                            let _ = tauri_plugin_shot::start(app, "region");
                         }
                         "shot_full" => {
-                            let _ = shot::start(app, "full");
+                            let _ = tauri_plugin_shot::start(app, "full");
                         }
                         "quit" => {
                             save_window_state(app);
@@ -3336,6 +3323,10 @@ pub fn run() {
                     }
                 }
             }
+
+            // ---- 截图插件：告诉它藏谁、回车默认去哪 ----
+            tauri_plugin_shot::set_main_window("main");
+            tauri_plugin_shot::set_default_action(&startup_settings.shot_default_action);
 
             // ---- 全局快捷键：读设置里的组合，启动即注册 ----
             if let Err(e) = register_hotkeys(
@@ -3606,12 +3597,6 @@ pub fn run() {
             open_path,
             set_toggle_hotkey,
             set_shot_hotkey,
-            shot::shot_start,
-            shot::shot_info,
-            shot::shot_ready,
-            shot::shot_window_at,
-            shot::shot_commit,
-            shot::shot_cancel,
             set_tray_icon_visible,
             autostart_enabled,
             set_autostart

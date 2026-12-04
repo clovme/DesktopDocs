@@ -1,0 +1,15 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+截图插件的默认权限：起一轮截图、覆盖层取页面数据、上报就绪、按坐标查光标下窗口、提交或取消。
+覆盖层窗口（宿主里按窗口标签授权）需要这一组；宿主主窗口只需要 allow-start。
+"""
+permissions = [
+  "allow-start",
+  "allow-info",
+  "allow-ready",
+  "allow-window-at",
+  "allow-commit",
+  "allow-cancel",
+]
