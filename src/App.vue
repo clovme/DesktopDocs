@@ -24,11 +24,14 @@ import {
   copyDocText,
   exportJob,
   importDocs,
+  insertAttachmentIntoActiveDoc,
   lockNow,
   newDoc,
   openSettings,
+  refreshAttachments,
   saveActive,
   saveAll,
+  toast,
   togglePanel,
   touchActivity,
   transferJob,
@@ -36,6 +39,24 @@ import {
 
 const palette = ref(false);
 const savedAt = ref("刚刚");
+
+/**
+ * 截图覆盖层把「插入文档」这条交给了后端：Rust 落一个临时 PNG，
+ * 再把路径推过来。这里走和拖文件一样的 import_attachments，
+ * 截图自然变成加密附件、docimg 渲染，不另开一条落盘通道。
+ */
+async function onShotInsert(e: { payload: { path: string; name: string | null } }) {
+  try {
+    const added = await api.importAttachments([e.payload.path]);
+    await refreshAttachments();
+    const a = added[0];
+    if (!a?.id) throw new Error("没有导入成功");
+    if (app.view !== "workspace") app.view = "workspace";
+    await insertAttachmentIntoActiveDoc(a);
+  } catch (err: any) {
+    toast(`截图插入失败：${err?.message ?? err}`);
+  }
+}
 
 /* ---------------- 左右面板宽度（拖动分界线改变，双击复位） ---------------- */
 
@@ -241,6 +262,8 @@ onMounted(async () => {
       "attachment-transfer",
       (e) => applyAttachmentTransfer(e.payload)
     );
+    // 截图选了「插入文档」：后端把临时文件路径推过来，这里接着走附件导入
+    listen<{ path: string; name: string | null }>("shot-insert", onShotInsert);
   }
 });
 

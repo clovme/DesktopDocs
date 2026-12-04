@@ -918,6 +918,18 @@ export async function setToggleHotkey(accel: string): Promise<boolean> {
   return invoke<boolean>("set_toggle_hotkey", { accel });
 }
 
+/** 重新注册「截图」全局快捷键；空串表示关掉。返回是否真正注册上 */
+export async function setShotHotkey(accel: string): Promise<boolean> {
+  if (!isTauri) return false;
+  return invoke<boolean>("set_shot_hotkey", { accel });
+}
+
+/** 开一轮截图：region = 框选，full = 光标所在屏整屏 */
+export async function startShot(mode: "region" | "full" = "region"): Promise<void> {
+  if (!isTauri) return;
+  await invoke("shot_start", { mode });
+}
+
 /** 托盘图标显示 / 隐藏；浏览器演示里当成成功 */
 export async function setTrayIconVisible(visible: boolean): Promise<void> {
   if (!isTauri) return;

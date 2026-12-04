@@ -516,6 +516,15 @@ function ensureEdit() {
   return true;
 }
 
+/** 从编辑栏直接起一轮截图；主窗口会被暂时藏起来，截完自动回来 */
+async function shotNow() {
+  try {
+    await api.startShot("region");
+  } catch (e: any) {
+    toast(`截图启动失败：${e?.message ?? e}`);
+  }
+}
+
 async function insertImageFromDisk() {
   if (!ensureEdit()) return;
   const picked = await api.pickImage("插入图片");
@@ -1297,6 +1306,9 @@ onBeforeUnmount(() => {
           @click="openImgPop($event)"
         >
           <Icon name="img" size="sm" />
+        </button>
+        <button class="icon-btn" title="截图（Alt+A，可截完直接插入）" @click="shotNow">
+          <Icon name="shot" size="sm" />
         </button>
         <button
           class="icon-btn"

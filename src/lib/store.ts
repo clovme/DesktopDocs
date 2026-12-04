@@ -56,6 +56,8 @@ export const app = reactive({
     closeToTray: true,
     hideTrayIcon: false,
     hotkeyToggle: "Ctrl+Shift+D",
+  hotkeyShot: "Alt+A",
+  shotDefaultAction: "copy",
     openDirs: null,
     treeSort: "name",
     treeOrder: {},

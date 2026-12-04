@@ -45,7 +45,12 @@ getrandom = "0.2"
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
+    # 截图：枚举顶层窗口、按 Z 序找光标下那个窗口、读 DWM 真实边框
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dwm",
 ] }
+# 截图：跨平台抓屏（Windows 走 GDI/PrintWindow，可选 wgc 特性切到 Windows Graphics Capture）
+xcap = "0.9"
 # 语音朗读：直连微软 Edge Read Aloud 的 WebSocket，不依赖 Python / Node
 tungstenite = { version = "0.26", features = ["native-tls"] }
 

@@ -174,6 +174,10 @@ export interface Settings {
   hideTrayIcon: boolean;
   /** 显示 / 隐藏主窗口的全局快捷键，空串表示不注册 */
   hotkeyToggle: string;
+  /** 截图的全局快捷键，默认 Alt+A；空串表示不注册 */
+  hotkeyShot: string;
+  /** 截图默认去向：复制到剪贴板 / 另存为 / 插入当前文档 */
+  shotDefaultAction: "copy" | "save" | "insert";
   /** 导航树里展开着的文件夹；null / 缺省 = 还没记过 */
   openDirs?: string[] | null;
   /** 旧版排序方式，已停用，只为读老配置保留 */

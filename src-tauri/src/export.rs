@@ -546,6 +546,8 @@ mod tests {
 
     #[test]
     #[ignore = "要指向真库才跑：DDC_VAULT=库目录 DDC_PWD=数据库密码"]
+    // open_with_pass 只在加密构建里存在，普通 cargo test 不编译这条
+    #[cfg(feature = "sqlcipher")]
     fn real_vault_exports_pdf_with_images() {
         use crate::db::Library;
         let vault = std::env::var("DDC_VAULT").expect("没给 DDC_VAULT");

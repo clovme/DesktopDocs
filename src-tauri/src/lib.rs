@@ -13,6 +13,7 @@ mod docfile;
 mod export;
 mod git;
 mod settings_store;
+mod shot;
 mod tts;
 
 use std::fs;
@@ -94,6 +95,12 @@ pub struct Settings {
     pub hide_tray_icon: bool,
     /// 显示 / 隐藏主窗口的全局快捷键（空串表示不注册），如 "Ctrl+Shift+D"
     pub hotkey_toggle: String,
+    /// 截图的全局快捷键（空串表示不注册），默认 "Alt+A"
+    #[serde(default = "default_hotkey_shot")]
+    pub hotkey_shot: String,
+    /// 截图默认去向：copy（剪贴板）/ save（另存为）/ insert（插入当前文档）
+    #[serde(default = "default_shot_action")]
+    pub shot_default_action: String,
     /// 导航树里展开着的文件夹（None = 还没记过，按默认展开第一层）
     #[serde(default)]
     pub open_dirs: Option<Vec<String>>,
@@ -267,6 +274,14 @@ fn default_preview_code_ext() -> Vec<String> {
     ])
 }
 
+fn default_hotkey_shot() -> String {
+    "Alt+A".into()
+}
+
+fn default_shot_action() -> String {
+    "copy".into()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -305,6 +320,8 @@ impl Default for Settings {
             close_to_tray: true,
             hide_tray_icon: false,
             hotkey_toggle: "Ctrl+Shift+D".into(),
+            hotkey_shot: default_hotkey_shot(),
+            shot_default_action: default_shot_action(),
             open_dirs: None,
             tree_sort: "name".into(),
             tree_order: std::collections::HashMap::new(),
@@ -2855,34 +2872,54 @@ fn toggle_main(app: &AppHandle) {
     }
 }
 
-/// 重新注册「显示 / 隐藏」全局快捷键；空串表示不注册
-fn register_toggle_hotkey(app: &AppHandle, accel: &str) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+/// 重新注册全部全局快捷键：显示 / 隐藏 + 截图。
+/// 注意不能各自 unregister_all，否则后注册的会把先前那条清掉。
+fn register_hotkeys(app: &AppHandle, toggle: &str, shot: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
     let _ = app.global_shortcut().unregister_all();
-    let a = accel.trim();
-    if a.is_empty() {
-        return;
+    for accel in [toggle, shot] {
+        let a = accel.trim();
+        if a.is_empty() {
+            continue;
+        }
+        let sc = a
+            .parse::<Shortcut>()
+            .map_err(|e| format!("快捷键格式不对（{a}）：{e}"))?;
+        app.global_shortcut()
+            .register(sc)
+            .map_err(|e| format!("注册失败（{a} 可能已被别的程序占用）：{e}"))?;
     }
-    if let Ok(sc) = a.parse::<tauri_plugin_global_shortcut::Shortcut>() {
-        let _ = app.global_shortcut().register(sc);
-    }
+    Ok(())
 }
 
 #[tauri::command]
 fn set_toggle_hotkey(app: AppHandle, accel: String) -> Result<bool, String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let _ = app.global_shortcut().unregister_all();
-    let a = accel.trim();
-    if a.is_empty() {
-        return Ok(false);
+    let s = read_settings(&app);
+    let a = accel.trim().to_string();
+    if !a.is_empty() && a == s.hotkey_shot.trim() {
+        return Err("这个组合已经留给截图了，换一个".into());
     }
-    let sc = a
-        .parse::<tauri_plugin_global_shortcut::Shortcut>()
-        .map_err(|e| format!("快捷键格式不对：{e}"))?;
-    app.global_shortcut()
-        .register(sc)
-        .map_err(|e| format!("注册失败（可能已被别的程序占用）：{e}"))?;
-    Ok(true)
+    if let Err(e) = register_hotkeys(&app, &a, &s.hotkey_shot) {
+        // 注册失败就把现场恢复成原来的两条，别让用户白丢一个快捷键
+        let _ = register_hotkeys(&app, &s.hotkey_toggle, &s.hotkey_shot);
+        return Err(e);
+    }
+    Ok(!a.is_empty())
+}
+
+/// 截图快捷键单独改：同样要连显示 / 隐藏那条一起重注册
+#[tauri::command]
+fn set_shot_hotkey(app: AppHandle, accel: String) -> Result<bool, String> {
+    let s = read_settings(&app);
+    let a = accel.trim().to_string();
+    if !a.is_empty() && a == s.hotkey_toggle.trim() {
+        return Err("这个组合已经给显示 / 隐藏用了，换一个".into());
+    }
+    if let Err(e) = register_hotkeys(&app, &s.hotkey_toggle, &a) {
+        let _ = register_hotkeys(&app, &s.hotkey_toggle, &s.hotkey_shot);
+        return Err(e);
+    }
+    Ok(!a.is_empty())
 }
 
 /// 托盘图标显示 / 隐藏：图标仍然存在，只是从通知区域收起来
@@ -2991,16 +3028,29 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_main(app);
         }))
-        // 全局快捷键：按下就切换主窗口显示 / 隐藏
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        toggle_main(app);
-                    }
-                })
-                .build(),
-        )
+        // 全局快捷键：按下就分派——截图那条去截图，其余切换主窗口
+            .plugin(
+                tauri_plugin_global_shortcut::Builder::new()
+                    .with_handler(|app, shortcut, event| {
+                        use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
+                        if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        let s = read_settings(app);
+                        let is_shot = s
+                            .hotkey_shot
+                            .trim()
+                            .parse::<Shortcut>()
+                            .map(|sc| &sc == shortcut)
+                            .unwrap_or(false);
+                        if is_shot {
+                            let _ = shot::start(app, "region");
+                        } else {
+                            toggle_main(app);
+                        }
+                    })
+                    .build(),
+            )
         // 窗口位置 / 尺寸 / 最大化状态由 setup 里自己读写，
         // 存在数据文件夹 `.desktopdocs/cache/window-state.json`，不再用 AppData。
         .plugin(tauri_plugin_opener::init())
@@ -3043,6 +3093,23 @@ pub fn run() {
                     .header("Content-Type", "text/plain; charset=utf-8")
                     .header("Access-Control-Allow-Origin", "*")
                     .body(b"font not found".to_vec())
+                    .unwrap(),
+            }
+        })
+        // 截图冻结帧：http://shot.localhost/mon-<i>.png，只放当前这一轮的抓屏结果
+        .register_uri_scheme_protocol("shot", |_ctx, req| {
+            match shot::frame_bytes(req.uri().path().trim_start_matches('/')) {
+                Some(bytes) => tauri::http::Response::builder()
+                    .header("Content-Type", "image/png")
+                    // 覆盖层要把这张图读进 canvas 做马赛克和合成，跨源就得放行
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "no-store")
+                    .body(bytes)
+                    .unwrap(),
+                None => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .body(b"frame not found".to_vec())
                     .unwrap(),
             }
         })
@@ -3211,6 +3278,10 @@ pub fn run() {
 
                 let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
                 let hide_i = MenuItem::with_id(app, "hide", "隐藏到托盘", true, None::<&str>)?;
+                let shot_i = MenuItem::with_id(app, "shot", "截图", true, None::<&str>)?;
+                let shot_full_i =
+                    MenuItem::with_id(app, "shot_full", "全屏截图", true, None::<&str>)?;
+                let sep = tauri::menu::PredefinedMenuItem::separator(app)?;
                 let quit_i = MenuItem::with_id(
                     app,
                     "quit",
@@ -3218,7 +3289,10 @@ pub fn run() {
                     true,
                     None::<&str>,
                 )?;
-                let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
+                let menu = Menu::with_items(
+                    app,
+                    &[&show_i, &hide_i, &shot_i, &shot_full_i, &sep, &quit_i],
+                )?;
 
                 let mut tray = TrayIconBuilder::with_id("deskdocs-tray")
                     .tooltip(brand::APP_NAME)
@@ -3228,6 +3302,12 @@ pub fn run() {
                     .on_menu_event(|app, e| match e.id.as_ref() {
                         "show" => show_main(app),
                         "hide" => hide_main(app),
+                        "shot" => {
+                            let _ = shot::start(app, "region");
+                        }
+                        "shot_full" => {
+                            let _ = shot::start(app, "full");
+                        }
                         "quit" => {
                             save_window_state(app);
                             app.exit(0)
@@ -3258,7 +3338,13 @@ pub fn run() {
             }
 
             // ---- 全局快捷键：读设置里的组合，启动即注册 ----
-            register_toggle_hotkey(app.handle(), &startup_settings.hotkey_toggle);
+            if let Err(e) = register_hotkeys(
+                app.handle(),
+                &startup_settings.hotkey_toggle,
+                &startup_settings.hotkey_shot,
+            ) {
+                eprintln!("全局快捷键注册失败：{e}");
+            }
 
             // ---- 全文索引开关：按设置决定后台是否建索引 ----
             db::set_search_index_enabled(read_settings(app.handle()).search_index_enabled);
@@ -3519,6 +3605,13 @@ pub fn run() {
             reveal_path,
             open_path,
             set_toggle_hotkey,
+            set_shot_hotkey,
+            shot::shot_start,
+            shot::shot_info,
+            shot::shot_ready,
+            shot::shot_window_at,
+            shot::shot_commit,
+            shot::shot_cancel,
             set_tray_icon_visible,
             autostart_enabled,
             set_autostart

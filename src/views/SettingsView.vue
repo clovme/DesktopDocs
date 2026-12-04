@@ -27,7 +27,7 @@ import {
   updateLook,
   verifyAccess,
 } from "../lib/store";
-import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex, ttsPreview } from "../lib/api";
+import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setShotHotkey, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex, ttsPreview } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { APP_NAME } from "../lib/brand";
 import { fontLibrary, fontsOfKind, loadFonts } from "../lib/fonts";
@@ -924,14 +924,29 @@ const apiCount = computed(() => {
 const hotkeyToggle = computed(() => app.settings.hotkeyToggle);
 const hotkeyLabel = computed(() => hotkeyToggle.value.split("+").join(" + ") || "未设置");
 const hkChips = computed(() => (hotkeyToggle.value ? hotkeyToggle.value.split("+") : ["未设置"]));
-const capturing = ref(false);
+const capturing = ref<"" | "toggle" | "shot">("");
 const hkEl = ref<HTMLInputElement | null>(null);
 
-/** 进入录制态：把焦点放到方框上，同时挂一个窗口级 keydown 兜底（焦点被抢也不会漏） */
-async function startHotkeyCapture() {
-  capturing.value = true;
+/** 截图快捷键：默认 Alt+A，和显示 / 隐藏那条各自独立注册 */
+const hotkeyShot = computed(() => app.settings.hotkeyShot ?? "");
+const hotkeyShotLabel = computed(() => hotkeyShot.value.split("+").join(" + ") || "未设置");
+const hkShotChips = computed(() => (hotkeyShot.value ? hotkeyShot.value.split("+") : ["未设置"]));
+const hkShotEl = ref<HTMLInputElement | null>(null);
+
+/** 截完默认去向 */
+const shotAction = computed({
+  get: () => app.settings.shotDefaultAction ?? "copy",
+  set: async (v: "copy" | "save" | "insert") => {
+    app.settings.shotDefaultAction = v;
+    await saveSettings(app.settings);
+  },
+});
+
+/** 进入录制态：把焦点放到对应方框上，同时挂一个窗口级 keydown 兜底（焦点被抢也不会漏） */
+async function startHotkeyCapture(which: "toggle" | "shot") {
+  capturing.value = which;
   await nextTick();
-  hkEl.value?.focus();
+  (which === "toggle" ? hkEl.value : hkShotEl.value)?.focus();
 }
 
 function onWinKey(e: KeyboardEvent) {
@@ -993,9 +1008,11 @@ async function onHotkey(e: KeyboardEvent) {
   if (hkBusy) return;
   e.preventDefault();
   e.stopPropagation();
+  const which = capturing.value;
+  if (!which) return;
   if (e.key === "Escape") {
-    capturing.value = false;
-    hkEl.value?.blur();
+    capturing.value = "";
+    (which === "toggle" ? hkEl.value : hkShotEl.value)?.blur();
     return;
   }
   const mods: string[] = [];
@@ -1010,14 +1027,17 @@ async function onHotkey(e: KeyboardEvent) {
     return;
   }
   const accel = [...mods, k].join("+");
+  const pretty = accel.split("+").join(" + ");
   hkBusy = true;
   try {
-    const ok = await setToggleHotkey(accel);
-    app.settings.hotkeyToggle = ok ? accel : "";
+    const ok = which === "toggle" ? await setToggleHotkey(accel) : await setShotHotkey(accel);
+    if (which === "toggle") app.settings.hotkeyToggle = ok ? accel : "";
+    else app.settings.hotkeyShot = ok ? accel : "";
     await saveSettings(app.settings);
-    capturing.value = false;
-    hkEl.value?.blur();
-    toast(ok ? `显示 / 隐藏已改为 ${accel.split("+").join(" + ")}` : "这个组合注册不上，换一个试试");
+    capturing.value = "";
+    (which === "toggle" ? hkEl.value : hkShotEl.value)?.blur();
+    const what = which === "toggle" ? "显示 / 隐藏" : "截图";
+    toast(ok ? `${what}已改为 ${pretty}` : "这个组合注册不上，换一个试试");
   } catch (err) {
     toast(String(err));
   } finally {
@@ -1030,6 +1050,13 @@ async function clearHotkey() {
   app.settings.hotkeyToggle = "";
   await saveSettings(app.settings);
   toast("已关闭显示 / 隐藏快捷键");
+}
+
+async function clearShotHotkey() {
+  await setShotHotkey("").catch(() => false);
+  app.settings.hotkeyShot = "";
+  await saveSettings(app.settings);
+  toast("已关闭截图快捷键（托盘菜单里仍可截图）");
 }
 
 async function openSub(path: string) {
@@ -2318,18 +2345,47 @@ async function openSub(path: string) {
                   <input
                     ref="hkEl"
                     class="hk-input"
-                    :class="{ rec: capturing }"
+                    :class="{ rec: capturing === 'toggle' }"
                     readonly
-                    :value="capturing ? '按下组合键…' : hotkeyLabel"
-                    @click="startHotkeyCapture"
-                    @blur="capturing = false"
+                    :value="capturing === 'toggle' ? '按下组合键…' : hotkeyLabel"
+                    @click="startHotkeyCapture('toggle')"
+                    @blur="capturing = ''"
                   />
                   <button v-if="hotkeyToggle" class="btn" @click="clearHotkey">清除</button>
                 </div>
               </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>截图快捷键</b>
+                  <span>默认 Alt + A，按下直接进框选；键位可改，和微信 / QQ 撞车也不怕。清空后仍可从托盘菜单截图。</span>
+                </div>
+                <div class="ctl">
+                  <input
+                    ref="hkShotEl"
+                    class="hk-input"
+                    :class="{ rec: capturing === 'shot' }"
+                    readonly
+                    :value="capturing === 'shot' ? '按下组合键…' : hotkeyShotLabel"
+                    @click="startHotkeyCapture('shot')"
+                    @blur="capturing = ''"
+                  />
+                  <button v-if="hotkeyShot" class="btn" @click="clearShotHotkey">清除</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>截图默认去向</b>
+                  <span>按回车 / 点「完成」时直接执行；标注条上的另外几个按钮随时可以改主意。</span>
+                </div>
+                <div class="ctl">
+                  <button class="btn" :class="{ on: shotAction === 'copy' }" @click="shotAction = 'copy'">复制</button>
+                  <button class="btn" :class="{ on: shotAction === 'save' }" @click="shotAction = 'save'">另存为</button>
+                  <button class="btn" :class="{ on: shotAction === 'insert' }" @click="shotAction = 'insert'">插入文档</button>
+                </div>
+              </div>
               <div class="set-note">
                 <Icon name="info" size="sm" />
-                托盘图标：左键单击显示 / 隐藏窗口，右键出菜单（显示主窗口、隐藏到托盘、退出）。隐藏托盘图标后，这两条入口一并收起。快捷键要求至少带一个修饰键，被别的程序占用时会提示换一个。
+                托盘图标：左键单击显示 / 隐藏窗口，右键出菜单（显示主窗口、隐藏到托盘、截图、全屏截图、退出）。隐藏托盘图标后，这两条入口一并收起。快捷键要求至少带一个修饰键，被别的程序占用时会提示换一个，且显示 / 隐藏与截图不能设成同一个组合。
               </div>
             </div>
           </div>
@@ -2356,6 +2412,20 @@ async function openSub(path: string) {
                 <div class="txt"><b>显示 / 隐藏窗口</b><span>全局生效，窗口收在托盘里也能唤出来；键位在「通用」里改</span></div>
                 <div class="ctl">
                   <span v-for="c in hkChips" :key="c" class="kbd">{{ c }}</span>
+                </div>
+              </div>
+              <div class="set-row key-row">
+                <div class="txt"><b>截图</b><span>全局生效，直接进框选；键位在「通用」里改</span></div>
+                <div class="ctl">
+                  <span v-for="c in hkShotChips" :key="c" class="kbd">{{ c }}</span>
+                </div>
+              </div>
+              <div class="set-row key-row">
+                <div class="txt"><b>截图标注</b><span>覆盖层里可用（框选后）：Esc 取消、Enter 完成</span></div>
+                <div class="ctl">
+                  <span class="kbd">Ctrl</span><span class="kbd">Z</span>
+                  <span class="kbd">Ctrl</span><span class="kbd">C</span>
+                  <span class="kbd">Ctrl</span><span class="kbd">S</span>
                 </div>
               </div>
             </div>
