@@ -214,9 +214,11 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     if (destroyed || editor) return;
     const my = ++token;
     if (!value.trim()) {
+      dom.classList.add("is-empty");
       showPlaceholder("点击编辑 Mermaid 源码");
       return;
     }
+    dom.classList.remove("is-empty");
     showPlaceholder("正在渲染…", "loading");
     try {
       const api = await ensureMermaid();
@@ -254,6 +256,16 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       render();
     };
 
+    /** 空的编辑卡里按退格：整块删掉，别留一张删不掉的空图 */
+    const removeSelf = () => {
+      const pos = typeof getPos === "function" ? getPos() : undefined;
+      if (typeof pos !== "number") return;
+      const node = editorView.state.doc.nodeAt(pos);
+      if (!node) return;
+      editorView.dispatch(editorView.state.tr.delete(pos, pos + node.nodeSize).scrollIntoView());
+      editorView.focus();
+    };
+
     const previewDiagram = async (v: string, host: HTMLElement) => {
       const my = ++previewToken;
       if (!v.trim()) {
@@ -281,6 +293,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       onPreview: (v, host) => void previewDiagram(v, host),
       onCommit: (v) => finish(true, v),
       onCancel: () => finish(false, value),
+      onEmptyBackspace: () => removeSelf(),
     });
     canvas.appendChild(card.root);
     editor = card;

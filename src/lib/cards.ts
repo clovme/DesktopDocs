@@ -1,19 +1,21 @@
 /**
- * 卡片块之间的空段落。
+ * 卡片的「空段落」与「退格删除」。
  *
- * 公式 / Mermaid / 图表 / 附件都是原子块：它们不能接收光标，
- * 所以两张卡片紧挨着、或者卡片刚好是文末时，光标就没有能落的地方，
- * 只能右键「追加换行」。这里在文档结构变化后补一次：
- * 每张卡片后面如果不是文本块，就插一个空段落。
+ * 公式 / Mermaid / 图表 / 附件都是原子块：它们不接收光标，所以
+ * 1. 两张卡片紧挨着时，中间要补一个空段落，否则光标无处可去；
+ * 2. 文末要始终留一行空段落，像 Word 一样点下去就能接着写，而不是先去右键「追加换行」；
+ * 3. 光标停在卡片后面那段的开头时，退格要能删掉这张卡（否则只会把空段落自身删掉，
+ *    再被这里补回来，等于按了没反应）。
  *
- * 只在文档真的变了之后跑（打开文档时建 state 不触发），
- * 所以不会一打开就给文件塞空行。
+ * 只在文档真的变了之后跑（建 state 不触发），补出来的段落也不进撤销栈。
  */
 import { $prose } from "@milkdown/kit/utils";
-import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
 
 /** 不能落光标的块：后面必须跟一段能写字的段落 */
 const CARD_NODES = ["math_block", "mermaid_block", "chart_block", "attachment"];
+
+const isCard = (name: string) => CARD_NODES.includes(name);
 
 export const cardTrailingPlugin = $prose(
   () =>
@@ -32,16 +34,75 @@ export const cardTrailingPlugin = $prose(
         for (let i = 0; i < doc.childCount; i++) {
           const node = doc.child(i);
           offset += node.nodeSize;
-          if (!CARD_NODES.includes(node.type.name)) continue;
+          if (!isCard(node.type.name)) continue;
           // 注意用 maybeChild：child(i + 1) 在越界时会抛 RangeError
           const next = doc.maybeChild(i + 1);
           if (!next || !next.isTextblock) spots.push(offset);
         }
-        if (!spots.length) return null;
 
         let tr = state.tr;
         for (const at of spots.reverse()) tr = tr.insert(at, para.create());
-        return tr.docChanged ? tr : null;
+
+        // 文末统一留一行：最后一个块不是「空段落」就补上
+        const last = tr.doc.lastChild;
+        const endsWithBlank = last?.type.name === "paragraph" && last.content.size === 0;
+        if (last && !endsWithBlank) tr = tr.insert(tr.doc.content.size, para.create());
+
+        if (!tr.docChanged) return null;
+        return tr.setMeta("addToHistory", false);
+      },
+      props: {
+        handleKeyDown(view, event) {
+          if (event.key !== "Backspace" && event.key !== "Delete") return false;
+          const { state } = view;
+          const sel = state.selection;
+          const forward = event.key === "Delete";
+
+          // 光标卡在块与块的缝里（GapCursor，比如文档里只剩一张卡）
+          // 这时它是 doc 层的一个位置，depth 为 0，得单独认
+          if (sel.empty && sel.$from.depth === 0) {
+            const at = sel.from;
+            const idx = sel.$from.index(0);
+            if (!forward) {
+              const prev = state.doc.maybeChild(idx - 1);
+              if (!prev || !isCard(prev.type.name)) return false;
+              const tr = state.tr.delete(at - prev.nodeSize, at);
+              tr.setSelection(TextSelection.near(tr.doc.resolve(at - prev.nodeSize), -1));
+              view.dispatch(tr);
+              return true;
+            }
+            const next = state.doc.maybeChild(idx);
+            if (!next || !isCard(next.type.name)) return false;
+            view.dispatch(state.tr.delete(at, at + next.nodeSize));
+            return true;
+          }
+
+          if (!(sel instanceof TextSelection) || !sel.empty) return false;
+          const $pos = sel.$from;
+          if ($pos.depth !== 1) return false;
+          const parent = $pos.parent;
+          if (!parent.isTextblock) return false;
+
+          // 段落开头退格：删掉前面那张卡，而不是把段落自己并掉
+          if (!forward) {
+            if ($pos.parentOffset !== 0) return false;
+            const prev = state.doc.maybeChild($pos.index(0) - 1);
+            if (!prev || !isCard(prev.type.name)) return false;
+            const before = $pos.before(1);
+            const tr = state.tr.delete(before - prev.nodeSize, before);
+            tr.setSelection(TextSelection.near(tr.doc.resolve(before - prev.nodeSize), -1));
+            view.dispatch(tr);
+            return true;
+          }
+
+          // 段落末尾的 Delete：删掉后面那张卡
+          if ($pos.parentOffset !== parent.content.size) return false;
+          const next = state.doc.maybeChild($pos.index(0) + 1);
+          if (!next || !isCard(next.type.name)) return false;
+          const after = $pos.after(1);
+          view.dispatch(state.tr.delete(after, after + next.nodeSize));
+          return true;
+        },
       },
     })
 );

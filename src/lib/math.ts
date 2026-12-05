@@ -185,6 +185,16 @@ function mathView(block: boolean): NodeViewConstructor {
         render();
       };
 
+      /** 空的编辑卡里按退格：整块删掉，别留一张删不掉的空卡 */
+      const removeSelf = () => {
+        const pos = typeof getPos === "function" ? getPos() : undefined;
+        if (typeof pos !== "number") return;
+        const node = view.state.doc.nodeAt(pos);
+        if (!node) return;
+        view.dispatch(view.state.tr.delete(pos, pos + node.nodeSize).scrollIntoView());
+        view.focus();
+      };
+
       const previewMath = async (v: string, host: HTMLElement) => {
         if (!v.trim()) {
           host.textContent = "（还没有内容）";
@@ -216,6 +226,7 @@ function mathView(block: boolean): NodeViewConstructor {
           onPreview: (v, host) => void previewMath(v, host),
           onCommit: (v) => finish(true, v),
           onCancel: () => finish(false, value),
+          onEmptyBackspace: () => removeSelf(),
         });
         dom.appendChild(card.root);
         editor = card;

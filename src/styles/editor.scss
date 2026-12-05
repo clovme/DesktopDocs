@@ -708,6 +708,25 @@
       background: transparent;
       overflow: visible;
     }
+
+    // 还没填内容的图卡不该长成一张「空图」：收成一条虚线占位条
+    &.is-empty {
+      padding: 6px;
+      background: transparent;
+      border-style: dashed;
+      border-color: var(--line-2);
+
+      .md-diagram-canvas {
+        min-height: 0;
+        padding: 8px 10px;
+        background: transparent;
+      }
+
+      .md-diagram-hint {
+        padding: 2px 2px;
+        font-size: 12px;
+      }
+    }
   }
 
   .md-diagram-canvas {
@@ -776,6 +795,11 @@
     align-items: center;
     justify-content: center;
     height: 100%;
+  }
+
+  // 空图表卡不能撑 320px 高：那是画布预留，没数据时就是一大片空白
+  .md-diagram-chart.is-empty .md-diagram-canvas {
+    height: auto;
   }
 
   .md-diagram-edit {
@@ -928,22 +952,19 @@
 
   .md-src-body {
     display: grid;
-    // 源码和预览并排：改一行就能立刻在旁边看到结果，不用上下扫
-    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    // 竖着排：正文区本来就不宽，左右分栏会把源码和预览各挤成一条窄缝
+    grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
     background: var(--panel-2);
-
-    @media (max-width: 760px) {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
 
   .md-src-area {
     display: block;
     width: 100%;
     box-sizing: border-box;
-    min-height: 132px;
-    max-height: 360px;
+    // 单行公式不该占一整块空底：给个一行半的下限，内容多了自己长
+    min-height: 76px;
+    max-height: 300px;
     margin: 0;
     padding: 14px 16px;
     border: 0;
@@ -969,13 +990,8 @@
     flex-direction: column;
     min-width: 0;
     padding: 12px 14px 14px;
-    border-left: 1px solid var(--line);
+    border-top: 1px solid var(--line);
     background: var(--win);
-
-    @media (max-width: 760px) {
-      border-left: 0;
-      border-top: 1px solid var(--line);
-    }
   }
 
   .md-src-preview-label {
@@ -1026,11 +1042,6 @@
   @media (max-width: 560px) {
     .md-src-tip {
       display: none;
-    }
-
-    .md-src-preview {
-      border-left: 0;
-      border-top: 1px solid var(--line);
     }
 
     .md-src-preview-body {

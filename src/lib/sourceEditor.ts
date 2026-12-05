@@ -33,6 +33,13 @@ export type SourceEditorOptions = {
   onPreview: (value: string, host: HTMLElement) => void;
   onCommit: (value: string) => void;
   onCancel: () => void;
+  /**
+   * 源码框是空的时候按了退格 / 删除。
+   *
+   * 空的编辑卡里退格什么也删不掉，块却还在，就成了「一张删不掉的空图」。
+   * 交给实现方把这一块整体删掉。
+   */
+  onEmptyBackspace?: () => void;
 };
 
 export type SourceEditorHandle = {
@@ -147,7 +154,8 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
 
   const autoGrow = () => {
     area.style.height = "auto";
-    const h = Math.min(Math.max(area.scrollHeight + 2, 132), 360);
+    // 下限只留「两行 + 留白」：单行公式不该撑出半屏空白，多行自己会长
+    const h = Math.min(Math.max(area.scrollHeight + 2, 84), 360);
     area.style.height = `${h}px`;
     area.style.overflowY = area.scrollHeight + 2 > 360 ? "auto" : "hidden";
   };
@@ -185,6 +193,21 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
     } else if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();
       closeWith(true);
+    } else if (
+      (ev.key === "Backspace" || ev.key === "Delete") &&
+      o.onEmptyBackspace &&
+      !area.value.trim() &&
+      !ev.isComposing &&
+      !ev.shiftKey &&
+      !ev.altKey &&
+      !ev.ctrlKey &&
+      !ev.metaKey
+    ) {
+      // 空的源码框再退格：这一块本来就没内容，该消失的是块本身
+      ev.preventDefault();
+      closed = true;
+      window.clearTimeout(timer);
+      o.onEmptyBackspace();
     }
   });
 
