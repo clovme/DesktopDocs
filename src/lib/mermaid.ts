@@ -33,19 +33,69 @@ function loadMermaid() {
   return loading;
 }
 
+/**
+ * 配色跟着卡片底色走。
+ * Mermaid 自带的 default 主题是纯白底 + 高饱和节点，放进米色卡片里会「浮」出来，
+ * 边框也会因为半透明填色显得发糊；这里把节点、边线、分组框都换成卡片同一族的低饱和灰紫。
+ */
+const LIGHT_VARS = {
+  background: "#ffffff",
+  primaryColor: "#f2eff9",
+  primaryTextColor: "#2c2a3d",
+  primaryBorderColor: "#b9b1d0",
+  secondaryColor: "#ebe8f5",
+  tertiaryColor: "#f8f7fc",
+  lineColor: "#948daa",
+  textColor: "#2c2a3d",
+  mainBkg: "#f2eff9",
+  nodeBorder: "#b9b1d0",
+  clusterBkg: "#faf9fd",
+  clusterBorder: "#e3e0ef",
+  titleColor: "#3a3752",
+  edgeLabelBackground: "#ffffff",
+};
+
+const DARK_VARS = {
+  background: "#1b1a22",
+  primaryColor: "#2b2938",
+  primaryTextColor: "#e7e4f2",
+  primaryBorderColor: "#4a4661",
+  secondaryColor: "#262433",
+  tertiaryColor: "#211f2b",
+  lineColor: "#6d6885",
+  textColor: "#e7e4f2",
+  mainBkg: "#2b2938",
+  nodeBorder: "#4a4661",
+  clusterBkg: "#201e29",
+  clusterBorder: "#3a3648",
+  titleColor: "#efeef7",
+  edgeLabelBackground: "#1b1a22",
+};
+
 /** 主题变了要重新 initialize，否则图里还是上一套配色 */
 function configureMermaid(api: MermaidApi, theme: "default" | "dark") {
   api.initialize({
     startOnLoad: false,
     securityLevel: "strict",
     theme,
-    fontFamily: '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif',
+    themeVariables: {
+      fontSize: "13px",
+      fontFamily: '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif',
+      ...(theme === "dark" ? DARK_VARS : LIGHT_VARS),
+    },
     flowchart: { htmlLabels: false, curve: "basis", padding: 12 },
     sequence: { useMaxWidth: true, mirrorActors: false },
     mindmap: { padding: 8 },
     er: { useMaxWidth: true },
     // 甘特图默认把整条时间轴压成 100% 宽，字会小到看不清；给它一个固定宽，宽了就横向滚动
     gantt: { useMaxWidth: false, useWidth: 1400 },
+    // mermaid 默认给节点加一层投影，在浅色卡片上像糊了一圈；换成 1px 硬边更清爽
+    themeCSS: `
+      .node rect, .node circle, .node ellipse, .node polygon, .node path { filter: none !important; }
+      .cluster rect { filter: none !important; rx: 10px; ry: 10px; }
+      .node .label, .edgeLabel { font-weight: 500; }
+      .edgePath .path { stroke-width: 1.1px; }
+    `,
   });
 }
 

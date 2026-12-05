@@ -1,7 +1,7 @@
 import type { LanguageDescription } from "@codemirror/language";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { EditorView, lineNumbers } from "@codemirror/view";
+import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 
 /** design/svg/向下.svg：代码块语言按钮的展开箭头 */
@@ -78,12 +78,30 @@ export const codeTheme = EditorView.theme(
   { dark: true }
 );
 
+/**
+ * Ctrl/Cmd+A：先选中当前代码块的全部内容，再按一次才交给 ProseMirror 去全选整篇。
+ * 不拦的话第一次按就把整篇文档选走了，想复制一段代码反而要手动拖。
+ */
+const selectBlockFirst = keymap.of([
+  {
+    key: "Mod-a",
+    run: (v) => {
+      const len = v.state.doc.length;
+      const { from, to } = v.state.selection.main;
+      if (from === 0 && to === len) return false;
+      v.dispatch({ selection: { anchor: 0, head: len }, scrollIntoView: true });
+      return true;
+    },
+  },
+]);
+
 export const codeBlockOptions = {
   languages: languages as LanguageDescription[],
   extensions: [
     lineNumbers(),
     syntaxHighlighting(codeHighlight),
     codeTheme,
+    selectBlockFirst,
     EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off", autocomplete: "off" }),
   ],
   copyText: "复制代码",

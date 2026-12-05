@@ -2515,9 +2515,9 @@ textarea,
 .ctx-menu {
   position: fixed;
   z-index: 90;
-  min-width: 186px;
+  min-width: 210px;
   padding: 5px;
-  border-radius: 9px;
+  border-radius: 11px;
   border: 1px solid var(--line);
   background: var(--win);
   box-shadow: 0 14px 34px rgba(22, 20, 46, 0.16), 0 2px 6px rgba(22, 20, 46, 0.06);
@@ -2526,26 +2526,68 @@ textarea,
   .mi {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
     width: 100%;
-    height: 28px;
+    height: 30px;
     padding: 0 9px;
-    border-radius: 6px;
-    font-size: 12px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    font-size: 12.5px;
     color: var(--text-2);
     text-align: left;
+    cursor: pointer;
+
+    // 图标比默认小一号，菜单里的字才不会被压住
+    > .ic {
+      width: 14px;
+      height: 14px;
+      color: var(--text-2);
+      opacity: 0.72;
+      transition: color 0.12s, opacity 0.12s;
+    }
+
+    .lb {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
 
     em {
       margin-left: auto;
+      flex: none;
       font-style: normal;
       font-size: 10.5px;
       color: var(--text-3);
       font-family: var(--mono);
     }
 
-    &:hover:not(:disabled) {
+    // 子菜单箭头：chev 图标本身已经朝右，这里不要再转
+    .arw {
+      display: inline-flex;
+      flex: none;
+      margin-left: 2px;
+      color: var(--text-3);
+
+      .ic {
+        width: 11px;
+        height: 11px;
+        transform: none;
+      }
+    }
+
+    &:hover:not(:disabled),
+    &.on {
       background: var(--brand-soft);
       color: var(--brand);
+
+      > .ic,
+      .arw {
+        color: var(--brand);
+        opacity: 1;
+      }
     }
 
     &.danger {
@@ -2554,6 +2596,11 @@ textarea,
       &:hover:not(:disabled) {
         background: rgba(220, 38, 38, 0.08);
         color: var(--danger);
+
+        > .ic {
+          color: var(--danger);
+          opacity: 1;
+        }
       }
     }
 
@@ -2567,6 +2614,18 @@ textarea,
     height: 1px;
     margin: 4px 3px;
     background: var(--line);
+  }
+
+  // 二级菜单：贴在父项右缘，父项放不下时由脚本翻到左侧
+  .ctx-sub {
+    position: absolute;
+    min-width: 152px;
+    padding: 5px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--win);
+    box-shadow: 0 16px 36px rgba(22, 20, 46, 0.18), 0 2px 6px rgba(22, 20, 46, 0.06);
+    animation: ctxIn 0.08s ease-out;
   }
 }
 

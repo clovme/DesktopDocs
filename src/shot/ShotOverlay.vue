@@ -201,6 +201,22 @@ function onRootUp(e: PointerEvent) {
   hoverAtDown = null;
 }
 
+/**
+ * 双击 = 收工。和微信截图一致：框完（或点中整窗）再双击选区内部，
+ * 就按默认去向直接交付，不用再去够 Enter 或底部按钮。
+ * 工具条、输入框上的双击是在操作控件，不能当成收工。
+ */
+function onRootDblClick(e: MouseEvent) {
+  if (busy.value || editing.open) return;
+  const el = e.target as HTMLElement | null;
+  if (el?.closest("button, input, textarea, .bar")) return;
+  // 编号是「点一下就落一个」，双击本来就是要连放两个号，别抢它的活
+  if (stage.value === "annotate" && tool.value === "number") return;
+  if (!hasSel.value) return;
+  if (!insideSel({ x: e.clientX, y: e.clientY })) return;
+  void done();
+}
+
 /* ------------------------------ 标注 ------------------------------ */
 
 const TOOLS: Array<{ id: ToolId; name: string; svg: string }> = [
@@ -846,6 +862,7 @@ onBeforeUnmount(() => {
     @pointermove="onRootMove"
     @pointerup="onRootUp"
     @pointercancel="onRootUp"
+    @dblclick="onRootDblClick"
     @contextmenu.prevent
   >
     <img v-if="bgUrl" class="bg" :src="bgUrl" alt="" draggable="false" />
@@ -873,7 +890,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="!hasSel" class="hint">
-        <b>拖动框选</b><span>单击高亮的窗口可直接选中 · Esc 退出</span>
+        <b>拖动框选</b><span>单击高亮的窗口可直接选中 · 双击直接完成 · Esc 退出</span>
       </div>
     </template>
 
@@ -965,7 +982,7 @@ onBeforeUnmount(() => {
             <button class="act" title="复制到剪贴板（Ctrl+C）" @click="doCopy">复制</button>
             <button class="act" title="另存为（Ctrl+S）" @click="doSave">保存</button>
             <button class="act" title="插入当前文档" @click="doInsert">插入</button>
-            <button class="act primary" title="完成（Enter）" @click="done">完成</button>
+            <button class="act primary" title="完成（Enter 或双击）" @click="done">完成</button>
             <button class="act ghost" @click="cancel">取消</button>
           </div>
         </template>

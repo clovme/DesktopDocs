@@ -2,10 +2,11 @@
  * 图表 / 公式的「源码 + 实时预览」编辑卡。
  *
  * 单击块后展开一块卡片：
- *   顶部：类型、源码标签、快捷键与「取消 / 保存」按钮
+ *   顶部：类型、源码标签、失焦提示与「取消」
  *   中间左侧：自动长高的源码编辑区
  *   中间右侧：边打字边重画的预览
- * 点「保存」/ Ctrl+Enter 提交，Esc 取消，失焦也会自动提交。
+ * 失焦自动提交，Ctrl+Enter 立刻提交，Esc 取消。
+ * 不再放「保存」按钮：失焦就会写回，那个按钮只会让人以为不点就不保存。
  */
 
 export type SourceEditorTool = {
@@ -49,21 +50,19 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
 
   const head = document.createElement("div");
   head.className = "md-src-head";
-  const dot = document.createElement("i");
-  dot.className = "md-src-dot";
   const title = document.createElement("span");
   title.className = "md-src-title";
   title.textContent = o.title ?? "源码编辑";
   const tag = document.createElement("code");
   tag.className = "md-src-tag";
   tag.textContent = o.tag;
-  head.append(dot, title, tag);
+  head.append(title, tag);
 
   const right = document.createElement("div");
   right.className = "md-src-right";
   const tip = document.createElement("span");
   tip.className = "md-src-tip";
-  tip.textContent = "Ctrl+Enter 保存 · Esc 取消";
+  tip.textContent = "失焦自动保存 · Esc 取消";
 
   const actions = document.createElement("div");
   actions.className = "md-src-actions";
@@ -72,12 +71,7 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
   cancelBtn.className = "md-src-btn";
   cancelBtn.textContent = "取消";
   cancelBtn.title = "放弃这次修改（Esc）";
-  const saveBtn = document.createElement("button");
-  saveBtn.type = "button";
-  saveBtn.className = "md-src-btn primary";
-  saveBtn.textContent = "保存";
-  saveBtn.title = "写回文档（Ctrl+Enter）";
-  actions.append(cancelBtn, saveBtn);
+  actions.append(cancelBtn);
   right.append(tip, actions);
   bar.append(head, right);
 
@@ -133,9 +127,7 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
   label.className = "md-src-preview-label";
   const labelText = document.createElement("span");
   labelText.textContent = "实时预览";
-  const live = document.createElement("i");
-  live.className = "md-src-live";
-  label.append(labelText, live);
+  label.append(labelText);
   const host = document.createElement("div");
   host.className = "md-src-preview-body";
   preview.append(label, host);
@@ -222,7 +214,6 @@ export function mountSourceEditor(o: SourceEditorOptions): SourceEditorHandle {
   });
 
   cancelBtn.addEventListener("click", () => closeWith(false));
-  saveBtn.addEventListener("click", () => closeWith(true));
 
   // 首屏：用 setTimeout 而不是 rAF，窗口不在前台时 rAF 可能不回调，预览会一直空着
   window.setTimeout(() => {

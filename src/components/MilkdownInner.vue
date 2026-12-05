@@ -19,6 +19,8 @@ import { mermaidPlugins } from "../lib/mermaid";
 import { chartPlugins } from "../lib/chart";
 import { attachmentPlugins } from "../lib/attachment";
 import { codeBlockOptions } from "../lib/codeblock";
+import { cardTrailingPlugin } from "../lib/cards";
+import { bindCodeBlockExtras } from "../lib/codefold";
 
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import "@milkdown/kit/prose/gapcursor/style/gapcursor.css";
@@ -42,6 +44,11 @@ const { loading, get } = useEditor((root) => {
     ctx.set(defaultValueCtx, props.markdown);
     ctx.get(listenerCtx).markdownUpdated((_ctx, md) => {
       if (md === lastMd) return;
+      // 卡片后面补空段落这类结构修正，只会在文末多出空行：不算用户改动，不标脏
+      if (md.trimEnd() === lastMd.trimEnd()) {
+        lastMd = md;
+        return;
+      }
       lastMd = md;
       emit("change", md);
     });
@@ -57,6 +64,9 @@ const { loading, get } = useEditor((root) => {
   for (const p of attachmentPlugins) editor.use(p as any);
 
   editor.use(commonmark).use(gfm).use(history).use(clipboard).use(cursor).use(ddTaskList).use(listener);
+
+  // 卡片（公式 / 图 / 附件）后面补空段落：光标才有地方落，接着写不用先右键
+  editor.use(cardTrailingPlugin);
 
   // 代码块换成 CodeMirror 视图：语法高亮、行号、复制按钮都交给这个节点视图，
   // 仍然读写 commonmark 的 code_block，Markdown 源文件不受影响。
@@ -75,6 +85,9 @@ watch(loading, (v) => {
 });
 
 onMounted(() => {
+  // 代码块折叠与复制反馈：Milkdown 的代码块是 CodeMirror 视图，只能在 DOM 层加，
+  // 放在这里而不是 onReady 里，免得 ready 链路上任何一步抛错就整个丢掉了
+  if (!unbindCodeExtras) unbindCodeExtras = bindCodeBlockExtras();
   // 兜底：部分时序下 loading 可能已是 false
   setTimeout(() => {
     if (!loading.value) onReady();
@@ -83,6 +96,7 @@ onMounted(() => {
 
 /** 把手交给外层，并按当前模式决定是否可编辑 */
 let lastEditor: any = null;
+let unbindCodeExtras: (() => void) | null = null;
 function onReady() {
   const ed = get();
   if (!ed) return;
@@ -95,6 +109,9 @@ function onReady() {
   bindPaste();
   bindLinks();
   bindCodeLanguageInput();
+  // 代码块折叠与复制反馈（Milkdown 的代码块是 CodeMirror 视图，只能在 DOM 层加）
+  unbindCodeExtras?.();
+  unbindCodeExtras = bindCodeBlockExtras();
 }
 
 /** 设置里的拼写检查落到 ProseMirror 的 contenteditable 上 */
@@ -408,6 +425,8 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  unbindCodeExtras?.();
+  unbindCodeExtras = null;
   if (rootEl) {
     rootEl.removeEventListener("paste", onPaste, true);
     rootEl.removeEventListener("click", onLinkClick, true);

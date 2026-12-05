@@ -325,8 +325,49 @@
       }
 
       .cm-gutters {
-        border-right: 1px solid rgba(255, 255, 255, 0.055);
+        // 行号和代码之间不再画一条竖线：整块是同一个平面，竖线只是噪音
+        border-right: 0;
         background: transparent;
+      }
+
+      /* ---------- 折叠：收起 6 行 / 展开 18 行 / 再长就块内滚动 ---------- */
+      // 高度取整行，不然最后会露半行字的头，看起来像被裁坏了；
+      // 加上的 10px 是 .cm-content 的顶部内边距（不加会整体上移、末行被切）
+      &.dd-foldable .cm-scroller {
+        max-height: calc(12.5px * 1.72 * var(--dd-cb-rows-open, 18) + 10px);
+      }
+
+      &.dd-foldable.dd-folded .cm-scroller {
+        max-height: calc(12.5px * 1.72 * var(--dd-cb-rows, 6) + 10px);
+        overflow: hidden;
+      }
+
+      .dd-cb-more {
+        display: block;
+        width: 100%;
+        height: 30px;
+        padding: 0;
+        border: 0;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+        background: rgba(255, 255, 255, 0.022);
+        color: #8d899f;
+        font-family: var(--mono);
+        font-size: 11px;
+        letter-spacing: 0.01em;
+        cursor: pointer;
+        transition:
+          background-color 0.15s ease,
+          color 0.15s ease;
+
+        &:hover {
+          background: rgba(255, 255, 255, 0.055);
+          color: #e8e6f0;
+        }
+      }
+
+      /* 点「复制代码」后闪一下「已复制」 */
+      .copy-button.dd-copied {
+        color: #7ee0a3;
       }
 
       .cm-lineNumbers .cm-gutterElement {
@@ -573,13 +614,28 @@
 
   .md-math-block {
     display: block;
-    margin: 16px 0;
-    padding: 14px 12px;
+    margin: 18px 0;
+    // 外层留一圈浅色底，里面的公式落在白面上 —— 和代码块卡片同样的两层结构，
+    // 单层米色 + 一层描边会显得整块糊在一起
+    padding: 8px;
     border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel-2);
+    border-radius: 12px;
+    background: var(--card-outer);
     text-align: center;
     overflow-x: auto;
+    transition: border-color 0.15s ease;
+
+    &:hover {
+      border-color: var(--line-2);
+    }
+
+    .katex-display {
+      margin: 0;
+      padding: 14px 12px;
+      border-radius: 8px;
+      background: var(--card-inner);
+      overflow-x: auto;
+    }
 
     // 编辑卡自己已经有完整边框，外层不要再套一层
     &:has(> .md-src-edit) {
@@ -587,10 +643,6 @@
       border: 0;
       background: transparent;
       overflow: visible;
-    }
-
-    .katex-display {
-      margin: 0;
     }
 
     &.md-math-empty {
@@ -636,12 +688,18 @@
   .md-diagram {
     display: block;
     margin: 18px 0;
-    padding: 12px;
+    // 同公式块：外圈浅色 + 内层白面，图不会和卡片边框糊成一片
+    padding: 8px;
     border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel-2);
+    border-radius: 12px;
+    background: var(--card-outer);
     overflow-x: auto;
     text-align: center;
+    transition: border-color 0.15s ease;
+
+    &:hover {
+      border-color: var(--line-2);
+    }
 
     // 源码编辑卡自己带边框，编辑时去掉外层框，避免两层描边
     &:has(.md-src-edit) {
@@ -655,6 +713,9 @@
   .md-diagram-canvas {
     display: flex;
     min-height: 56px;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--card-inner);
     align-items: center;
     justify-content: center;
 
@@ -764,12 +825,7 @@
   }
 
   .md-src-dot {
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--brand);
-    box-shadow: 0 0 0 3px var(--brand-soft);
+    display: none;
   }
 
   .md-src-title {
@@ -868,24 +924,18 @@
       background: var(--panel-2);
       color: var(--text);
     }
-
-    &.primary {
-      background: var(--brand);
-      border-color: var(--brand);
-      color: #fff;
-
-      &:hover {
-        filter: brightness(1.06);
-        color: #fff;
-      }
-    }
   }
 
   .md-src-body {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    // 源码和预览并排：改一行就能立刻在旁边看到结果，不用上下扫
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
     align-items: stretch;
     background: var(--panel-2);
+
+    @media (max-width: 760px) {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .md-src-area {
@@ -919,8 +969,13 @@
     flex-direction: column;
     min-width: 0;
     padding: 12px 14px 14px;
-    border-top: 1px solid var(--line);
+    border-left: 1px solid var(--line);
     background: var(--win);
+
+    @media (max-width: 760px) {
+      border-left: 0;
+      border-top: 1px solid var(--line);
+    }
   }
 
   .md-src-preview-label {
@@ -935,11 +990,7 @@
   }
 
   .md-src-live {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: #3fb950;
-    box-shadow: 0 0 0 2px rgb(63 185 80 / 18%);
+    display: none;
   }
 
   .md-src-preview-body {

@@ -276,6 +276,13 @@ export function insertBlockNode(name: string, attrs: Record<string, unknown> = {
       tr = tr.replaceSelectionWith(node);
       pos = tr.selection.to;
     }
+    // 卡片后面必须留一个能落光标的空段落：否则光标只能在卡片上下来回跳，
+    // 想接着往下写还得先右键「追加换行」（参考 verse：块后自带空段落）
+    const after = tr.doc.nodeAt(pos);
+    if (!after || !after.isTextblock) {
+      const p = v.state.schema.nodes.paragraph?.create();
+      if (p) tr = tr.insert(pos, p);
+    }
     tr = tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
     v.dispatch(tr);
     v.focus();
