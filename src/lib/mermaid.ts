@@ -7,6 +7,8 @@
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
+import { createCardBar, type CardBar } from "./blockChrome";
+import { insertParagraphAfterBlock } from "./editor";
 import { mountSourceEditor, type SourceEditorHandle } from "./sourceEditor";
 
 type MermaidApi = typeof import("mermaid")["default"];
@@ -16,7 +18,8 @@ let loading: Promise<void> | null = null;
 let initedTheme = "";
 
 function currentTheme(): "default" | "dark" {
-  return document.documentElement.dataset.theme === "dark" ? "dark" : "default";
+  // 跟着「内容块主题」走，和正文界面本身的明暗互不影响
+  return document.documentElement.dataset.blockTheme === "light" ? "default" : "dark";
 }
 
 /** 懒加载 mermaid（它自己就有几 MB，不开这个扩展不会加载） */
@@ -39,7 +42,7 @@ function loadMermaid() {
  * 边框也会因为半透明填色显得发糊；这里把节点、边线、分组框都换成卡片同一族的低饱和灰紫。
  */
 const LIGHT_VARS = {
-  background: "#ffffff",
+  background: "#f7f6f2",
   primaryColor: "#f2eff9",
   primaryTextColor: "#2c2a3d",
   primaryBorderColor: "#b9b1d0",
@@ -52,7 +55,7 @@ const LIGHT_VARS = {
   clusterBkg: "#faf9fd",
   clusterBorder: "#e3e0ef",
   titleColor: "#3a3752",
-  edgeLabelBackground: "#ffffff",
+  edgeLabelBackground: "#f7f6f2",
 };
 
 const DARK_VARS = {
@@ -74,6 +77,7 @@ const DARK_VARS = {
 
 /** 主题变了要重新 initialize，否则图里还是上一套配色 */
 function configureMermaid(api: MermaidApi, theme: "default" | "dark") {
+  const vars = theme === "dark" ? DARK_VARS : LIGHT_VARS;
   api.initialize({
     startOnLoad: false,
     securityLevel: "strict",
@@ -81,7 +85,7 @@ function configureMermaid(api: MermaidApi, theme: "default" | "dark") {
     themeVariables: {
       fontSize: "13px",
       fontFamily: '"Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif',
-      ...(theme === "dark" ? DARK_VARS : LIGHT_VARS),
+      ...vars,
     },
     flowchart: { htmlLabels: false, curve: "basis", padding: 12 },
     sequence: { useMaxWidth: true, mirrorActors: false },
@@ -89,10 +93,19 @@ function configureMermaid(api: MermaidApi, theme: "default" | "dark") {
     er: { useMaxWidth: true },
     // 甘特图默认把整条时间轴压成 100% 宽，字会小到看不清；给它一个固定宽，宽了就横向滚动
     gantt: { useMaxWidth: false, useWidth: 1400 },
-    // mermaid 默认给节点加一层投影，在浅色卡片上像糊了一圈；换成 1px 硬边更清爽
+    // Mermaid 12 的 neo 外观会给节点描边加渐变、外圈加浅灰投影，在深色卡片上很花。
+    // 这里统一压成 1px 纯色描边、不留投影，读起来简单干净。
     themeCSS: `
-      .node rect, .node circle, .node ellipse, .node polygon, .node path { filter: none !important; }
-      .cluster rect { filter: none !important; rx: 10px; ry: 10px; }
+      .node rect, .node circle, .node ellipse, .node polygon, .node path {
+        filter: none !important;
+        stroke: ${vars.nodeBorder} !important;
+      }
+      .cluster rect {
+        filter: none !important;
+        stroke: ${vars.clusterBorder} !important;
+        rx: 10px;
+        ry: 10px;
+      }
       .node .label, .edgeLabel { font-weight: 500; }
       .edgePath .path { stroke-width: 1.1px; }
     `,
@@ -185,65 +198,103 @@ export const mermaidSchema = $nodeSchema("mermaid_block", () => ({
 
 /* ------------------------------ 视图 ------------------------------ */
 
+/** 按首行关键字给出图类型，标题栏上显示成「流程图」「时序图」这类名字 */
+function diagramLabel(src: string): string {
+  const first = src.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  if (first === "graph" || first.startsWith("flowchart")) return "流程图";
+  if (first.startsWith("sequencediagram")) return "时序图";
+  if (first.startsWith("classdiagram")) return "类图";
+  if (first.startsWith("statediagram")) return "状态图";
+  if (first.startsWith("erdiagram")) return "关系图";
+  if (first === "gantt") return "甘特图";
+  if (first === "mindmap") return "思维导图";
+  if (first === "pie") return "饼图";
+  if (first === "timeline") return "时间线";
+  if (first === "journey") return "用户旅程";
+  if (first === "gitgraph") return "提交图";
+  return "Mermaid 图表";
+}
+
 const view: NodeViewConstructor = (_node, editorView, getPos) => {
   const dom = document.createElement("div");
   dom.className = "md-diagram md-diagram-mermaid";
-  const firstWord = String(_node.attrs.value ?? "").trim().split(/\s+/)[0];
-  if (["gantt", "timeline", "gitGraph"].includes(firstWord)) dom.classList.add("md-diagram-wide");
   dom.contentEditable = "false";
-
-  const canvas = document.createElement("div");
-  canvas.className = "md-diagram-canvas";
-  dom.appendChild(canvas);
 
   let value = String(_node.attrs.value ?? "");
   let editor: SourceEditorHandle | null = null;
+  let chrome: CardBar | null = null;
   let destroyed = false;
   let token = 0;
   let previewToken = 0;
 
-  const showPlaceholder = (text: string, cls = "") => {
-    canvas.innerHTML = "";
+  const clearChrome = () => {
+    chrome?.destroy();
+    chrome = null;
+  };
+
+  const showPlaceholder = (target: HTMLElement, text: string, cls = "") => {
+    target.innerHTML = "";
     const tip = document.createElement("div");
     tip.className = `md-diagram-hint ${cls}`.trim();
     tip.textContent = text;
-    canvas.appendChild(tip);
+    target.appendChild(tip);
   };
 
   async function render() {
     if (destroyed || editor) return;
     const my = ++token;
+    clearChrome();
+    dom.textContent = "";
+
+    // 空图也保留标题栏，只把画布换成一行提示
+    chrome = createCardBar(diagramLabel(value), () => value);
+    dom.appendChild(chrome.el);
+
     if (!value.trim()) {
       dom.classList.add("is-empty");
-      showPlaceholder("点击编辑 Mermaid 源码");
+      dom.classList.remove("md-diagram-wide");
+      const empty = document.createElement("div");
+      empty.className = "md-diagram-canvas";
+      dom.appendChild(empty);
+      showPlaceholder(empty, "点击编辑 Mermaid 源码");
       return;
     }
+
     dom.classList.remove("is-empty");
-    showPlaceholder("正在渲染…", "loading");
+    const first = value.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    dom.classList.toggle("md-diagram-wide", ["gantt", "timeline", "gitgraph"].includes(first));
+
+    const box = document.createElement("div");
+    box.className = "md-diagram-canvas";
+    dom.appendChild(box);
+    showPlaceholder(box, "正在渲染…", "loading");
+
     try {
       const api = await ensureMermaid();
       if (!api) throw new Error("mermaid 加载失败");
       const { svg } = await api.render(`dd-mermaid-${++seq}`, value);
       if (destroyed || editor || my !== token) return;
-      canvas.innerHTML = svg;
+      box.innerHTML = svg;
     } catch (e) {
       if (destroyed || editor || my !== token) return;
-      canvas.innerHTML = "";
+      box.innerHTML = "";
       const err = document.createElement("div");
       err.className = "md-diagram-hint error";
       err.textContent = `Mermaid 没有画出这张图：${(e as Error)?.message ?? e}`;
-      canvas.appendChild(err);
+      box.appendChild(err);
       const pre = document.createElement("pre");
       pre.textContent = value;
-      canvas.appendChild(pre);
+      box.appendChild(pre);
     }
   }
 
   const startEdit = () => {
     if (!editorView.editable || editor) return;
-    canvas.innerHTML = "";
+    clearChrome();
+    dom.textContent = "";
+    dom.classList.remove("is-empty");
 
-    const finish = (commit: boolean, next: string) => {
+    const finish = (commit: boolean, next: string, enter = false) => {
       if (!editor) return;
       const ed = editor;
       editor = null;
@@ -251,9 +302,11 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       const pos = typeof getPos === "function" ? getPos() : undefined;
       if (commit && next !== value && typeof pos === "number") {
         editorView.dispatch(editorView.state.tr.setNodeMarkup(pos, undefined, { value: next }));
+        if (enter) insertParagraphAfterBlock(pos);
         return;
       }
       render();
+      if (enter && typeof pos === "number") insertParagraphAfterBlock(pos);
     };
 
     /** 空的编辑卡里按退格：整块删掉，别留一张删不掉的空图 */
@@ -286,19 +339,17 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     };
 
     const card = mountSourceEditor({
-      title: "Mermaid 图表",
-      tag: "```mermaid",
+      title: diagramLabel(value),
       value,
-      minRows: 8,
+      lang: "mermaid",
       onPreview: (v, host) => void previewDiagram(v, host),
-      onCommit: (v) => finish(true, v),
+      onCommit: (v, enter) => finish(true, v, enter),
       onCancel: () => finish(false, value),
       onEmptyBackspace: () => removeSelf(),
     });
-    canvas.appendChild(card.root);
+    dom.appendChild(card.root);
     editor = card;
-    card.area.focus();
-    card.area.setSelectionRange(card.area.value.length, card.area.value.length);
+    card.focusEnd();
   };
 
   dom.addEventListener("mousedown", (ev) => {
@@ -311,12 +362,15 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     startEdit();
   });
 
-  // 主题切换后重画：Mermaid 的颜色写死在 SVG 里
+  // 内容块主题切换后重画：Mermaid 的颜色写死在 SVG 里
   const themeOb = new MutationObserver(() => {
     initedTheme = "";
     render();
   });
-  themeOb.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  themeOb.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-block-theme"],
+  });
 
   // 用 setTimeout 而不是 rAF：插入后如果窗口不在前台，rAF 可能一直不回调，会留下空白块
   setTimeout(render, 0);
@@ -338,6 +392,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     destroy: () => {
       destroyed = true;
       themeOb.disconnect();
+      clearChrome();
       editor?.destroy();
       editor = null;
       dom.remove();

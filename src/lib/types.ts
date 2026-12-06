@@ -115,6 +115,8 @@ export interface SearchIndexStatus {
 export interface Settings {
   vaultPath: string;
   theme: "light" | "dark";
+  /** 正文内容块（代码 / 公式 / 图表卡片）的明暗主题，独立于应用主题 */
+  blockTheme: "light" | "dark";
   recentVaults: string[];
   lastDoc: string;
   autoLockMinutes: number;

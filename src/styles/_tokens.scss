@@ -121,6 +121,88 @@ $code-fg: #e8e6f0;
   --card-inner: rgba(255, 255, 255, 0.058);
 }
 
+// ---------- 内容块（代码 / 公式 / 图表卡片） ----------
+// 独立于应用主题，由设置里的「内容块主题」切换。默认深色。
+:root {
+  --blk-bg: #1b1a22;
+  --blk-bar: #232230;
+  --blk-line: rgba(255, 255, 255, 0.075);
+  --blk-line-2: rgba(255, 255, 255, 0.13);
+  --blk-fg: #e8e6f0;
+  --blk-muted: #9d99ad;
+  --blk-ok: #7ee0a3;
+  --blk-inner: #1b1a22;
+  --blk-soft: rgba(255, 255, 255, 0.022);
+  --blk-hover: rgba(255, 255, 255, 0.07);
+  --blk-shadow: 0 16px 36px -26px rgba(0, 0, 0, 0.9);
+
+  --blk-code-bg: #1b1a22;
+  --blk-code-fg: #e8e6f0;
+  --blk-code-gutter: #5e5c6d;
+  --blk-code-active: rgba(255, 255, 255, 0.028);
+  --blk-caret: #c9b8ff;
+  --blk-sel: rgba(140, 124, 255, 0.26);
+
+  --blk-syn-keyword: #ff9d76;
+  --blk-syn-fn: #82aaff;
+  --blk-syn-string: #a8e6a1;
+  --blk-syn-comment: #6f7082;
+  --blk-syn-number: #f5c76b;
+  --blk-syn-type: #7dd3fc;
+  --blk-syn-var: #d8d6e3;
+  --blk-syn-op: #a6a3b6;
+  --blk-syn-meta: #b8a8ff;
+  --blk-syn-invalid: #ff6b81;
+
+  --blk-chart-1: #9c92ff;
+  --blk-chart-2: #5cc08c;
+  --blk-chart-3: #e2a93b;
+  --blk-chart-4: #ff7b7f;
+  --blk-chart-5: #d8a45c;
+  --blk-chart-6: #5ab6d0;
+  --blk-chart-7: #b99bff;
+}
+
+[data-block-theme="light"] {
+  --blk-bg: #f7f6f2;
+  --blk-bar: #f1efe9;
+  --blk-line: #e5e1d8;
+  --blk-line-2: #d8d3c7;
+  --blk-fg: #2a2721;
+  --blk-muted: #8c877c;
+  --blk-ok: #2f8f5b;
+  --blk-inner: #ffffff;
+  --blk-soft: rgba(28, 24, 52, 0.03);
+  --blk-hover: rgba(28, 24, 52, 0.06);
+  --blk-shadow: 0 18px 40px -30px rgba(28, 26, 22, 0.28);
+
+  --blk-code-bg: #fbfaf7;
+  --blk-code-fg: #2c2a3d;
+  --blk-code-gutter: #b3ada0;
+  --blk-code-active: rgba(28, 24, 52, 0.035);
+  --blk-caret: #5f53d6;
+  --blk-sel: rgba(95, 83, 214, 0.18);
+
+  --blk-syn-keyword: #a4491f;
+  --blk-syn-fn: #2f5fbf;
+  --blk-syn-string: #2f7d4f;
+  --blk-syn-comment: #9a948a;
+  --blk-syn-number: #a8741a;
+  --blk-syn-type: #1f7a8c;
+  --blk-syn-var: #3d3a33;
+  --blk-syn-op: #7a7468;
+  --blk-syn-meta: #7a5cc7;
+  --blk-syn-invalid: #c0392b;
+
+  --blk-chart-1: #5f53d6;
+  --blk-chart-2: #2f8f5b;
+  --blk-chart-3: #d9930b;
+  --blk-chart-4: #cf4549;
+  --blk-chart-5: #b4813a;
+  --blk-chart-6: #3f8ea8;
+  --blk-chart-7: #8a5cc7;
+}
+
 // 强调色：data-accent 只换品牌四色，其余色板不动
 [data-accent="blue"] {
   --brand: #2f6fed;

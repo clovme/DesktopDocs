@@ -12,7 +12,9 @@ import { $nodeSchema, $remark, $view, $inputRule } from "@milkdown/kit/utils";
 import { InputRule } from "@milkdown/kit/prose/inputrules";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import remarkMath from "remark-math";
-import { mountSourceEditor, type SourceEditorHandle, type SourceEditorTool } from "./sourceEditor";
+import { createCardBar, type CardBar } from "./blockChrome";
+import { insertParagraphAfterBlock } from "./editor";
+import { mountSourceEditor, type SourceEditorHandle, type SourceEditorToolGroup } from "./sourceEditor";
 
 /* ------------------------------ KaTeX 懒加载 ------------------------------ */
 
@@ -107,25 +109,152 @@ export const mathBlockSchema = $nodeSchema("math_block", () => ({
 
 /* ------------------------------ 视图（画公式 / 单击改） ------------------------------ */
 
-/** 公式卡标题栏里的快捷插入按钮：点一下把片段塞到光标处，{ } 里留好落点 */
-const FORMULA_TOOLS: SourceEditorTool[] = [
-  { label: "a/b", title: "分式：\\frac{}{}", insert: "\\frac{}{}", caret: 6 },
-  { label: "x²", title: "上标：^{}", insert: "^{}", caret: 2 },
-  { label: "x₂", title: "下标：_{}", insert: "_{}", caret: 2 },
-  { label: "√", title: "平方根：\\sqrt{}", insert: "\\sqrt{}", caret: 6 },
-  { label: "∑", title: "求和：\\sum_{}^{}", insert: "\\sum_{}^{}", caret: 6 },
-  { label: "∫", title: "积分：\\int_{}^{}", insert: "\\int_{}^{}", caret: 6 },
-  { label: "lim", title: "极限：\\lim_{x \\to 0}", insert: "\\lim_{x \\to 0}", caret: 6 },
-  { label: "( )", title: "自适应括号：\\left(\\right)", insert: "\\left(\\right)", caret: 6 },
-  { label: "|x|", title: "绝对值：\\left|\\right|", insert: "\\left|\\right|", caret: 6 },
-  { label: "≤", title: "小于等于：\\leq", insert: "\\leq " },
-  { label: "α", title: "希腊字母：\\alpha", insert: "\\alpha " },
-  { label: "π", title: "圆周率：\\pi", insert: "\\pi " },
-  { label: "∞", title: "无穷：\\infty", insert: "\\infty " },
-  { label: "→", title: "箭头：\\to", insert: "\\to " },
-  { label: "[矩阵]", title: "方括号 3×3 矩阵", insert: "\\begin{bmatrix}\n2 & 4 & 6 \\\\\n8 & 10 & 12 \\\\\n14 & 16 & 18 \\\\\n\\end{bmatrix}", caret: 16 },
-  { label: "(矩阵)", title: "圆括号 3×2 矩阵", insert: "\\begin{pmatrix}\n1 & 2 \\\\\n3 & 4 \\\\\n3 & 4 \\\\\n\\end{pmatrix}", caret: 16 },
-  { label: "换行", title: "公式内换行：\\\\（另起一行）", insert: "\\\\\n" },
+/**
+ * 公式结构条：按用途分组，一组一行。
+ *
+ * 模板统一写成带空槽的形式（\frac{}{}）：插入后光标落在第一个 {} 里，
+ * 直接敲内容，不用先把示例字母删掉。
+ */
+const FORMULA_GROUPS: SourceEditorToolGroup[] = [
+  {
+    title: "结构",
+    items: [
+      { label: "a/b", title: "分式 \\frac{}{}", insert: "\\frac{}{}" },
+      { label: "√", title: "平方根 \\sqrt{}", insert: "\\sqrt{}" },
+      { label: "ⁿ√", title: "n 次根 \\sqrt[n]{}", insert: "\\sqrt[n]{}" },
+      { label: "x²", title: "上标 x^{}", insert: "^{}" },
+      { label: "x₂", title: "下标 x_{}", insert: "_{}" },
+      { label: "( )", title: "自适应圆括号 \\left(\\right)", insert: "\\left(\\right)" },
+      { label: "[ ]", title: "自适应方括号 \\left[\\right]", insert: "\\left[\\right]" },
+      { label: "{ }", title: "自适应花括号 \\left\\{\\right\\}", insert: "\\left\\{\\right\\}" },
+      { label: "|x|", title: "绝对值 / 范数 \\left|\\right|", insert: "\\left|\\right|" },
+      { label: "⌈⌉", title: "向上取整", insert: "\\left\\lceil\\right\\rceil" },
+      { label: "⌊⌋", title: "向下取整", insert: "\\left\\lfloor\\right\\rfloor" },
+    ],
+  },
+  {
+    title: "算符",
+    items: [
+      { label: "∑", title: "求和 \\sum_{}^{}", insert: "\\sum_{}^{}" },
+      { label: "∏", title: "连乘 \\prod_{}^{}", insert: "\\prod_{}^{}" },
+      { label: "∫", title: "积分 \\int_{}^{}", insert: "\\int_{}^{}" },
+      { label: "∬", title: "二重积分 \\iint_{}^{}", insert: "\\iint_{}^{}" },
+      { label: "∭", title: "三重积分 \\iiint_{}^{}", insert: "\\iiint_{}^{}" },
+      { label: "∮", title: "环路积分 \\oint_{}^{}", insert: "\\oint_{}^{}" },
+      { label: "lim", title: "极限 \\lim_{x\\to0}", insert: "\\lim_{x \\to 0}" },
+    ],
+  },
+  {
+    title: "函数",
+    items: [
+      { label: "d/dx", title: "导数 \\frac{d}{dx}", insert: "\\frac{d}{dx}" },
+      { label: "∂/∂x", title: "偏导 \\frac{\\partial}{\\partial x}", insert: "\\frac{\\partial}{\\partial x}" },
+      { label: "log", title: "对数 \\log_{}^{}", insert: "\\log_{}^{}" },
+      { label: "ln", title: "自然对数 \\ln", insert: "\\ln " },
+      { label: "sin", title: "正弦 \\sin", insert: "\\sin " },
+      { label: "cos", title: "余弦 \\cos", insert: "\\cos " },
+      { label: "tan", title: "正切 \\tan", insert: "\\tan " },
+    ],
+  },
+  {
+    title: "符号",
+    items: [
+      { label: "⋅", title: "点乘 \\cdot", insert: "\\cdot " },
+      { label: "×", title: "乘号 / 叉乘 \\times", insert: "\\times " },
+      { label: "÷", title: "除号 \\div", insert: "\\div " },
+      { label: "±", title: "正负号 \\pm", insert: "\\pm " },
+      { label: "≤", title: "小于等于 \\leq", insert: "\\leq " },
+      { label: "≥", title: "大于等于 \\geq", insert: "\\geq " },
+      { label: "≠", title: "不等于 \\neq", insert: "\\neq " },
+      { label: "≈", title: "约等于 \\approx", insert: "\\approx " },
+      { label: "≡", title: "恒等于 \\equiv", insert: "\\equiv " },
+      { label: "∝", title: "正比于 \\propto", insert: "\\propto " },
+      { label: "→", title: "箭头 \\to", insert: "\\to " },
+      { label: "⇒", title: "推出 \\Rightarrow", insert: "\\Rightarrow " },
+      { label: "⇔", title: "等价 \\Leftrightarrow", insert: "\\Leftrightarrow " },
+      { label: "∞", title: "无穷 \\infty", insert: "\\infty " },
+      { label: "°", title: "角度 ^{\\circ}", insert: "^{\\circ}" },
+    ],
+  },
+  {
+    title: "集合",
+    items: [
+      { label: "∈", title: "属于 \\in", insert: "\\in " },
+      { label: "∉", title: "不属于 \\notin", insert: "\\notin " },
+      { label: "⊂", title: "真子集 \\subset", insert: "\\subset " },
+      { label: "⊆", title: "子集 \\subseteq", insert: "\\subseteq " },
+      { label: "∪", title: "并集 \\cup", insert: "\\cup " },
+      { label: "∩", title: "交集 \\cap", insert: "\\cap " },
+      { label: "∅", title: "空集 \\varnothing", insert: "\\varnothing " },
+      { label: "∀", title: "任意 \\forall", insert: "\\forall " },
+      { label: "∃", title: "存在 \\exists", insert: "\\exists " },
+    ],
+  },
+  {
+    title: "矩阵",
+    items: [
+      { label: "向量", title: "向量 \\vec{}", insert: "\\vec{}" },
+      { label: "估计", title: "单位向量 / 估计值 \\hat{}", insert: "\\hat{}" },
+      { label: "平均值", title: "共轭 / 平均值 \\overline{}", insert: "\\overline{}" },
+      { label: "组合数", title: "二项式系数 \\binom{}{}", insert: "\\binom{}{}" },
+      { label: "分段", title: "分段函数", insert: "\\begin{cases} {} \\\\ {} \\end{cases}" },
+      {
+        label: "对齐",
+        title: "多行按等号对齐",
+        insert: "\\begin{aligned} {} &= {} \\\\ {} &= {} \\end{aligned}",
+      },
+      {
+        label: "(2×2)",
+        title: "圆括号 2×2 矩阵",
+        insert: "\\begin{pmatrix}\n{} & {} \\\\\n{} & {}\n\\end{pmatrix}",
+      },
+      {
+        label: "行列式",
+        title: "2×2 行列式",
+        insert: "\\begin{vmatrix}\n{} & {} \\\\\n{} & {}\n\\end{vmatrix}",
+      },
+      {
+        label: "[3×3]",
+        title: "方括号 3×3 矩阵",
+        insert: "\\begin{bmatrix}\n{} & {} & {} \\\\\n{} & {} & {} \\\\\n{} & {} & {}\n\\end{bmatrix}",
+      },
+      {
+        label: "(3×2)",
+        title: "圆括号 3×2 矩阵",
+        insert: "\\begin{pmatrix}\n{} & {} \\\\\n{} & {} \\\\\n{} & {}\n\\end{pmatrix}",
+      },
+      { label: "转置", title: "转置 ^{T}", insert: "^{T}" },
+      { label: "迹", title: "矩阵迹 \\operatorname{tr}", insert: "\\operatorname{tr}" },
+      { label: "期望", title: "期望 \\mathbb{E}", insert: "\\mathbb{E}" },
+    ],
+  },
+  {
+    title: "希腊",
+    items: [
+      { label: "α", title: "\\alpha", insert: "\\alpha " },
+      { label: "β", title: "\\beta", insert: "\\beta " },
+      { label: "γ", title: "\\gamma", insert: "\\gamma " },
+      { label: "δ", title: "\\delta", insert: "\\delta " },
+      { label: "ε", title: "\\varepsilon", insert: "\\varepsilon " },
+      { label: "θ", title: "\\theta", insert: "\\theta " },
+      { label: "λ", title: "\\lambda", insert: "\\lambda " },
+      { label: "μ", title: "\\mu", insert: "\\mu " },
+      { label: "π", title: "\\pi", insert: "\\pi " },
+      { label: "ρ", title: "\\rho", insert: "\\rho " },
+      { label: "σ", title: "\\sigma", insert: "\\sigma " },
+      { label: "τ", title: "\\tau", insert: "\\tau " },
+      { label: "φ", title: "\\varphi", insert: "\\varphi " },
+      { label: "ω", title: "\\omega", insert: "\\omega " },
+      { label: "Γ", title: "\\Gamma", insert: "\\Gamma " },
+      { label: "Δ", title: "\\Delta", insert: "\\Delta " },
+      { label: "Θ", title: "\\Theta", insert: "\\Theta " },
+      { label: "Λ", title: "\\Lambda", insert: "\\Lambda " },
+      { label: "Σ", title: "\\Sigma", insert: "\\Sigma " },
+      { label: "Φ", title: "\\Phi", insert: "\\Phi " },
+      { label: "Ψ", title: "\\Psi", insert: "\\Psi " },
+      { label: "Ω", title: "\\Omega", insert: "\\Omega " },
+    ],
+  },
 ];
 
 function mathView(block: boolean): NodeViewConstructor {
@@ -137,29 +266,72 @@ function mathView(block: boolean): NodeViewConstructor {
     let cur = node;
     let value = String(node.attrs.value ?? "");
     let editor: SourceEditorHandle | HTMLTextAreaElement | null = null;
+    let chrome: CardBar | null = null;
     let destroyed = false;
+
+    const clearChrome = () => {
+      chrome?.destroy();
+      chrome = null;
+    };
 
     const render = () => {
       if (destroyed || editor) return;
+      clearChrome();
       dom.textContent = "";
-      dom.classList.toggle("md-math-empty", !value.trim());
-      if (!value.trim()) {
-        dom.textContent = "点击编辑公式";
+      const empty = !value.trim();
+      dom.classList.toggle("md-math-empty", empty);
+
+      // 行内公式保持轻量，只有块级公式才有标题栏
+      if (!block) {
+        if (empty) {
+          dom.textContent = "点击编辑公式";
+          return;
+        }
+        if (katex) {
+          try {
+            katex.render(value, dom, {
+              displayMode: value.includes("\n"),
+              throwOnError: false,
+              strict: "ignore",
+              trust: false,
+            });
+          } catch {
+            dom.textContent = value;
+          }
+        } else {
+          dom.textContent = value;
+          loadKatex().then(() => {
+            if (katex) render();
+          });
+        }
+        return;
+      }
+
+      // 空公式也保留标题栏，只把内容区换成一行提示
+      chrome = createCardBar("公式", () => value);
+      dom.appendChild(chrome.el);
+
+      const body = document.createElement("div");
+      body.className = "md-math-body";
+      dom.appendChild(body);
+
+      if (empty) {
+        body.textContent = "点击编辑公式";
         return;
       }
       if (katex) {
         try {
-          katex.render(value, dom, {
-            displayMode: block || value.includes("\n"),
+          katex.render(value, body, {
+            displayMode: true,
             throwOnError: false,
             strict: "ignore",
             trust: false,
           });
         } catch {
-          dom.textContent = value;
+          body.textContent = value;
         }
       } else {
-        dom.textContent = value;
+        body.textContent = value;
         loadKatex().then(() => {
           if (katex) render();
         });
@@ -169,9 +341,11 @@ function mathView(block: boolean): NodeViewConstructor {
     //** 单击就地改 LaTeX：块级公式是源码 + 实时预览卡片，行内公式保持轻量输入框 */
     const startEdit = () => {
       if (!view.editable || editor) return;
+      clearChrome();
       dom.textContent = "";
+      dom.classList.remove("md-math-empty");
 
-      const finish = (commit: boolean, next: string) => {
+      const finish = (commit: boolean, next: string, enter = false) => {
         if (!editor) return;
         const ed = editor;
         editor = null;
@@ -180,9 +354,11 @@ function mathView(block: boolean): NodeViewConstructor {
         const pos = typeof getPos === "function" ? getPos() : undefined;
         if (commit && next !== value && typeof pos === "number") {
           view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { value: next }));
+          if (enter) insertParagraphAfterBlock(pos);
           return; // update() 会带着新值重画
         }
         render();
+        if (enter && typeof pos === "number") insertParagraphAfterBlock(pos);
       };
 
       /** 空的编辑卡里按退格：整块删掉，别留一张删不掉的空卡 */
@@ -219,19 +395,17 @@ function mathView(block: boolean): NodeViewConstructor {
       if (block) {
         const card = mountSourceEditor({
           title: "公式",
-          tag: "$$",
           value,
-          minRows: 4,
-          tools: FORMULA_TOOLS,
+          lang: "latex",
+          toolGroups: FORMULA_GROUPS,
           onPreview: (v, host) => void previewMath(v, host),
-          onCommit: (v) => finish(true, v),
+          onCommit: (v, enter) => finish(true, v, enter),
           onCancel: () => finish(false, value),
           onEmptyBackspace: () => removeSelf(),
         });
         dom.appendChild(card.root);
         editor = card;
-        card.area.focus();
-        card.area.setSelectionRange(card.area.value.length, card.area.value.length);
+        card.focusEnd();
         return;
       }
 
@@ -292,6 +466,7 @@ function mathView(block: boolean): NodeViewConstructor {
       ignoreMutation: () => true,
       destroy: () => {
         destroyed = true;
+        clearChrome();
         if (editor) {
           if (editor instanceof HTMLElement) editor.remove();
           else editor.destroy();

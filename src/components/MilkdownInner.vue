@@ -12,13 +12,22 @@ import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, saveAttachmentAs } from "../lib/api";
 import { app, askConfirm, refreshAttachments, toast } from "../lib/store";
-import { setEditor, clearEditor, applyEditable, insertImage, getView, deleteCodeBlockDom, tabIndent } from "../lib/editor";
+import {
+  setEditor,
+  clearEditor,
+  applyEditable,
+  insertImage,
+  getView,
+  deleteCodeBlockDom,
+  tabIndent,
+  appendParagraphAfterSelection,
+} from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
 import { mermaidPlugins } from "../lib/mermaid";
 import { chartPlugins } from "../lib/chart";
 import { attachmentPlugins } from "../lib/attachment";
-import { codeBlockOptions } from "../lib/codeblock";
+import { codeBlockOptions, codeBlockEditablePlugin } from "../lib/codeblock";
 import { cardTrailingPlugin } from "../lib/cards";
 import { bindCodeBlockExtras } from "../lib/codefold";
 
@@ -71,6 +80,8 @@ const { loading, get } = useEditor((root) => {
   // 代码块换成 CodeMirror 视图：语法高亮、行号、复制按钮都交给这个节点视图，
   // 仍然读写 commonmark 的 code_block，Markdown 源文件不受影响。
   editor.use(codeBlockComponent);
+  // 代码块 CM 的只读状态要跟着阅读/编辑模式走，见 codeblock.ts 里的说明
+  editor.use(codeBlockEditablePlugin);
   editor.config((ctx) => {
     ctx.update(codeBlockConfig.key, (prev) => ({ ...prev, ...codeBlockOptions }));
   });
@@ -238,6 +249,7 @@ function bindCodeLanguageInput() {
   rootEl.addEventListener("keydown", onEmptyCodeBlockKey, true);
   rootEl.addEventListener("keydown", onAttachmentKey, true);
   rootEl.addEventListener("keydown", onTabKey, true);
+  rootEl.addEventListener("keydown", onCtrlEnterKey, true);
   codeLanguageBound = true;
 }
 
@@ -253,6 +265,18 @@ function onTabKey(e: KeyboardEvent) {
   if (!target?.closest?.(".ProseMirror")) return;
   const res = tabIndent(e.shiftKey);
   if (res === "none") return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+/** Ctrl/Cmd + Enter：不管光标在哪，都在当前顶层块后面接一个空段落并挪过去 */
+function onCtrlEnterKey(e: KeyboardEvent) {
+  if (app.mode !== "edit" || e.isComposing) return;
+  if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest?.("input, textarea, select, button, .cm-content, iframe")) return;
+  if (!target?.closest?.(".ProseMirror")) return;
+  if (!appendParagraphAfterSelection()) return;
   e.preventDefault();
   e.stopPropagation();
 }
@@ -434,6 +458,7 @@ onBeforeUnmount(() => {
     rootEl.removeEventListener("keydown", onEmptyCodeBlockKey, true);
     rootEl.removeEventListener("keydown", onAttachmentKey, true);
     rootEl.removeEventListener("keydown", onTabKey, true);
+    rootEl.removeEventListener("keydown", onCtrlEnterKey, true);
   }
   pasteBound = false;
   linkBound = false;

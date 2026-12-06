@@ -22,6 +22,7 @@ import {
   toast,
 } from "../lib/store";
 import * as el from "../lib/editor";
+import { CHART_TEMPLATES, DIAGRAM_TEMPLATES, type ChartKind, type DiagramKind } from "../lib/diagrams";
 import { toEditorMd } from "../lib/images";
 import {
   toggleStrongCommand,
@@ -350,51 +351,6 @@ function insertFormula() {
   queueBar();
 }
 
-/** 各图种的起步模板：插进去就能出图，点一下再改 */
-const DIAGRAM_TEMPLATES = {
-  flow: `flowchart TD
-  A[开始] --> B{条件判断}
-  B -->|是| C[处理]
-  B -->|否| D[结束]`,
-  sequence: `sequenceDiagram
-  用户->>编辑器: 打开文档
-  编辑器->>Mermaid: 渲染图表
-  Mermaid-->>编辑器: 返回 SVG
-  编辑器-->>用户: 显示图表`,
-  gantt: `gantt
-  title 项目计划
-  dateFormat YYYY-MM-DD
-  axisFormat %m-%d
-  section 阶段一
-  需求梳理: done, t1, 2026-12-01, 3d
-  设计开发: active, t2, after t1, 5d
-  section 阶段二
-  测试上线: t3, after t2, 4d`,
-  mindmap: `mindmap
-  root((主题))
-    分支一
-      要点
-    分支二
-      要点`,
-  er: `erDiagram
-  USER ||--o{ DOCUMENT : 创建
-  DOCUMENT ||--o{ ATTACHMENT : 引用`,
-  state: `stateDiagram-v2
-  [*] --> 草稿
-  草稿 --> 已发布: 发布
-  已发布 --> 归档: 归档
-  归档 --> [*]`,
-  classDiagram: `classDiagram
-  class Document {
-    +String title
-    +String path
-    +save()
-  }
-  Document <|-- Note`,
-} as const;
-
-type DiagramKind = keyof typeof DIAGRAM_TEMPLATES;
-
 function insertDiagram(kind: DiagramKind) {
   if (!el.insertMermaidBlock(DIAGRAM_TEMPLATES[kind])) {
     toast("命令未生效：编辑器未就绪");
@@ -402,28 +358,6 @@ function insertDiagram(kind: DiagramKind) {
   }
   queueBar();
 }
-
-/** 统计图起步模板：type / title / labels / data 四行 */
-const CHART_TEMPLATES = {
-  bar: `type: bar
-title: 每周新增文档
-labels: 第1周, 第2周, 第3周, 第4周
-data: 12, 35, 28, 41`,
-  line: `type: line
-title: 每周新增文档
-labels: 第1周, 第2周, 第3周, 第4周
-data: 12, 35, 28, 41`,
-  pie: `type: pie
-title: 文档类型占比
-labels: 编程, 小说, 日记
-data: 18, 6, 9`,
-  doughnut: `type: doughnut
-title: 文档类型占比
-labels: 编程, 小说, 日记
-data: 18, 6, 9`,
-} as const;
-
-type ChartKind = keyof typeof CHART_TEMPLATES;
 
 function insertChart(kind: ChartKind) {
   if (!el.insertChartBlock(CHART_TEMPLATES[kind])) {
@@ -835,6 +769,7 @@ const menus: Record<MenuKey, { title: string; items: MenuItem[] }> = {
       { label: "关系图（ER）", hint: "erDiagram", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("er") },
       { label: "状态图", hint: "stateDiagram", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("state") },
       { label: "类图", hint: "classDiagram", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("classDiagram") },
+      { label: "其他 Mermaid", hint: "mermaid", when: () => app.settings.mermaidEnabled, act: () => insertDiagram("mermaid") },
       { label: "柱状图", hint: "chart · bar", sep: true, when: () => app.settings.chartEnabled, act: () => insertChart("bar") },
       { label: "折线图", hint: "chart · line", when: () => app.settings.chartEnabled, act: () => insertChart("line") },
       { label: "饼图", hint: "chart · pie", when: () => app.settings.chartEnabled, act: () => insertChart("pie") },

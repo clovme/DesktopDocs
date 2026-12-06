@@ -12,6 +12,8 @@
  */
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
+import { createCardBar, type CardBar } from "./blockChrome";
+import { insertParagraphAfterBlock } from "./editor";
 import { mountSourceEditor, type SourceEditorHandle } from "./sourceEditor";
 
 type ChartCtor = typeof import("chart.js/auto")["default"];
@@ -78,18 +80,9 @@ function parseSpec(src: string): Spec | { error: string } {
   return { kind: type, title: map.title ?? "", labels, data };
 }
 
-/** 主题里的颜色拿来做调色板，深浅色切换时跟着变 */
+/** 内容块主题里的七色，深浅色切换时跟着变 */
 function palette() {
-  const list = [
-    cssVar("--brand", "#5f53d6"),
-    cssVar("--ok", "#2f8f5b"),
-    cssVar("--star", "#d9930b"),
-    cssVar("--danger", "#cf4549"),
-    cssVar("--warn", "#b4813a"),
-    "#3f8ea8",
-    "#8a5cc7",
-  ];
-  return list;
+  return [1, 2, 3, 4, 5, 6, 7].map((i) => cssVar(`--blk-chart-${i}`, "#5f53d6"));
 }
 
 /* ------------------------------ 节点 ------------------------------ */
@@ -133,32 +126,35 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
   dom.className = "md-diagram md-diagram-chart";
   dom.contentEditable = "false";
 
-  const canvas = document.createElement("div");
-  canvas.className = "md-diagram-canvas";
-  dom.appendChild(canvas);
-
   let value = String(_node.attrs.value ?? "");
   let chart: any = null;
   let previewChart: any = null;
   let editor: SourceEditorHandle | null = null;
+  let chrome: CardBar | null = null;
   let destroyed = false;
   let token = 0;
   let previewToken = 0;
 
-  const hint = (text: string, cls = "") => {
-    canvas.innerHTML = "";
+  const clearChrome = () => {
+    chrome?.destroy();
+    chrome = null;
+  };
+
+  const hint = (target: HTMLElement, text: string, cls = "") => {
+    target.innerHTML = "";
     const tip = document.createElement("div");
     tip.className = `md-diagram-hint ${cls}`.trim();
     tip.textContent = text;
-    canvas.appendChild(tip);
+    target.appendChild(tip);
   };
 
   /** 真正把配置画到某个 canvas 上，主视图和编辑卡里的实时预览共用 */
   function paint(cv: HTMLCanvasElement, spec: Spec) {
     const colors = palette();
-    const brand = cssVar("--brand", "#5f53d6");
-    const text = cssVar("--text", "#1c1a16");
-    const grid = cssVar("--line", "#e5e1d8");
+    const brand = colors[0];
+    const text = cssVar("--blk-fg", "#e8e6f0");
+    const grid = cssVar("--blk-line", "rgba(255, 255, 255, 0.08)");
+    const withAlpha = (hex: string, alpha: string) => (hex.startsWith("#") ? `${hex}${alpha}` : hex);
     const isPie = spec.kind === "pie" || spec.kind === "doughnut";
     const data = {
       labels: spec.labels,
@@ -167,13 +163,14 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
           ? {
               data: spec.data,
               backgroundColor: spec.labels.map((_, i) => colors[i % colors.length]),
-              borderColor: cssVar("--win", "#ffffff"),
+              borderColor: cssVar("--blk-inner", "#1b1a22"),
               borderWidth: 2,
             }
           : {
               label: spec.title || "数值",
               data: spec.data,
-              backgroundColor: spec.kind === "bar" ? `${brand}cc` : `${brand}22`,
+              backgroundColor:
+                spec.kind === "bar" ? withAlpha(brand, "cc") : withAlpha(brand, "22"),
               borderColor: brand,
               borderWidth: spec.kind === "line" ? 2 : 0,
               borderRadius: spec.kind === "bar" ? 6 : 0,
@@ -215,34 +212,53 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     const my = ++token;
     chart?.destroy?.();
     chart = null;
-    if (!value.trim()) {
+    clearChrome();
+    dom.textContent = "";
+
+    const empty = !value.trim();
+    const spec = empty ? null : parseSpec(value);
+    // 空图也保留标题栏，只把画布换成一行提示
+    chrome = createCardBar(
+      !spec || "error" in spec ? "统计图" : KIND_LABEL[spec.kind],
+      () => value
+    );
+    dom.appendChild(chrome.el);
+
+    if (empty || !spec) {
       dom.classList.add("is-empty");
-      hint("点击编辑图表配置（type / title / labels / data）");
+      const blank = document.createElement("div");
+      blank.className = "md-diagram-canvas";
+      dom.appendChild(blank);
+      hint(blank, "点击编辑图表配置（type / title / labels / data）");
       return;
     }
     dom.classList.remove("is-empty");
-    const spec = parseSpec(value);
+
+    const box = document.createElement("div");
+    box.className = "md-diagram-canvas";
+    dom.appendChild(box);
+
     if ("error" in spec) {
-      hint(`图表配置有问题：${spec.error}`, "error");
+      hint(box, `图表配置有问题：${spec.error}`, "error");
       return;
     }
-    hint("正在画图…", "loading");
+    hint(box, "正在画图…", "loading");
     try {
       await loadChart();
       if (destroyed || editor || my !== token) return;
       if (!Chart) throw new Error("Chart.js 加载失败");
 
-      canvas.innerHTML = "";
-      const box = document.createElement("div");
-      box.className = "md-chart-box";
+      box.innerHTML = "";
+      const inner = document.createElement("div");
+      inner.className = "md-chart-box";
       const cv = document.createElement("canvas");
-      box.appendChild(cv);
-      canvas.appendChild(box);
+      inner.appendChild(cv);
+      box.appendChild(inner);
 
       chart = paint(cv, spec);
     } catch (e) {
       if (destroyed || editor || my !== token) return;
-      hint(`统计图没有画出来：${(e as Error)?.message ?? e}`, "error");
+      hint(box, `统计图没有画出来：${(e as Error)?.message ?? e}`, "error");
     }
   }
 
@@ -250,9 +266,11 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     if (!editorView.editable || editor) return;
     chart?.destroy?.();
     chart = null;
-    canvas.innerHTML = "";
+    clearChrome();
+    dom.textContent = "";
+    dom.classList.remove("is-empty");
 
-    const finish = (commit: boolean, next: string) => {
+    const finish = (commit: boolean, next: string, enter = false) => {
       if (!editor) return;
       const ed = editor;
       editor = null;
@@ -262,9 +280,11 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       const pos = typeof getPos === "function" ? getPos() : undefined;
       if (commit && next !== value && typeof pos === "number") {
         editorView.dispatch(editorView.state.tr.setNodeMarkup(pos, undefined, { value: next }));
+        if (enter) insertParagraphAfterBlock(pos);
         return;
       }
       render();
+      if (enter && typeof pos === "number") insertParagraphAfterBlock(pos);
     };
 
     /** 空的编辑卡里按退格：整块删掉，别留一张删不掉的空图 */
@@ -309,20 +329,19 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       }
     };
 
+    const spec = parseSpec(value);
     const card = mountSourceEditor({
-      title: "统计图",
-      tag: "```chart",
+      title: "error" in spec ? "统计图" : KIND_LABEL[spec.kind],
       value,
-      minRows: 6,
+      lang: "yaml",
       onPreview: (v, host) => void previewChartFn(v, host),
-      onCommit: (v) => finish(true, v),
+      onCommit: (v, enter) => finish(true, v, enter),
       onCancel: () => finish(false, value),
       onEmptyBackspace: () => removeSelf(),
     });
-    canvas.appendChild(card.root);
+    dom.appendChild(card.root);
     editor = card;
-    card.area.focus();
-    card.area.setSelectionRange(card.area.value.length, card.area.value.length);
+    card.focusEnd();
   };
 
   dom.addEventListener("mousedown", (ev) => {
@@ -336,7 +355,10 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
   });
 
   const themeOb = new MutationObserver(() => render());
-  themeOb.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  themeOb.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-block-theme"],
+  });
 
   // 用 setTimeout 而不是 rAF：插入后如果窗口不在前台，rAF 可能一直不回调，会留下空白块
   setTimeout(render, 0);
@@ -358,6 +380,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     destroy: () => {
       destroyed = true;
       themeOb.disconnect();
+      clearChrome();
       chart?.destroy?.();
       chart = null;
       previewChart?.destroy?.();

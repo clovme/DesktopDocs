@@ -23,6 +23,7 @@ export const app = reactive({
   settings: {
     vaultPath: "",
     theme: "light",
+    blockTheme: "dark",
     recentVaults: [],
     lastDoc: "",
     autoLockMinutes: 5,
@@ -472,6 +473,8 @@ export function applyAppearance() {
   const style = root.style;
 
   root.dataset.accent = s.accent || "blue";
+  // 内容块主题独立于应用主题：代码、公式、图表卡片统一走这一档
+  root.dataset.blockTheme = s.blockTheme === "light" ? "light" : "dark";
 
   style.setProperty("--sans", fontStack(s.uiFont, "sans"));
   style.setProperty("--mono", fontStack(s.editorMono, "mono"));

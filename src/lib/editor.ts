@@ -8,7 +8,16 @@ import { callCommand } from "@milkdown/kit/utils";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { DOMParser } from "@milkdown/kit/prose/model";
 import { sinkListItem, liftListItem } from "@milkdown/kit/prose/schema-list";
-import { goToNextCell } from "@milkdown/kit/prose/tables";
+import {
+  addColumnAfter,
+  addColumnBefore,
+  addRowAfter,
+  addRowBefore,
+  deleteColumn,
+  deleteRow,
+  deleteTable,
+  goToNextCell,
+} from "@milkdown/kit/prose/tables";
 import { wrapInBulletListCommand, toggleLinkCommand } from "@milkdown/kit/preset/commonmark";
 
 export const editorRef = shallowRef<any>(null);
@@ -85,6 +94,13 @@ export function applyEditable(mode: "read" | "edit") {
       /* ignore */
     }
   }
+  try {
+    // 模式切换不改文档，ProseMirror 不会主动刷新节点视图；
+    // 推一个空事务让代码块的装饰重新计算，顺带把 CodeMirror 的只读状态同步过来。
+    v.dispatch(v.state.tr.setMeta("ddEditable", editable));
+  } catch {
+    /* ignore */
+  }
 }
 
 /** 执行 Milkdown 命令（$Command 的 key 才是命令标识） */
@@ -147,6 +163,67 @@ export function selectionInfo(): { text: string; empty: boolean } {
   const { from, to } = v.state.selection;
   if (from === to) return { text: "", empty: true };
   return { text: v.state.doc.textBetween(from, to, "\n", "\n"), empty: false };
+}
+
+/** 右键时把光标落到点击位置；点在当前选区里就保留选区，方便剪切复制 */
+export function placeCaretAt(clientX: number, clientY: number): boolean {
+  const v = view();
+  if (!v) return false;
+  const at = v.posAtCoords({ left: clientX, top: clientY });
+  if (!at) return false;
+  const { from, to } = v.state.selection;
+  if (at.pos >= from && at.pos <= to) return true;
+  try {
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, at.pos)));
+    return true;
+  } catch {
+    // 点在公式 / 图片这类原子块上时，pos 不在文本块里，保持原选区即可
+    return false;
+  }
+}
+
+/** 光标是否在表格里；返回行列数，右键菜单据此决定「删除」能不能点 */
+export function tableInfo(): { rows: number; cols: number } | null {
+  const v = view();
+  if (!v) return null;
+  const { $from } = v.state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    const node = $from.node(d);
+    if (node.type.name !== "table") continue;
+    // $from 在表格里时，index(d) 就是当前行
+    const row = node.child($from.index(d));
+    return { rows: node.childCount, cols: row.childCount };
+  }
+  return null;
+}
+
+export type TableAction =
+  | "rowBefore"
+  | "rowAfter"
+  | "colBefore"
+  | "colAfter"
+  | "rowDelete"
+  | "colDelete"
+  | "tableDelete";
+
+/** 表格右键菜单的动作：插入 / 删除行列与整表 */
+export function tableAction(kind: TableAction): boolean {
+  const v = view();
+  if (!v || !v.editable) return false;
+  const actions = {
+    rowBefore: addRowBefore,
+    rowAfter: addRowAfter,
+    colBefore: addColumnBefore,
+    colAfter: addColumnAfter,
+    rowDelete: deleteRow,
+    colDelete: deleteColumn,
+    tableDelete: deleteTable,
+  } as const;
+  const action = actions[kind];
+  if (!action) return false;
+  const ok = action(v.state, v.dispatch);
+  if (ok) v.focus();
+  return ok;
 }
 
 /** 光标所在的块级状态：标题级别（0=正文）、所在列表、引用块、行内 mark（工具栏高亮用） */
@@ -370,6 +447,57 @@ export function appendBreakAfterDom(dom: HTMLElement | null, nodeNames: readonly
   } catch {
     return false;
   }
+  return true;
+}
+
+/** 在当前光标所在的顶层块后面插入一个空段落，并聚焦过去（Ctrl+Enter 用） */
+export function appendParagraphAfterSelection(): boolean {
+  const v = view();
+  if (!v || !v.editable) return false;
+  const sel = v.state.selection;
+  const $pos = sel.$to;
+  let at: number;
+  if ($pos.depth > 0) {
+    // 段落、列表、引用、表格等：落到最外层块之后
+    at = $pos.after(1);
+  } else {
+    // 顶层原子节点（公式 / 图表 / 图片）后、或文档末尾
+    at = $pos.pos + (sel.empty ? ($pos.nodeAfter?.nodeSize ?? 0) : 0);
+  }
+  const p = v.state.schema.nodes.paragraph?.create();
+  if (!p) return false;
+  try {
+    const tr = v.state.tr.insert(at, p);
+    tr.setSelection(TextSelection.create(tr.doc, at + 1));
+    v.dispatch(tr.scrollIntoView());
+    v.focus();
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/** 在 pos 所在块后面新建一个空段落，并把光标放进去（Ctrl+Enter 从卡片源码区出来时用） */
+export function insertParagraphAfterBlock(pos: number): boolean {
+  const v = view();
+  if (!v) return false;
+  const node = v.state.doc.nodeAt(pos);
+  if (!node) return false;
+  const doc = v.state.doc;
+  const at = pos + node.nodeSize;
+  // 后面已经有一行空段落（卡片补位用的）就直接落进去，别再多插一行
+  const next = doc.nodeAt(at);
+  if (next && next.type.name === "paragraph" && next.content.size === 0) {
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(doc, at + 1)).scrollIntoView());
+    v.focus();
+    return true;
+  }
+  const para = v.state.schema.nodes.paragraph?.create();
+  if (!para) return false;
+  const tr = v.state.tr.insert(at, para);
+  tr.setSelection(TextSelection.create(tr.doc, at + 1));
+  v.dispatch(tr.scrollIntoView());
+  v.focus();
   return true;
 }
 

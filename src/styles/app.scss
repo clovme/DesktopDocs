@@ -870,22 +870,22 @@ textarea,
 }
 
 .tab-bar {
-  height: 38px;
+  height: 40px;
   flex: none;
   display: flex;
   align-items: stretch;
-  background: var(--panel);
+  background: color-mix(in srgb, var(--panel) 62%, var(--win));
   @include m.hairline(bottom);
 }
 
 .tabs {
-  height: 38px;
+  height: 40px;
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 0 10px;
+  gap: 3px;
+  padding: 0 12px;
   overflow-x: auto;
   scrollbar-width: none;
 
@@ -899,18 +899,18 @@ textarea,
   flex: none;
   display: flex;
   align-items: center;
-  padding: 0 10px 0 4px;
-  background: var(--panel);
+  padding: 0 12px 0 4px;
+  background: color-mix(in srgb, var(--panel) 62%, var(--win));
   position: relative;
 
   &::before {
     content: "";
     position: absolute;
-    left: -12px;
+    left: -14px;
     top: 0;
     bottom: 0;
-    width: 12px;
-    background: linear-gradient(to right, transparent, var(--panel));
+    width: 14px;
+    background: linear-gradient(to right, transparent, color-mix(in srgb, var(--panel) 62%, var(--win)));
     pointer-events: none;
   }
 }
@@ -919,20 +919,24 @@ textarea,
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  padding: 0 6px 0 7px;
-  border: 1px solid var(--line);
-  border-radius: t.$r-sm;
-  background: var(--win);
+  height: 28px;
+  padding: 0 7px 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   color: var(--text-3);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  transition: 0.12s;
+  transition: 0.14s;
 
-  &:hover,
-  &.on {
+  &:hover {
     color: var(--text);
-    border-color: var(--brand);
+    background: color-mix(in srgb, var(--win) 60%, transparent);
+  }
+
+  &.on {
+    color: var(--brand);
+    border-color: var(--brand-ring);
     background: var(--brand-soft);
   }
 
@@ -1120,15 +1124,19 @@ textarea,
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 28px;
-  padding: 0 8px 0 10px;
-  border-radius: t.$r-sm;
-  color: var(--text-3);
+  height: 30px;
+  padding: 0 7px 0 11px;
+  border-radius: 8px;
+  color: var(--text-2);
   font-size: 12px;
   white-space: nowrap;
   border: 1px solid transparent;
-  transition: 0.12s;
-  max-width: 200px;
+  transition:
+    background-color 0.14s,
+    color 0.14s,
+    border-color 0.14s,
+    box-shadow 0.14s;
+  max-width: 210px;
   flex: 0 0 auto;
   min-width: 0;
 
@@ -1137,8 +1145,8 @@ textarea,
   }
 
   &:hover {
-    background: var(--panel-2);
-    color: var(--text-2);
+    background: color-mix(in srgb, var(--win) 55%, transparent);
+    color: var(--text);
   }
 
   &.on {
@@ -1146,6 +1154,7 @@ textarea,
     border-color: var(--line);
     color: var(--text);
     font-weight: 500;
+    box-shadow: var(--shadow-1);
   }
 
   .dirty {
@@ -1157,9 +1166,9 @@ textarea,
   }
 
   .x {
-    width: 16px;
-    height: 16px;
-    border-radius: 4px;
+    width: 17px;
+    height: 17px;
+    border-radius: 5px;
     @include m.center;
     color: var(--text-3);
     opacity: 0;
@@ -1178,16 +1187,21 @@ textarea,
 
 .crumb-bar {
   flex: none;
-  height: 34px;
+  height: 40px;
   display: flex;
   align-items: center;
   gap: t.$gap-2;
-  padding: 0 12px 0 14px;
+  padding: 0 14px;
   @include m.hairline(bottom);
   background: var(--win);
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   overflow: hidden;
+
+  /* 编辑模式下紧接着就是格式工具条，只保留工具条下的一条分界线 */
+  .center:has(> .fmt-wrap) > & {
+    border-bottom-color: transparent;
+  }
 
   .spacer {
     flex: 1 1 auto;
@@ -1196,24 +1210,30 @@ textarea,
 
   .bar-sep {
     width: 1px;
-    height: 15px;
+    height: 16px;
     background: var(--line);
-    margin: 0 2px;
+    margin: 0 3px;
+  }
+
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
   }
 
   .chip-btn {
-    height: 24px;
+    height: 26px;
     padding: 0 9px;
-    border-radius: 6px;
-    border: 1px solid var(--line);
+    border-radius: 8px;
+    border: 1px solid transparent;
     background: transparent;
-    color: var(--text-3);
-    font-size: 11.5px;
+    color: var(--text-2);
+    font-size: 12px;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     white-space: nowrap;
-    transition: 0.12s;
+    transition: 0.14s;
 
     svg {
       width: 12px;
@@ -1221,7 +1241,7 @@ textarea,
     }
 
     &:hover {
-      border-color: var(--brand);
+      border-color: transparent;
       background: var(--brand-soft);
       color: var(--brand);
     }
@@ -1232,7 +1252,7 @@ textarea,
 
     /* 源码视图打开时保持高亮 */
     &.on {
-      border-color: var(--brand);
+      border-color: transparent;
       background: var(--brand-soft);
       color: var(--brand);
     }
@@ -1699,11 +1719,11 @@ textarea,
 
 .fmt-bar {
   flex: none;
-  height: 34px;
+  height: 40px;
   display: flex;
   align-items: center;
-  gap: 3px;
-  padding: 0 14px;
+  gap: 2px;
+  padding: 0 12px;
   @include m.hairline(bottom);
   background: var(--win);
   overflow-x: auto;
@@ -1715,14 +1735,15 @@ textarea,
   }
 
   .icon-btn {
-    width: 26px;
-    height: 24px;
-    border-radius: 6px;
+    width: 28px;
+    height: 26px;
+    border-radius: 7px;
     flex: none;
+    color: var(--text-2);
 
     svg {
-      width: 13px;
-      height: 13px;
+      width: 14px;
+      height: 14px;
     }
 
     &:hover {
@@ -1733,9 +1754,9 @@ textarea,
 
   .bar-sep {
     width: 1px;
-    height: 15px;
+    height: 16px;
     background: var(--line);
-    margin: 0 4px;
+    margin: 0 5px;
     flex: none;
   }
 
@@ -1747,7 +1768,7 @@ textarea,
     gap: 2px;
     flex: none;
     padding: 2px;
-    border-radius: 7px;
+    border-radius: 8px;
     transition: background 0.12s;
 
     &.open {
@@ -1765,19 +1786,19 @@ textarea,
 
   .fmt-fold {
     width: auto;
-    min-width: 26px;
-    padding: 0 3px 0 6px;
+    min-width: 28px;
+    padding: 0 4px 0 7px;
     display: inline-flex;
     align-items: center;
     gap: 1px;
 
     &.wide {
-      padding: 0 4px 0 7px;
+      padding: 0 5px 0 8px;
       gap: 3px;
     }
 
     .fold-txt {
-      font-size: 11.5px;
+      font-size: 12px;
       line-height: 1;
       color: var(--text-2);
     }
@@ -1801,7 +1822,7 @@ textarea,
 .crumb {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   flex: 0 1 auto;
   overflow: hidden;
@@ -1822,8 +1843,8 @@ textarea,
   }
 
   b {
-    font-weight: 500;
-    color: var(--text-2);
+    font-weight: 600;
+    color: var(--text);
     flex: 1 1 auto;
   }
 }
@@ -1831,33 +1852,41 @@ textarea,
 .seg {
   display: flex;
   align-items: center;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  gap: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--panel-2);
   overflow: hidden;
-  height: 24px;
+  height: 28px;
 
   button {
-    padding: 0 9px;
-    height: 100%;
+    padding: 0 10px;
+    height: 24px;
+    border-radius: 7px;
     font-size: 11.5px;
-    color: var(--text-3);
+    color: var(--text-2);
     display: flex;
     align-items: center;
     gap: 5px;
+    transition:
+      background-color 0.14s,
+      color 0.14s,
+      box-shadow 0.14s;
 
     &:hover {
-      background: var(--panel);
-      color: var(--text-2);
+      color: var(--text);
     }
 
     &.on {
-      background: var(--brand-soft);
+      background: var(--win);
       color: var(--brand);
-      font-weight: 500;
+      font-weight: 600;
+      box-shadow: var(--shadow-1);
     }
 
     & + button {
-      border-left: 1px solid var(--line);
+      border-left: 0;
     }
   }
 }
@@ -1868,14 +1897,27 @@ textarea,
   overflow-y: auto;
   /* 始终为竖向滚动条留出宽度：没有滚动条时只是不显示，正文不会左右跳 */
   scrollbar-gutter: stable;
-  background: radial-gradient(680px 320px at 50% -8%, rgba(95, 83, 214, 0.05), transparent 70%),
-    var(--win);
+  /* 顶部一层极淡的品牌色，给白纸一点空气感；光晕跟着滚动容器走，不会随正文滚动 */
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--brand) 3.5%, var(--win)) 0,
+    var(--win) 200px
+  );
 }
 
 .paper {
+  width: 100%;
   max-width: var(--paper-w);
   margin: 0 auto;
-  padding: 34px 40px 120px;
+  padding: 42px 48px 140px;
+  box-sizing: border-box;
+}
+
+/* 窄窗口下收一点左右留白，正文不至于被挤成一条 */
+@media (max-width: 720px) {
+  .paper {
+    padding: 30px 24px 110px;
+  }
 }
 
 /* 朗读中的那一段：只留淡底色，不加内边距和竖条，免得文字跳动 / 花 */
@@ -1944,25 +1986,30 @@ textarea,
     width: 100%;
     box-sizing: border-box;
     margin: 0;
-    padding: 16px 18px 18px;
+    padding: 18px 20px 20px;
     min-height: 320px;
     border: 1px solid var(--line);
-    border-radius: t.$r-md;
+    border-radius: 12px;
     background: var(--panel);
     color: var(--text-2);
     font-family: var(--mono);
     font-size: 12.5px;
-    line-height: 1.75;
+    line-height: 1.8;
     white-space: pre-wrap;
     word-break: break-word;
     user-select: text;
     resize: vertical;
     outline: none;
     tab-size: 2;
+    transition:
+      border-color 0.14s,
+      box-shadow 0.14s,
+      background-color 0.14s;
 
     &:focus {
       border-color: var(--brand);
       background: var(--win);
+      @include m.focus-ring;
     }
 
     &::placeholder {
@@ -2620,6 +2667,8 @@ textarea,
   .ctx-sub {
     position: absolute;
     min-width: 152px;
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
     padding: 5px;
     border-radius: 9px;
     border: 1px solid var(--line);

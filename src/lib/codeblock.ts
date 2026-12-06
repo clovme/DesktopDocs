@@ -3,6 +3,10 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import { $prose } from "@milkdown/kit/utils";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
+import { app } from "./store";
 
 /** design/svg/向下.svg：代码块语言按钮的展开箭头 */
 const DOWN_ICON =
@@ -14,27 +18,27 @@ const DOWN_ICON =
  * 在读和写的时候都能一眼分清关键字、函数、字符串、注释和数字。
  */
 export const codeHighlight = HighlightStyle.define([
-  { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.operatorKeyword], color: "#ff9d76" },
+  { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.operatorKeyword], color: "var(--blk-syn-keyword)" },
   {
     tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.function(tags.definition(tags.variableName))],
-    color: "#82aaff",
+    color: "var(--blk-syn-fn)",
   },
-  { tag: [tags.string, tags.special(tags.string)], color: "#a8e6a1" },
-  { tag: [tags.comment], color: "#6f7082", fontStyle: "italic" },
-  { tag: [tags.number, tags.bool, tags.null], color: "#f5c76b" },
-  { tag: [tags.typeName, tags.className, tags.namespace], color: "#7dd3fc" },
-  { tag: [tags.macroName, tags.annotation], color: "#f5c76b" },
-  { tag: [tags.propertyName, tags.variableName], color: "#d8d6e3" },
-  { tag: [tags.operator, tags.punctuation, tags.bracket], color: "#a6a3b6" },
-  { tag: [tags.meta], color: "#b8a8ff" },
-  { tag: [tags.invalid], color: "#ff6b81" },
+  { tag: [tags.string, tags.special(tags.string)], color: "var(--blk-syn-string)" },
+  { tag: [tags.comment], color: "var(--blk-syn-comment)", fontStyle: "italic" },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--blk-syn-number)" },
+  { tag: [tags.typeName, tags.className, tags.namespace], color: "var(--blk-syn-type)" },
+  { tag: [tags.macroName, tags.annotation], color: "var(--blk-syn-number)" },
+  { tag: [tags.propertyName, tags.variableName], color: "var(--blk-syn-var)" },
+  { tag: [tags.operator, tags.punctuation, tags.bracket], color: "var(--blk-syn-op)" },
+  { tag: [tags.meta], color: "var(--blk-syn-meta)" },
+  { tag: [tags.invalid], color: "var(--blk-syn-invalid)" },
 ]);
 
 export const codeTheme = EditorView.theme(
   {
     "&": {
       backgroundColor: "transparent",
-      color: "#e8e6f0",
+      color: "var(--blk-code-fg)",
       fontSize: "12.5px",
     },
     ".cm-scroller": {
@@ -44,14 +48,14 @@ export const codeTheme = EditorView.theme(
     },
     ".cm-content": {
       padding: "10px 0 12px",
-      caretColor: "#c9b8ff",
+      caretColor: "var(--blk-caret)",
     },
     ".cm-line": {
       padding: "0 18px 0 6px",
     },
     ".cm-gutters": {
       backgroundColor: "transparent",
-      color: "#5e5c6d",
+      color: "var(--blk-code-gutter)",
       border: "none",
       paddingLeft: "12px",
       userSelect: "none",
@@ -62,17 +66,17 @@ export const codeTheme = EditorView.theme(
       textAlign: "right",
     },
     ".cm-activeLine": {
-      backgroundColor: "rgba(255, 255, 255, 0.028)",
+      backgroundColor: "var(--blk-code-active)",
     },
     ".cm-activeLineGutter": {
       backgroundColor: "transparent",
-      color: "#9592a6",
+      color: "var(--blk-muted)",
     },
     ".cm-selectionBackground, .cm-content ::selection": {
-      backgroundColor: "rgba(140, 124, 255, 0.26) !important",
+      backgroundColor: "var(--blk-sel) !important",
     },
     ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "#c9b8ff",
+      borderLeftColor: "var(--blk-caret)",
     },
   },
   { dark: true }
@@ -104,9 +108,39 @@ export const codeBlockOptions = {
     selectBlockFirst,
     EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off", autocomplete: "off" }),
   ],
-  copyText: "复制代码",
+  copyText: "复制",
   copyIcon: "",
   expandIcon: DOWN_ICON,
   searchPlaceholder: "搜索或输入语言，回车使用",
   noResultText: "没有匹配项，回车直接使用输入值",
 };
+
+/**
+ * 阅读模式里初始化的代码块，CodeMirror 会一直保持只读；
+ * 切到编辑模式时 ProseMirror 不会重新调用节点视图的 update，
+ * 于是一整块代码既不能输入也不能 Ctrl+X。
+ *
+ * 这里给每个 code_block 挂一个随模式变化的装饰：模式一变，
+ * 装饰集合就变了，节点视图会收到一次 update，借机把 CodeMirror
+ * 的 readOnly 重新同步到当前编辑状态。
+ */
+export const codeBlockEditablePlugin = $prose(
+  () =>
+    new Plugin({
+      key: new PluginKey("dd-code-block-editable"),
+      props: {
+        decorations(state) {
+          const list: Decoration[] = [];
+          state.doc.descendants((node, pos) => {
+            if (node.type.name !== "code_block") return;
+            list.push(
+              Decoration.node(pos, pos + node.nodeSize, {
+                class: `dd-cb-mode-${app.mode}`,
+              })
+            );
+          });
+          return DecorationSet.create(state.doc, list);
+        },
+      },
+    })
+);

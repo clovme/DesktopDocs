@@ -369,7 +369,8 @@ type LookKey =
   | "bgOpacity"
   | "bgBlur"
   | "bgDim"
-  | "bgFit";
+  | "bgFit"
+  | "blockTheme";
 
 function look<K extends LookKey>(key: K) {
   return computed({
@@ -393,6 +394,7 @@ const spellcheck = look("spellcheck");
 const mathEnabled = look("mathEnabled");
 const mermaidEnabled = look("mermaidEnabled");
 const chartEnabled = look("chartEnabled");
+const blockTheme = look("blockTheme");
 const extCount = computed(
   () => [mathEnabled.value, mermaidEnabled.value, chartEnabled.value].filter(Boolean).length
 );
@@ -1328,6 +1330,28 @@ async function openSub(path: string) {
                   <b>炭黑</b>
                   <em>夜间使用，正文不刺眼</em>
                 </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <div class="t"><b>内容块主题</b><span class="tag">{{ blockTheme === "dark" ? "深色" : "浅色" }}</span></div>
+            <div class="bd">
+              <div class="theme-row">
+                <button class="theme-tile" :class="{ on: blockTheme === 'light' }" @click="blockTheme = 'light'">
+                  <span class="sw light"><i></i></span>
+                  <b>浅色</b>
+                  <em>代码、公式、图表卡片用浅底</em>
+                </button>
+                <button class="theme-tile" :class="{ on: blockTheme === 'dark' }" @click="blockTheme = 'dark'">
+                  <span class="sw dark"><i></i></span>
+                  <b>深色</b>
+                  <em>默认，代码和图表卡片用深底</em>
+                </button>
+              </div>
+              <div class="set-note">
+                <Icon name="info" size="sm" />
+                只影响正文里的代码块、公式卡和图表卡，不改变界面与正文的纸白 / 炭黑主题。
               </div>
             </div>
           </div>

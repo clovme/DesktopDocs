@@ -68,6 +68,15 @@ flowchart TD
   E --> F[标注]
   F --> G[复制或保存]
 \`\`\`
+
+## 统计图
+
+\`\`\`chart
+type: bar
+title: 月度新增文档
+labels: 1月, 2月, 3月, 4月
+data: 12, 35, 28, 41
+\`\`\`
 `;
 
 app.mode = "edit";
