@@ -173,7 +173,7 @@ const items = computed<CtxItem[]>(() => {
   }
 
   const list: CtxItem[] = [
-    { id: "cut", label: "剪切", icon: "clip", hint: "Ctrl+X", disabled: !hasSelection.value },
+    { id: "cut", label: "剪切", icon: "cut", hint: "Ctrl+X", disabled: !hasSelection.value },
     // 复制和复制全文分开：以前没选中时「复制」偷偷变成复制全文，按下去才发现复制了整篇
     { id: "copy", label: "复制", icon: "copy", hint: "Ctrl+C", disabled: !hasSelection.value },
     { id: "copyAll", label: "复制全文", icon: "file", hint: "Ctrl+Shift+C", disabled: !hasDoc.value },

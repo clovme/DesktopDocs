@@ -4,11 +4,13 @@
 //! WebSocket + SSML，`Sec-MS-GEC` 由本机时间现算。它适合个人自用，
 //! 不是微软公开承诺的正式 API，所以设置里默认关闭。
 
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, connect};
@@ -24,6 +26,15 @@ const CHUNK_BYTES: usize = 2_800;
 const MAX_RATE: i32 = 500;
 /// Edge 的 SSML rate 实际上最多到 +100%（2 倍速），再快由播放器继续加速
 const MAX_SYNTH_RATE: i32 = 100;
+
+/// 语音缓存：AES-256-GCM 加密后落盘，只保存密文；前端需要播放时才解密到内存
+const CACHE_MAGIC: &[u8; 8] = b"DDTTSv1\0";
+const CACHE_AAD: &[u8] = b"DesktopDocs/tts-cache/v1";
+/// DPAPI 额外熵：换用户 / 换机器都解不开缓存密钥
+const CACHE_KEY_ENTROPY: &[u8] = b"DesktopDocs/tts-cache-key/v1";
+pub const DEFAULT_CACHE_MB: u32 = 200;
+pub const MIN_CACHE_MB: u32 = 10;
+pub const MAX_CACHE_MB: u32 = 4096;
 
 const SHA256_INITIAL: [u32; 8] = [
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -71,11 +82,19 @@ const CS64_ADJUSTMENT1: u32 = 0x0B1A0000;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsAudio {
-    pub path: String,
+    /// base64 编码的 mp3；磁盘上只有密文，播放前才在内存里解密
+    pub audio: String,
     pub chars: usize,
     pub cached: bool,
     /// 播放器还需要额外加速的倍率；Edge 合成最多 2x，更高语速由 audio.playbackRate 补足
     pub playback_rate: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsCacheStats {
+    pub bytes: u64,
+    pub files: u64,
 }
 
 #[derive(Serialize)]
@@ -719,7 +738,19 @@ fn synthesize_chunk(text: &str, voice: &str, rate: i32) -> Result<Vec<u8>, Strin
     Ok(audio)
 }
 
-fn cache_path(text: &str, voice: &str, rate: i32) -> PathBuf {
+fn cache_root() -> PathBuf {
+    std::env::temp_dir().join("DesktopDocs").join("tts")
+}
+
+fn cache_dir() -> PathBuf {
+    cache_root().join("cache")
+}
+
+fn cache_key_path() -> PathBuf {
+    cache_root().join("key.bin")
+}
+
+fn cache_name(text: &str, voice: &str, rate: i32) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"edge-v1|");
     hasher.update(voice.as_bytes());
@@ -728,14 +759,179 @@ fn cache_path(text: &str, voice: &str, rate: i32) -> PathBuf {
     hasher.update(b"|");
     hasher.update(text.as_bytes());
     let hash = hasher.finalize();
-    let name = hash
-        .iter()
+    hash.iter()
         .map(|b| format!("{:02x}", b))
-        .collect::<String>();
-    std::env::temp_dir()
-        .join("DesktopDocs")
-        .join("tts")
-        .join(format!("{name}.mp3"))
+        .collect::<String>()
+}
+
+fn cache_path(text: &str, voice: &str, rate: i32) -> PathBuf {
+    cache_dir().join(format!("{}.enc", cache_name(text, voice, rate)))
+}
+
+/// DPAPI 不可用时的兜底密钥：和设置文件一样是编译期材料，至少保证缓存不是明文
+fn fallback_key() -> [u8; 32] {
+    let mut h = Sha256::new();
+    for part in [
+        b"DesktopDocs/tts-cache-key/".as_slice(),
+        b"2026-12-07/".as_slice(),
+        b"aes-256-gcm/v1".as_slice(),
+    ] {
+        h.update(part);
+        h.update([0u8]);
+    }
+    let out = h.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&out[..32]);
+    key
+}
+
+/// 缓存密钥：随机生成后用 DPAPI 包一层存在临时目录；换用户 / 换机器解不开
+fn load_key() -> [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    *KEY.get_or_init(|| {
+        if let Ok(blob) = std::fs::read(cache_key_path()) {
+            if let Ok(raw) = crate::dpapi::unprotect(&blob, CACHE_KEY_ENTROPY) {
+                if raw.len() == 32 {
+                    let mut key = [0u8; 32];
+                    key.copy_from_slice(&raw);
+                    return key;
+                }
+            }
+        }
+        let mut key = [0u8; 32];
+        if getrandom::getrandom(&mut key).is_err() {
+            return fallback_key();
+        }
+        if let Ok(blob) = crate::dpapi::protect(&key, CACHE_KEY_ENTROPY) {
+            let _ = std::fs::create_dir_all(cache_root());
+            if std::fs::write(cache_key_path(), blob).is_ok() {
+                return key;
+            }
+        }
+        fallback_key()
+    })
+}
+
+fn seal_audio(audio: &[u8]) -> Result<Vec<u8>, String> {
+    let key = load_key();
+    let cipher =
+        Aes256Gcm::new_from_slice(&key).map_err(|e| format!("初始化语音缓存加密器失败：{e}"))?;
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut nonce).map_err(|e| format!("生成语音缓存随机数失败：{e}"))?;
+    let body = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: audio,
+                aad: CACHE_AAD,
+            },
+        )
+        .map_err(|_| "加密语音缓存失败".to_string())?;
+    let mut out = Vec::with_capacity(CACHE_MAGIC.len() + nonce.len() + body.len());
+    out.extend_from_slice(CACHE_MAGIC);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+fn open_audio(blob: &[u8]) -> Result<Vec<u8>, String> {
+    let rest = blob
+        .strip_prefix(CACHE_MAGIC)
+        .ok_or_else(|| "不是 DesktopDocs 语音缓存".to_string())?;
+    if rest.len() < 12 + 16 {
+        return Err("语音缓存内容不完整".into());
+    }
+    let (nonce, body) = rest.split_at(12);
+    let key = load_key();
+    let cipher =
+        Aes256Gcm::new_from_slice(&key).map_err(|e| format!("初始化语音缓存解密器失败：{e}"))?;
+    cipher
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: body,
+                aad: CACHE_AAD,
+            },
+        )
+        .map_err(|_| "语音缓存解不开：密钥不匹配或文件被改动".to_string())
+}
+
+fn cache_entries() -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(cache_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("enc") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            out.push((path, meta.len(), meta.modified().unwrap_or(UNIX_EPOCH)));
+        }
+    }
+    out
+}
+
+pub fn cache_stats() -> TtsCacheStats {
+    let entries = cache_entries();
+    TtsCacheStats {
+        bytes: entries.iter().map(|(_, size, _)| *size).sum(),
+        files: entries.len() as u64,
+    }
+}
+
+fn cache_limit_bytes(limit_mb: u32) -> u64 {
+    limit_mb.clamp(MIN_CACHE_MB, MAX_CACHE_MB) as u64 * 1024 * 1024
+}
+
+/// 超过上限时从最旧的文件开始删；keep 是刚写入的那个，尽量留着
+fn enforce_limit(limit_mb: u32, keep: &Path) {
+    let limit = cache_limit_bytes(limit_mb);
+    let mut entries = cache_entries();
+    let mut total: u64 = entries.iter().map(|(_, size, _)| *size).sum();
+    if total <= limit {
+        return;
+    }
+    entries.sort_by_key(|(_, _, time)| *time);
+    for (path, size, _) in entries {
+        if total <= limit {
+            break;
+        }
+        if path == keep {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// 清理所有加密语音缓存；返回清理前的大小
+pub fn clear_cache() -> TtsCacheStats {
+    let before = cache_stats();
+    let _ = std::fs::remove_dir_all(cache_dir());
+    clean_legacy_plaintext();
+    before
+}
+
+/// 按新的上限立刻裁一次缓存
+pub fn trim_cache(limit_mb: u32) -> TtsCacheStats {
+    enforce_limit(limit_mb, Path::new(""));
+    cache_stats()
+}
+
+/// 老版本的缓存是明文 mp3，升级后直接删掉，不再沿用
+pub fn clean_legacy_plaintext() {
+    if let Ok(entries) = std::fs::read_dir(cache_root()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("mp3") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }
 
 fn check_voice(voice: &str) -> Result<(), String> {
@@ -780,8 +976,13 @@ pub fn segments(text: &str) -> Result<TtsSegments, String> {
     Ok(TtsSegments { segments, chars })
 }
 
-/// 合成一个片段并缓存成独立 mp3；前端播完一段再播下一段。
-pub fn synthesize_piece(text: &str, voice: &str, rate: i32) -> Result<TtsAudio, String> {
+/// 合成一个片段并缓存；缓存只存密文，返回值是解密后的 base64 mp3。
+pub fn synthesize_piece(
+    text: &str,
+    voice: &str,
+    rate: i32,
+    limit_mb: u32,
+) -> Result<TtsAudio, String> {
     check_voice(voice)?;
     let rate = rate.clamp(-50, MAX_RATE);
     let synth = synth_rate(rate);
@@ -792,23 +993,40 @@ pub fn synthesize_piece(text: &str, voice: &str, rate: i32) -> Result<TtsAudio, 
     let chars = piece.chars().count();
     let path = cache_path(piece, voice, synth);
     if path.is_file() {
-        return Ok(TtsAudio {
-            path: path.to_string_lossy().to_string(),
-            chars,
-            cached: true,
-            playback_rate: playback_rate(rate),
-        });
+        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|blob| open_audio(&blob)) {
+            Ok(audio) => {
+                return Ok(TtsAudio {
+                    audio: STANDARD.encode(audio),
+                    chars,
+                    cached: true,
+                    playback_rate: playback_rate(rate),
+                });
+            }
+            Err(_) => {
+                // 密钥变了 / 文件坏了：删掉重新合成，别让播放卡死
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建语音缓存目录失败：{e}"))?;
     }
 
     let audio = synthesize_chunk(piece, voice, synth)?;
-    let mut file = std::fs::File::create(&path).map_err(|e| format!("写入语音缓存失败：{e}"))?;
-    file.write_all(&audio)
-        .map_err(|e| format!("写入语音缓存失败：{e}"))?;
+    let sealed = seal_audio(&audio)?;
+    let tmp = path.with_file_name(format!(
+        "{}.{}.tmp",
+        cache_name(piece, voice, synth),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, &sealed).map_err(|e| format!("写入语音缓存失败：{e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        // 并发请求可能已经写好了同一个片段，谁先落盘算谁的
+        let _ = std::fs::remove_file(&tmp);
+    }
+    enforce_limit(limit_mb, &path);
     Ok(TtsAudio {
-        path: path.to_string_lossy().to_string(),
+        audio: STANDARD.encode(audio),
         chars,
         cached: false,
         playback_rate: playback_rate(rate),

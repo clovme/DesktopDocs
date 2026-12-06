@@ -27,7 +27,7 @@ import {
   updateLook,
   verifyAccess,
 } from "../lib/store";
-import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setShotHotkey, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex, ttsPreview } from "../lib/api";
+import { apiStatus, getAutostart, isTauri, openExternal, pickFolder, pickImage, revealPath, saveSettings, searchIndexStatus, setAutostart, setSearchIndexEnabled, setShotHotkey, setToggleHotkey, setTrayIconVisible, rebuildSearchIndex, ttsPreview, ttsCacheInfo, ttsClearCache, ttsTrimCache } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { APP_NAME } from "../lib/brand";
 import { fontLibrary, fontsOfKind, loadFonts } from "../lib/fonts";
@@ -114,6 +114,78 @@ const ttsPrefetch = computed({
     }, 300);
   },
 });
+
+/* ---------- 语音缓存：磁盘只存密文，预加载 / 播放时才解密到内存 ---------- */
+
+const TTS_CACHE_MIN_MB = 10;
+const TTS_CACHE_MAX_MB = 4096;
+
+/** 缓存占用（只统计磁盘上的密文文件） */
+const ttsCacheBytes = ref(0);
+const ttsCacheFiles = ref(0);
+const ttsCacheBusy = ref(false);
+
+const ttsCacheLabel = computed(() => formatBytes(ttsCacheBytes.value));
+
+function formatBytes(n: number): string {
+  if (!n || n < 0) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+const ttsCacheMb = computed({
+  get: () =>
+    Math.min(TTS_CACHE_MAX_MB, Math.max(TTS_CACHE_MIN_MB, Number(app.settings.ttsCacheMb ?? 200))),
+  set: async (v: number) => {
+    const next = Math.min(TTS_CACHE_MAX_MB, Math.max(TTS_CACHE_MIN_MB, Math.round(Number(v) || 0)));
+    app.settings.ttsCacheMb = next;
+    await saveSettings(app.settings);
+    // 立刻按新上限裁剪一次，超过的部分从最旧的文件开始删
+    try {
+      const s = await ttsTrimCache(next);
+      ttsCacheBytes.value = s.bytes;
+      ttsCacheFiles.value = s.files;
+    } catch {
+      /* 裁剪失败不影响设置保存 */
+    }
+  },
+});
+
+/** 下拉里的档位；当前值不在预设里时补进去，避免显示成空 */
+const ttsCacheOptions = computed(() => {
+  const base = [10, 20, 50, 100, 200, 300, 500, 800, 1000, 2000, 4096];
+  const cur = ttsCacheMb.value;
+  return base.includes(cur) ? base : [...base, cur].sort((a, b) => a - b);
+});
+
+async function refreshTtsCache() {
+  try {
+    const s = await ttsCacheInfo();
+    ttsCacheBytes.value = s.bytes;
+    ttsCacheFiles.value = s.files;
+  } catch {
+    ttsCacheBytes.value = 0;
+    ttsCacheFiles.value = 0;
+  }
+}
+
+async function clearTtsCache() {
+  if (ttsCacheBusy.value) return;
+  ttsCacheBusy.value = true;
+  try {
+    const before = await ttsClearCache();
+    ttsCacheBytes.value = 0;
+    ttsCacheFiles.value = 0;
+    toast(before.files ? `已清理 ${formatBytes(before.bytes)} 语音缓存` : "语音缓存已经是空的");
+    await refreshTtsCache();
+  } catch (e) {
+    toast("清理缓存失败：" + String(e instanceof Error ? e.message : e));
+  } finally {
+    ttsCacheBusy.value = false;
+  }
+}
 
 const ttsTesting = ref(false);
 let testAudio: HTMLAudioElement | null = null;
@@ -910,6 +982,11 @@ async function copyApiBase() {
 // 切到「接口」分区时刷一次，端口 / 开关状态都是实时的
 watch(nav, (v) => {
   if (v === "api") void refreshApiState();
+});
+
+// 切到「通用」时刷新语音缓存占用
+watch(nav, (v) => {
+  if (v === "general") void refreshTtsCache();
 });
 
 /** 当前被标记成可被 API 调用的文档数 */
@@ -2410,6 +2487,42 @@ async function openSub(path: string) {
               <div class="set-note">
                 <Icon name="info" size="sm" />
                 托盘图标：左键单击显示 / 隐藏窗口，右键出菜单（显示主窗口、隐藏到托盘、截图、全屏截图、退出）。隐藏托盘图标后，这两条入口一并收起。快捷键要求至少带一个修饰键，被别的程序占用时会提示换一个，且显示 / 隐藏与截图不能设成同一个组合。
+              </div>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <div class="t">
+              <b>语音缓存</b>
+              <span class="tag">{{ ttsCacheFiles }} 个文件 · {{ ttsCacheLabel }}</span>
+            </div>
+            <div class="bd">
+              <div class="set-row">
+                <div class="txt">
+                  <b>缓存占用</b>
+                  <span>朗读时把合成结果加密后存在临时目录，下次读到同一段直接解密复用；磁盘上只有密文，别人翻到也看不出内容。</span>
+                </div>
+                <div class="ctl">
+                  <span class="chip">{{ ttsCacheLabel }} / {{ ttsCacheFiles }} 个文件</span>
+                  <button class="btn" :disabled="ttsCacheBusy || !isTauri" @click="clearTtsCache">
+                    清理缓存
+                  </button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="txt">
+                  <b>缓存上限</b>
+                  <span>超过上限时从最早生成的文件开始清理，正在播放的那段会保留。范围 {{ TTS_CACHE_MIN_MB }}–{{ TTS_CACHE_MAX_MB }} MB。</span>
+                </div>
+                <div class="ctl">
+                  <select class="select" v-model.number="ttsCacheMb" :disabled="!isTauri">
+                    <option v-for="n in ttsCacheOptions" :key="n" :value="n">{{ n }} MB</option>
+                  </select>
+                </div>
+              </div>
+              <div class="set-note">
+                <Icon name="shield" size="sm" />
+                缓存文件使用 AES-256-GCM 加密，密钥由 Windows DPAPI 保护；预加载和播放时才在内存里解密，磁盘上不会留下明文音频。清理缓存只删除朗读临时文件，不影响文档与附件。
               </div>
             </div>
           </div>

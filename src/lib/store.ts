@@ -68,6 +68,7 @@ export const app = reactive({
     ttsVoice: "zh-CN-XiaoxiaoNeural",
     ttsRate: 0,
     ttsPrefetch: 3,
+    ttsCacheMb: 200,
     searchIndexEnabled: true,
     previewAudioExt: [...DEFAULT_PREVIEW_EXT.audio],
     previewVideoExt: [...DEFAULT_PREVIEW_EXT.video],

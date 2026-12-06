@@ -121,6 +121,9 @@ pub struct Settings {
     pub tts_rate: i32,
     /// 朗读预加载：边读当前段，提前合成后面多少段（1 ~ 8）
     pub tts_prefetch: u32,
+    /// 语音缓存上限（MB）：超过后按时间从旧到新清理
+    #[serde(default = "default_tts_cache_mb")]
+    pub tts_cache_mb: u32,
     /// 全文索引总开关：关掉后不再建索引，搜索直接返回空结果
     pub search_index_enabled: bool,
     /// 附件预览：音频扩展名（小写、不带点）
@@ -245,6 +248,10 @@ fn default_preview_audio_ext() -> Vec<String> {
     ext_list(&["mp3", "wav", "m4a", "flac", "ogg", "aac", "opus", "aiff", "aif", "wma"])
 }
 
+fn default_tts_cache_mb() -> u32 {
+    tts::DEFAULT_CACHE_MB
+}
+
 fn default_preview_video_ext() -> Vec<String> {
     ext_list(&["mp4", "mov", "webm", "mkv", "avi", "wmv", "flv", "m4v", "mpg", "mpeg", "3gp", "ogv"])
 }
@@ -330,6 +337,7 @@ impl Default for Settings {
             tts_voice: "zh-CN-XiaoxiaoNeural".into(),
             tts_rate: 0,
             tts_prefetch: 3,
+            tts_cache_mb: default_tts_cache_mb(),
             search_index_enabled: true,
             preview_audio_ext: default_preview_audio_ext(),
             preview_video_ext: default_preview_video_ext(),
@@ -982,10 +990,31 @@ async fn tts_synthesize_piece(
     text: String,
     voice: String,
     rate: i32,
+    limit_mb: u32,
 ) -> Result<tts::TtsAudio, String> {
-    tauri::async_runtime::spawn_blocking(move || tts::synthesize_piece(&text, &voice, rate))
-        .await
-        .map_err(|e| format!("语音任务异常：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        tts::synthesize_piece(&text, &voice, rate, limit_mb)
+    })
+    .await
+    .map_err(|e| format!("语音任务异常：{e}"))?
+}
+
+/// 语音缓存占用：只统计加密后的文件
+#[tauri::command]
+fn tts_cache_info() -> tts::TtsCacheStats {
+    tts::cache_stats()
+}
+
+/// 清理语音缓存；返回清理前的大小
+#[tauri::command]
+fn tts_clear_cache() -> tts::TtsCacheStats {
+    tts::clear_cache()
+}
+
+/// 按新的上限立刻裁剪一次
+#[tauri::command]
+fn tts_trim_cache(limit_mb: u32) -> tts::TtsCacheStats {
+    tts::trim_cache(limit_mb)
 }
 
 /// 音色试听：返回 base64 音频，不落缓存。
@@ -2449,7 +2478,7 @@ fn cred_account_legacy(root: &Path) -> String {
 /* -------- 凭据里那层加密：DPAPI（当前 Windows 用户 + 本机绑定，附带库的熵） -------- */
 
 #[cfg(windows)]
-mod dpapi {
+pub(crate) mod dpapi {
     use std::ptr;
 
     use windows_sys::Win32::Foundation::LocalFree;
@@ -2465,7 +2494,7 @@ mod dpapi {
     }
 
     /// 加密：只有本机、当前用户、拿着同样的 entropy 才解得开
-    pub fn protect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+    pub(crate) fn protect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
         let (mut data, mut entropy) = (data.to_vec(), entropy.to_vec());
         let (inb, entb) = (blob(&mut data), blob(&mut entropy));
         let mut out = CRYPT_INTEGER_BLOB {
@@ -2487,7 +2516,7 @@ mod dpapi {
     }
 
     /// 解密：换机器 / 换用户 / 换库都会失败，返回 Err 让上层当作「这台机器没记」
-    pub fn unprotect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+    pub(crate) fn unprotect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
         let (mut data, mut entropy) = (data.to_vec(), entropy.to_vec());
         let (inb, entb) = (blob(&mut data), blob(&mut entropy));
         let mut out = CRYPT_INTEGER_BLOB {
@@ -2519,11 +2548,11 @@ mod dpapi {
 }
 
 #[cfg(not(windows))]
-mod dpapi {
-    pub fn protect(_data: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) mod dpapi {
+    pub(crate) fn protect(_data: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, String> {
         Err("凭据加密只在 Windows 上可用".into())
     }
-    pub fn unprotect(_data: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, String> {
+    pub(crate) fn unprotect(_data: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, String> {
         Err("凭据加密只在 Windows 上可用".into())
     }
 }
@@ -3196,6 +3225,9 @@ pub fn run() {
             // 无边框窗口加系统阴影
             window_shadows_v2::set_shadows(app, true);
 
+            // 老版本语音缓存是明文 mp3，升级后直接清掉
+            tts::clean_legacy_plaintext();
+
             // 老默认键位 Alt+Shift+D 迁到 Ctrl+Shift+D；只动还是旧默认的那批设置，
             // 用户自己另选过的组合保持原样。迁移后后端和前端读到的是同一个值。
             let startup_settings = {
@@ -3521,6 +3553,9 @@ pub fn run() {
             save_settings,
             tts_segments,
             tts_synthesize_piece,
+            tts_cache_info,
+            tts_clear_cache,
+            tts_trim_cache,
             tts_preview,
             list_fonts,
             fonts_dir_path,

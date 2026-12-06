@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import { isTauri } from "../lib/api";
 import { APP_NAME } from "../lib/brand";
@@ -11,14 +11,33 @@ const locked = computed(() => app.view === "lock");
 const firstRun = computed(() => app.view === "welcome");
 const backVisible = computed(() => app.view === "attachments" || app.view === "settings");
 const dirty = computed(() => !!activeTab.value?.dirty);
+const maxed = ref(false);
+let stopResize: (() => void) | null = null;
+
+onMounted(async () => {
+  if (!isTauri) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const w = getCurrentWindow();
+  maxed.value = await w.isMaximized().catch(() => false);
+  stopResize = await w.onResized(async () => {
+    maxed.value = await w.isMaximized().catch(() => false);
+  });
+});
+
+onUnmounted(() => {
+  stopResize?.();
+  stopResize = null;
+});
 
 async function winCtl(action: "min" | "max" | "close") {
   if (!isTauri) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const w = getCurrentWindow();
   if (action === "min") await w.minimize();
-  else if (action === "max") await w.toggleMaximize();
-  else await w.close();
+  else if (action === "max") {
+    await w.toggleMaximize();
+    maxed.value = await w.isMaximized().catch(() => false);
+  } else await w.close();
 }
 </script>
 
@@ -93,7 +112,7 @@ async function winCtl(action: "min" | "max" | "close") {
       <div class="tb-sep"></div>
       <div class="win-ctl">
         <button title="最小化" @click="winCtl('min')"><Icon name="min" /></button>
-        <button title="最大化" @click="winCtl('max')"><Icon name="max" /></button>
+        <button :title="maxed ? '还原' : '最大化'" @click="winCtl('max')"><Icon :name="maxed ? 'restore' : 'max'" /></button>
         <button class="close" title="关闭" @click="winCtl('close')"><Icon name="close" /></button>
       </div>
     </div>

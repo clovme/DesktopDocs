@@ -130,13 +130,14 @@ async function playPieces(pieces: Piece[], start: number, chars: number) {
   const run = ++ttsRun;
   const voice = app.settings.ttsVoice;
   const rate = app.settings.ttsRate ?? 0;
+  const limit = Number(app.settings.ttsCacheMb ?? 200);
   const span = prefetchSpan();
   speakingPieces = pieces;
 
-  const pending: Array<Promise<{ path: string; chars: number; cached: boolean; playbackRate: number }> | undefined> = [];
+  const pending: Array<Promise<{ audio: string; chars: number; cached: boolean; playbackRate: number }> | undefined> = [];
   const prefetch = (index: number) => {
     if (index < 0 || index >= pieces.length || pending[index]) return;
-    const task = api.ttsSynthesizePiece(pieces[index].text, voice, rate);
+    const task = api.ttsSynthesizePiece(pieces[index].text, voice, rate, limit);
     // 停止后未消费的预取可能失败；这里先兜住，避免未处理 rejection。
     task.catch(() => {});
     pending[index] = task;
@@ -152,19 +153,19 @@ async function playPieces(pieces: Piece[], start: number, chars: number) {
 
   try {
     for (let i = start; i < pieces.length; i++) {
-      let out: { path: string; chars: number; cached: boolean; playbackRate: number };
+      let out: { audio: string; chars: number; cached: boolean; playbackRate: number };
       try {
         out = await pending[i]!;
       } catch (e) {
         // 预取的那次失败（限流 / 网络抖动）：这一段当场再来一次，别整轮掐断
         pending[i] = undefined;
         if (run !== ttsRun) return;
-        out = await api.ttsSynthesizePiece(pieces[i].text, voice, rate);
+        out = await api.ttsSynthesizePiece(pieces[i].text, voice, rate, limit);
       }
       pending[i] = undefined;
       if (run !== ttsRun) return;
 
-      const audio = new Audio(api.fileUrl(out.path));
+      const audio = new Audio(`data:audio/mpeg;base64,${out.audio}`);
       audio.defaultPlaybackRate = out.playbackRate;
       audio.playbackRate = out.playbackRate;
       ttsAudio = audio;

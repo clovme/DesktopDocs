@@ -249,6 +249,14 @@ const COLORS = [
   { name: "黑", value: "#16161c" },
 ];
 
+/** 画笔 / 图形线条粗细：dot 是按钮里示意圆点的大小 */
+const WIDTHS = [
+  { name: "细", value: 2, dot: 5 },
+  { name: "中", value: 3, dot: 7 },
+  { name: "粗", value: 5, dot: 10 },
+  { name: "特粗", value: 8, dot: 14 },
+];
+
 const tool = ref<ToolId>("rect");
 const toolColor = ref(COLORS[0].value);
 const lineWidth = ref(3);
@@ -340,15 +348,25 @@ function drawOp(
     }
     case "arrow": {
       const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+      const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
       const head = Math.max(9 * s, op.width * s * 3.6);
+      // 箭头比整条线还长时按线长收一收，避免只剩一个头
+      const h = Math.min(head, len);
+      const baseX = p1.x - h * Math.cos(ang);
+      const baseY = p1.y - h * Math.sin(ang);
+      // 线只画到箭头根部：圆头笔帽会自然补进三角里，
+      // 但不会一路怼到箭尖、从箭头前面冒出来
       c.beginPath();
       c.moveTo(p0.x, p0.y);
-      c.lineTo(p1.x, p1.y);
+      c.lineTo(baseX, baseY);
       c.stroke();
+      const half = h * Math.sin(0.42);
+      const nx = -Math.sin(ang) * half;
+      const ny = Math.cos(ang) * half;
       c.beginPath();
       c.moveTo(p1.x, p1.y);
-      c.lineTo(p1.x - head * Math.cos(ang - 0.42), p1.y - head * Math.sin(ang - 0.42));
-      c.lineTo(p1.x - head * Math.cos(ang + 0.42), p1.y - head * Math.sin(ang + 0.42));
+      c.lineTo(baseX + nx, baseY + ny);
+      c.lineTo(baseX - nx, baseY - ny);
       c.closePath();
       c.fill();
       break;
@@ -973,6 +991,21 @@ onBeforeUnmount(() => {
               :title="c.name"
               @click="toolColor = c.value"
             ></button>
+          </div>
+
+          <span class="sep"></span>
+
+          <div class="group sizes">
+            <button
+              v-for="w in WIDTHS"
+              :key="w.value"
+              class="sbtn"
+              :class="{ on: lineWidth === w.value }"
+              :title="`${w.name}（${w.value}px）`"
+              @click="lineWidth = w.value"
+            >
+              <i :style="{ width: `${w.dot}px`, height: `${w.dot}px` }"></i>
+            </button>
           </div>
 
           <span class="sep"></span>
