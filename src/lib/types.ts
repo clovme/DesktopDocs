@@ -90,8 +90,7 @@ export interface SearchResponse {
 }
 
 /** 设置页「索引」面板的实时状态 */
-export interface SearchIndexStatus {
-  enabled: boolean;
+export interface SearchIndexStatus {  enabled: boolean;
   /** 已进入索引的文档数 */
   indexed: number;
   /** 文档总数 */
@@ -180,6 +179,8 @@ export interface Settings {
   hotkeyShot: string;
   /** 截图默认去向：复制到剪贴板 / 另存为 / 插入当前文档 */
   shotDefaultAction: "copy" | "save" | "insert";
+  /** 截图前是否先隐藏主窗口；关掉后可以把本应用窗口一起拍进去 */
+  shotHideWindow: boolean;
   /** 导航树里展开着的文件夹；null / 缺省 = 还没记过 */
   openDirs?: string[] | null;
   /** 旧版排序方式，已停用，只为读老配置保留 */
@@ -255,6 +256,18 @@ export interface FontEntry {
   files: FontFaceInfo[];
   /** 系统已装的字体族名：本地引用，不随安装包分发 */
   local?: string;
+}
+
+/** 恢复密钥状态：是否开启、生成时间（Unix 毫秒） */
+export interface RecoveryStatus {
+  enabled: boolean;
+  created: number;
+}
+
+/** 恢复密钥只在生成 / 重新生成时返回一次，后端不保存明文 */
+export interface RecoverySecret {
+  key: string;
+  created: number;
 }
 
 /** 门锁：访问密码与密保的派生值，存在库内的 security 表里（不在任何元文件里） */

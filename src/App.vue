@@ -12,7 +12,7 @@ import LockView from "./views/LockView.vue";
 import WelcomeView from "./views/WelcomeView.vue";
 import Icon from "./components/Icon.vue";
 import AttachmentsView from "./views/AttachmentsView.vue";
-import SettingsView from "./views/SettingsView.vue";
+import SettingsView from "./views/settings/SettingsView.vue";
 import * as api from "./lib/api";
 import { openFind } from "./lib/find";
 import {

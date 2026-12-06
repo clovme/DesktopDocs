@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from "vue";
 import Icon from "../components/Icon.vue";
+import RecoveryKeyDialog from "../components/RecoveryKeyDialog.vue";
 import {
   app,
+  fetchRecoveryStatus,
+  openVaultAfterDb,
+  reloadVault,
+  resetAccessByRecovery,
+  resetDbPasswordWithRecovery,
+  resumeEncryptedDb,
   setAccessPassword,
   setDbPassword,
-  unlockAccess,
-  reloadVault,
-  unlockWithDbPassword,
-  resumeEncryptedDb,
-  openVaultAfterDb,
-  resetAccessByRecovery,
   toast,
+  unlockAccess,
+  unlockWithDbPassword,
 } from "../lib/store";
 
-type Mode = "db" | "main" | "setup" | "forgot";
+type Mode = "db" | "main" | "setup" | "forgot" | "recovery";
 
 const mode = ref<Mode>("main");
 
@@ -33,6 +36,21 @@ const q = ref("");
 const a = ref("");
 const wantRecovery = ref(false);
 
+/* 恢复密钥：忘记数据库密码时的第二条路 */
+const hasRec = ref(false);
+const recKey = ref("");
+const recPwd = ref("");
+const recPwd2 = ref("");
+const recSecret = ref("");
+const recDialog = ref(false);
+let recResolve: (() => void) | null = null;
+function closeRecDialog() {
+  recDialog.value = false;
+  recSecret.value = "";
+  recResolve?.();
+  recResolve = null;
+}
+
 const strength = computed(() => {
   const p = pwd.value;
   let score = 0;
@@ -44,6 +62,13 @@ const strength = computed(() => {
 const strengthLabel = computed(() => ["太短", "一般 · 建议 8 位以上", "较强 · 可再加符号", "强"][strength.value]);
 
 onMounted(async () => {
+  if (app.dbState === "encrypted") {
+    fetchRecoveryStatus()
+      .then((s) => {
+        hasRec.value = s.enabled;
+      })
+      .catch(() => {});
+  }
   // 加密库：锁屏之后后端连接是断的，先用内存里的数据库口令静默重连
   if (app.dbState === "encrypted" && !app.dbReady) {
     const ok = await resumeEncryptedDb();
@@ -69,6 +94,9 @@ watch(mode, () => {
   err.value = "";
   pwd.value = "";
   pwd2.value = "";
+  recKey.value = "";
+  recPwd.value = "";
+  recPwd2.value = "";
 });
 
 async function doDb() {
@@ -172,6 +200,45 @@ async function doForgot() {
   }
   busy.value = "";
 }
+
+/** 用恢复密钥重置数据库密码：成功后后端会返回一把新密钥 */
+async function doRecovery() {
+  err.value = "";
+  if (!recKey.value.trim()) {
+    err.value = "先输入恢复密钥";
+    return;
+  }
+  if (recPwd.value.length < 8) {
+    err.value = "新数据库密码至少 8 位";
+    return;
+  }
+  if (recPwd.value !== recPwd2.value) {
+    err.value = "两次输入不一致";
+    return;
+  }
+  busy.value = "recovery";
+  try {
+    const key = await resetDbPasswordWithRecovery(recKey.value, recPwd.value);
+    recSecret.value = key;
+    recDialog.value = true;
+    await new Promise<void>((resolve) => {
+      recResolve = resolve;
+    });
+    recKey.value = "";
+    recPwd.value = "";
+    recPwd2.value = "";
+    busy.value = "";
+    if (app.hasKey) {
+      mode.value = "main";
+      return;
+    }
+    toast("库已打开 · 这个库没有访问密码");
+    await openVaultAfterDb();
+  } catch (e) {
+    busy.value = "";
+    err.value = "重置失败：" + String(e instanceof Error ? e.message : e);
+  }
+}
 </script>
 
 <template>
@@ -207,7 +274,7 @@ async function doForgot() {
           </button>
         </div>
         <button class="lbtn" :disabled="!!busy" @click="doDb">
-          <Icon name="arrowRight" size="sm" />{{ busy ? "打开中…" : "打开文档库" }}
+          <Icon name="keySolid" size="sm" />{{ busy ? "打开中…" : "打开文档库" }}
         </button>
       </template>
       <div class="lerr"><span v-if="err">{{ err }}</span></div>
@@ -215,6 +282,9 @@ async function doForgot() {
         <span class="lhint">
           {{ app.credSaved ? "密码丢了就只能重建文档库（数据不加密回不来）" : "这台电脑还没记住密码 · 输一次就记住了，下次自动开" }}
         </span>
+      </div>
+      <div v-if="hasRec" class="lfoot">
+        <a @click="mode = 'recovery'">忘记数据库密码 · 用恢复密钥重置</a>
       </div>
     </div>
 
@@ -239,7 +309,7 @@ async function doForgot() {
         </button>
       </div>
       <button class="lbtn" :disabled="!!busy" @click="doUnlock">
-        <Icon name="arrowRight" size="sm" />{{ busy ? "解锁中…" : "解锁" }}
+        <Icon name="keySolid" size="sm" />{{ busy ? "解锁中…" : "解锁" }}
       </button>
       <div class="lerr"><span v-if="err">{{ err }}</span></div>
 
@@ -278,6 +348,51 @@ async function doForgot() {
       <div class="lerr"><span v-if="err">{{ err }}</span></div>
       <div class="lfoot">
         <a @click="mode = 'main'">返回解锁</a>
+      </div>
+    </div>
+
+    <!-- 用恢复密钥重置数据库密码 -->
+    <div v-else-if="mode === 'recovery'" class="lock-card">
+      <div class="lock-badge"><Icon name="keySolid" /></div>
+      <h1>用恢复密钥重置</h1>
+      <p class="lock-sub">
+        输入生成时保存的那把密钥；重置后整库会用新密码重新加密，并换一把新恢复密钥。
+      </p>
+
+      <div class="lfield">
+        <input
+          v-model="recKey"
+          type="text"
+          placeholder="恢复密钥（XXXX-XXXX-…）"
+          autocomplete="off"
+          spellcheck="false"
+          autofocus
+        />
+      </div>
+      <div class="lfield">
+        <input
+          v-model="recPwd"
+          type="password"
+          placeholder="新的数据库密码（至少 8 位）"
+          autocomplete="off"
+          @keyup.enter="doRecovery"
+        />
+      </div>
+      <div class="lfield">
+        <input
+          v-model="recPwd2"
+          type="password"
+          placeholder="再输入一次新密码"
+          autocomplete="off"
+          @keyup.enter="doRecovery"
+        />
+      </div>
+      <button class="lbtn" :disabled="!!busy" @click="doRecovery">
+        <Icon name="check" size="sm" />{{ busy ? "重置中…" : "重置并打开" }}
+      </button>
+      <div class="lerr"><span v-if="err">{{ err }}</span></div>
+      <div class="lfoot">
+        <a @click="mode = 'db'">返回</a>
       </div>
     </div>
 
@@ -334,5 +449,7 @@ async function doForgot() {
     <div class="lock-corner">
       <span class="dot">本地存储 · 未联网</span>
     </div>
+
+    <RecoveryKeyDialog :open="recDialog" :secret="recSecret" @close="closeRecDialog" />
   </div>
 </template>

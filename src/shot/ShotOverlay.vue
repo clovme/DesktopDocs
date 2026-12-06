@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 截图覆盖层：一块屏一个窗口，背景是抓好的冻结帧。
 // 两个阶段：select（框选 / 单击窗口）→ annotate（标注 + 交付）。
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
@@ -75,24 +75,47 @@ function insideSel(p: Pt) {
 
 function hitHandle(p: Pt): string | null {
   if (!hasSel.value) return null;
+  const { x, y, w, h } = sel;
+  // 先判四角，保证角点优先于边中点
   const corners: Array<[string, number, number]> = [
-    ["nw", sel.x, sel.y],
-    ["ne", sel.x + sel.w, sel.y],
-    ["sw", sel.x, sel.y + sel.h],
-    ["se", sel.x + sel.w, sel.y + sel.h],
+    ["nw", x, y],
+    ["ne", x + w, y],
+    ["sw", x, y + h],
+    ["se", x + w, y + h],
   ];
-  for (const [id, x, y] of corners) {
-    if (Math.abs(p.x - x) <= HANDLE && Math.abs(p.y - y) <= HANDLE) return id;
+  for (const [id, cx, cy] of corners) {
+    if (Math.abs(p.x - cx) <= HANDLE && Math.abs(p.y - cy) <= HANDLE) return id;
+  }
+  const sides: Array<[string, number, number]> = [
+    ["n", x + w / 2, y],
+    ["e", x + w, y + h / 2],
+    ["s", x + w / 2, y + h],
+    ["w", x, y + h / 2],
+  ];
+  for (const [id, sx, sy] of sides) {
+    if (Math.abs(p.x - sx) <= HANDLE && Math.abs(p.y - sy) <= HANDLE) return id;
   }
   return null;
 }
 
 function onRootDown(e: PointerEvent) {
-  if (stage.value !== "select" || e.button !== 0) return;
+  if (e.button !== 0) return;
+  // 框选阶段，或标注阶段还没落笔（还能调整选区）时才处理
+  if (stage.value !== "select" && !canAdjust.value) return;
   const p = localPt(e);
   const corner = hitHandle(p);
   if (corner) {
     drag = { kind: "resize", corner, origin: { ...sel } };
+  } else if (stage.value === "annotate") {
+    // 还没落笔：在选区外按下 = 重新框选，直接回到框选阶段
+    stage.value = "select";
+    drag = { kind: "new", start: p, origin: { ...sel } };
+    sel.x = p.x;
+    sel.y = p.y;
+    sel.w = 0;
+    sel.h = 0;
+    hoverAtDown = hover.value;
+    hover.value = null;
   } else if (hasSel.value && insideSel(p)) {
     drag = { kind: "move", start: p, origin: { ...sel } };
   } else {
@@ -142,10 +165,10 @@ async function probe(p: Pt) {
 }
 
 function onRootMove(e: PointerEvent) {
-  if (stage.value !== "select") return;
+  if (stage.value !== "select" && !canAdjust.value) return;
   const p = localPt(e);
   if (!drag) {
-    void probe(p);
+    if (stage.value === "select") void probe(p);
     return;
   }
   if (drag.kind === "new") {
@@ -180,9 +203,10 @@ function onRootMove(e: PointerEvent) {
 }
 
 function onRootUp(e: PointerEvent) {
-  if (stage.value !== "select") return;
+  if (stage.value !== "select" && !canAdjust.value) return;
   (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
   const wasNew = drag?.kind === "new";
+  const adjusted = !!drag;
   drag = null;
   dragging.value = false;
   if (wasNew && !hasSel.value) {
@@ -199,6 +223,8 @@ function onRootUp(e: PointerEvent) {
     }
   }
   hoverAtDown = null;
+  // 标注阶段调过选区大小，画布要按新尺寸重开
+  if (adjusted && stage.value === "annotate") void initCanvas();
 }
 
 /**
@@ -232,7 +258,8 @@ const TOOLS: Array<{ id: ToolId; name: string; svg: string }> = [
   {
     id: "mosaic",
     name: "马赛克",
-    svg: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
+    // 九宫格里深浅交错的小方块，看起来像被像素化的一块区域
+    svg: '<g stroke="none" fill="currentColor"><rect x="4" y="4" width="4.6" height="4.6" rx="1" fill-opacity=".92"/><rect x="9.7" y="4" width="4.6" height="4.6" rx="1" fill-opacity=".34"/><rect x="15.4" y="4" width="4.6" height="4.6" rx="1" fill-opacity=".92"/><rect x="4" y="9.7" width="4.6" height="4.6" rx="1" fill-opacity=".34"/><rect x="9.7" y="9.7" width="4.6" height="4.6" rx="1" fill-opacity=".92"/><rect x="15.4" y="9.7" width="4.6" height="4.6" rx="1" fill-opacity=".34"/><rect x="4" y="15.4" width="4.6" height="4.6" rx="1" fill-opacity=".92"/><rect x="9.7" y="15.4" width="4.6" height="4.6" rx="1" fill-opacity=".34"/><rect x="15.4" y="15.4" width="4.6" height="4.6" rx="1" fill-opacity=".92"/></g>',
   },
   { id: "text", name: "文字", svg: '<path d="M5 6.4h14"/><path d="M12 6.4v13.2"/>' },
   { id: "number", name: "编号", svg: '<circle cx="12" cy="12" r="7.6"/><path d="M10.4 10.2 12 9v6.4"/>' },
@@ -257,19 +284,88 @@ const WIDTHS = [
   { name: "特粗", value: 8, dot: 14 },
 ];
 
-const tool = ref<ToolId>("rect");
+const tool = ref<ToolId | null>(null);
 const toolColor = ref(COLORS[0].value);
 const lineWidth = ref(3);
+
+/* ---------- 工具分组：形状 / 线条放进下拉，其余工具直接显示 ---------- */
+
+const SHAPE_TOOLS = TOOLS.filter((t) => t.id === "rect" || t.id === "ellipse");
+const STROKE_TOOLS = TOOLS.filter((t) => t.id === "arrow" || t.id === "pen" || t.id === "highlight");
+const PLAIN_TOOLS = TOOLS.filter((t) => !SHAPE_TOOLS.includes(t) && !STROKE_TOOLS.includes(t));
+
+type MenuId = "shape" | "stroke";
+const openMenu = ref<MenuId | "">("");
+
+const isShape = computed(() => SHAPE_TOOLS.some((t) => t.id === tool.value));
+const isStroke = computed(() => STROKE_TOOLS.some((t) => t.id === tool.value));
+/** 左侧图标按钮当前代表的工具：没选中本组工具时默认取第一个 */
+const shapePickTool = computed(() => SHAPE_TOOLS.find((t) => t.id === tool.value) ?? SHAPE_TOOLS[0]);
+const strokePickTool = computed(() => STROKE_TOOLS.find((t) => t.id === tool.value) ?? STROKE_TOOLS[0]);
+
+/** 哪些工具需要显示大小 / 颜色 */
+const WIDTH_TOOLS: ToolId[] = ["rect", "ellipse", "arrow", "pen", "highlight"];
+const COLOR_TOOLS: ToolId[] = [...WIDTH_TOOLS, "text", "number", "note"];
+const showWidth = computed(() => !!tool.value && WIDTH_TOOLS.includes(tool.value));
+const showColor = computed(() => !!tool.value && COLOR_TOOLS.includes(tool.value));
+const hasProps = computed(() => showWidth.value || showColor.value);
+
+function toggleMenu(m: MenuId) {
+  openMenu.value = openMenu.value === m ? "" : m;
+}
+
+function closeMenus() {
+  openMenu.value = "";
+}
+
+function commitTool(next: ToolId | null) {
+  tool.value = next;
+  openMenu.value = "";
+  // 还在框选阶段就直接展开标注层，不用再点一次「标注」
+  if (next && stage.value === "select") void toAnnotate();
+}
+
+/** 左侧图标按钮：点一次选中，再点一次取消 */
+function toggleTool(id: ToolId) {
+  if (tool.value === id) {
+    // 已经选中但选区还没落笔（例如刚重选过）：再点一次是进入标注，而不是取消
+    if (stage.value === "select") {
+      commitTool(id);
+      return;
+    }
+    commitTool(null);
+    return;
+  }
+  commitTool(id);
+}
+
+/** 下拉里的选项：只负责选择，点已经选中的也保持选中 */
+function selectTool(id: ToolId) {
+  commitTool(id);
+}
+
+function setColor(v: string) {
+  toolColor.value = v;
+}
+
+function setWidth(v: number) {
+  lineWidth.value = v;
+}
 
 const cv = ref<HTMLCanvasElement | null>(null);
 let ctx: CanvasRenderingContext2D | null = null;
 const ops = reactive<Op[]>([]);
 const redoStack: Op[] = [];
 let draft: Op | null = null;
-let drawing = false;
+let drawing = ref(false);
 let raf = 0;
 
 const editing = reactive({ open: false, x: 0, y: 0, text: "", kind: "text" as "text" | "note" });
+
+/** 选区还没真正落笔时可以继续调大小、移动或重选；落笔后就固定 */
+const canAdjust = computed(
+  () => stage.value === "annotate" && ops.length === 0 && !drawing.value && !editing.open,
+);
 const editorEl = ref<HTMLTextAreaElement | null>(null);
 let editorFocusRetry = 0;
 
@@ -515,25 +611,41 @@ function openEditor(p: Pt, kind: "text" | "note") {
 
 function onCanvasDown(e: PointerEvent) {
   if (stage.value !== "annotate" || e.button !== 0) return;
-  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-  const p = canvasPt(e);
-  if (tool.value === "text" || tool.value === "note") {
-    openEditor(p, tool.value);
+  // 画布内部按下自己处理，别冒泡到根层被当成「选区外重选」
+  e.stopPropagation();
+  // 下拉菜单开着时，先在画布上点一下只负责收起菜单，不要顺手画一笔
+  if (openMenu.value) {
+    closeMenus();
     return;
   }
-  if (tool.value === "number") {
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  const p = canvasPt(e);
+  const t = tool.value;
+  if (!t) {
+    // 还没落笔、也没选工具：拖动画布就是移动选区
+    if (canAdjust.value) {
+      drag = { kind: "move", start: localPt(e), origin: { ...sel } };
+      dragging.value = true;
+    }
+    return;
+  }
+  if (t === "text" || t === "note") {
+    openEditor(p, t);
+    return;
+  }
+  if (t === "number") {
     ops.push({ tool: "number", color: toolColor.value, width: lineWidth.value, pts: [p], n: nextNumber() });
     redoStack.length = 0;
     redraw();
     return;
   }
-  draft = { tool: tool.value, color: toolColor.value, width: lineWidth.value, pts: [p, p] };
-  drawing = true;
+  draft = { tool: t, color: toolColor.value, width: lineWidth.value, pts: [p, p] };
+  drawing.value = true;
   redraw();
 }
 
 function onCanvasMove(e: PointerEvent) {
-  if (!drawing || !draft) return;
+  if (!drawing.value || !draft) return;
   const p = canvasPt(e);
   if (draft.tool === "pen" || draft.tool === "highlight") {
     const last = draft.pts[draft.pts.length - 1];
@@ -547,8 +659,8 @@ function onCanvasMove(e: PointerEvent) {
 
 function onCanvasUp(e: PointerEvent) {
   (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
-  if (!drawing || !draft) return;
-  drawing = false;
+  if (!drawing.value || !draft) return;
+  drawing.value = false;
   const op = draft;
   draft = null;
   const a = op.pts[0];
@@ -717,14 +829,6 @@ async function toAnnotate() {
   await initCanvas();
 }
 
-function backToSelect() {
-  stage.value = "select";
-  ops.splice(0, ops.length);
-  redoStack.length = 0;
-  ctx = null;
-  hover.value = null;
-}
-
 const DIGIT_TOOL: Record<string, ToolId> = {
   "1": "rect",
   "2": "ellipse",
@@ -813,6 +917,72 @@ const badgeStyle = computed(() => {
   };
 });
 
+/** 工具条高度与间距（单行按钮的近似值） */
+const BAR_H = 44;
+const BAR_GAP = 10;
+/** 工具下拉展开后的近似高度，用来判断要不要翻到上方 */
+const MENU_H = 160;
+
+/** 工具条实际宽度：选区比它窄时居中，比它宽时贴选区右侧 */
+const barEl = ref<HTMLElement | null>(null);
+const barW = ref(0);
+let barRo: ResizeObserver | null = null;
+
+watch(
+  hasSel,
+  async (v) => {
+    barRo?.disconnect();
+    barRo = null;
+    if (!v) {
+      barW.value = 0;
+      return;
+    }
+    await nextTick();
+    const el = barEl.value;
+    if (!el) return;
+    barW.value = el.offsetWidth;
+    barRo = new ResizeObserver(() => {
+      barW.value = el.offsetWidth;
+    });
+    barRo.observe(el);
+  },
+  { flush: "post" },
+);
+
+/** 工具条贴着选区下沿走；下方放不下就翻到选区上方 */
+const barTop = computed(() => {
+  const below = sel.y + sel.h + BAR_GAP;
+  return below + BAR_H <= viewH.value - 6
+    ? below
+    : Math.max(6, sel.y - BAR_H - BAR_GAP - 24);
+});
+
+/** 工具面板默认向下展开；工具条已经在选区上方或底部空间不够时，翻到工具条上方 */
+const barAboveSel = computed(() => barTop.value + BAR_H < sel.y);
+const menuUp = computed(
+  () => barAboveSel.value || barTop.value + BAR_H + 8 + MENU_H > viewH.value - 8,
+);
+
+/** 大小 / 颜色那一行比工具面板矮，单独判断 */
+const PROPS_H = 50;
+const propsUp = computed(
+  () => barAboveSel.value || barTop.value + BAR_H + 8 + PROPS_H > viewH.value - 8,
+);
+
+/** 水平始终和选区右侧对齐 */
+const barStyle = computed(() => {
+  const w = barW.value;
+  let center = sel.x + sel.w - w / 2;
+  if (w > 0) {
+    // 只做屏幕边界兜底，正常情况下工具条右边缘贴住选区右边缘
+    const half = w / 2;
+    const min = half + 8;
+    const max = viewW.value - half - 8;
+    center = max >= min ? Math.min(Math.max(center, min), max) : viewW.value / 2;
+  }
+  return { top: `${barTop.value}px`, left: `${center}px` };
+});
+
 const cursorForTool = computed(() => {
   if (stage.value === "select") return "crosshair";
   if (tool.value === "text" || tool.value === "note") return "text";
@@ -826,6 +996,7 @@ let objectUrl = "";
 onMounted(async () => {
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("resize", onResize);
+  document.addEventListener("pointerdown", closeMenus);
   try {
     const page = await shotInfo(label);
     const m = page.monitors.find((x) => x.index === page.monitor) ?? page.monitors[0];
@@ -867,6 +1038,9 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey, true);
   window.removeEventListener("resize", onResize);
+  document.removeEventListener("pointerdown", closeMenus);
+  barRo?.disconnect();
+  barRo = null;
   if (objectUrl) URL.revokeObjectURL(objectUrl);
 });
 </script>
@@ -887,15 +1061,7 @@ onBeforeUnmount(() => {
 
     <!-- 蒙层 + 选区的洞：box-shadow 一圈铺满，比四块遮罩稳。
          标注阶段也留着，让视线始终锁在选区里 -->
-    <div class="cut" :style="cutStyle">
-      <template v-if="stage === 'select'">
-        <div v-if="hasSel" class="cut-line"></div>
-        <div v-if="hasSel" class="handle nw"></div>
-        <div v-if="hasSel" class="handle ne"></div>
-        <div v-if="hasSel" class="handle sw"></div>
-        <div v-if="hasSel" class="handle se"></div>
-      </template>
-    </div>
+    <div class="cut" :style="cutStyle"></div>
 
     <template v-if="stage === 'select'">
       <div
@@ -920,6 +1086,7 @@ onBeforeUnmount(() => {
     <div v-if="stage === 'annotate'" class="anno" :style="annoStyle">
       <canvas
         ref="cv"
+        :style="{ cursor: canAdjust && !tool ? 'move' : 'crosshair' }"
         @pointerdown="onCanvasDown"
         @pointermove="onCanvasMove"
         @pointerup="onCanvasUp"
@@ -939,24 +1106,91 @@ onBeforeUnmount(() => {
       ></textarea>
     </div>
 
-    <Transition name="pop">
-      <div v-if="hasSel" class="bar" @pointerdown.stop @pointerup.stop>
-        <template v-if="stage === 'select'">
-          <button class="act primary" @click="toAnnotate">标注</button>
-          <button class="act" @click="doCopy">复制</button>
-          <button class="act" @click="doSave">保存</button>
-          <button class="act ghost" @click="cancel">取消</button>
-        </template>
+    <!-- 选区边框和八个控制点：框选阶段，以及标注阶段还没落笔时 -->
+    <div v-if="hasSel && (stage === 'select' || canAdjust)" class="handles" :style="cutStyle">
+      <div class="cut-line"></div>
+      <div class="handle nw"></div>
+      <div class="handle n"></div>
+      <div class="handle ne"></div>
+      <div class="handle e"></div>
+      <div class="handle se"></div>
+      <div class="handle s"></div>
+      <div class="handle sw"></div>
+      <div class="handle w"></div>
+    </div>
 
-        <template v-else>
+    <Transition name="pop">
+      <div v-if="hasSel" ref="barEl" class="bar" :style="barStyle" @pointerdown.stop @pointerup.stop>
           <div class="group">
+            <div class="menu-wrap">
+              <button
+                class="tbtn menu-btn"
+                :class="{ on: isShape }"
+                :title="`形状：${shapePickTool.name}`"
+                @click="toggleTool(shapePickTool.id)"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" v-html="shapePickTool.svg"></svg>
+              </button>
+              <button
+                class="tbtn caret-btn"
+                :class="{ on: openMenu === 'shape' }"
+                title="选择形状"
+                @click="toggleMenu('shape')"
+              >
+                <i class="caret"></i>
+              </button>
+              <div v-if="openMenu === 'shape'" class="menu tool-options" :class="{ up: menuUp }">
+                <button
+                  v-for="t in SHAPE_TOOLS"
+                  :key="t.id"
+                  class="opt"
+                  :class="{ on: tool === t.id }"
+                  @click="selectTool(t.id)"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" v-html="t.svg"></svg>
+                  <span>{{ t.name }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="menu-wrap">
+              <button
+                class="tbtn menu-btn"
+                :class="{ on: isStroke }"
+                :title="`线条：${strokePickTool.name}`"
+                @click="toggleTool(strokePickTool.id)"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" v-html="strokePickTool.svg"></svg>
+              </button>
+              <button
+                class="tbtn caret-btn"
+                :class="{ on: openMenu === 'stroke' }"
+                title="选择线条"
+                @click="toggleMenu('stroke')"
+              >
+                <i class="caret"></i>
+              </button>
+              <div v-if="openMenu === 'stroke'" class="menu tool-options" :class="{ up: menuUp }">
+                <button
+                  v-for="t in STROKE_TOOLS"
+                  :key="t.id"
+                  class="opt"
+                  :class="{ on: tool === t.id }"
+                  @click="selectTool(t.id)"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" v-html="t.svg"></svg>
+                  <span>{{ t.name }}</span>
+                </button>
+              </div>
+            </div>
+
             <button
-              v-for="t in TOOLS"
+              v-for="t in PLAIN_TOOLS"
               :key="t.id"
               class="tbtn"
               :class="{ on: tool === t.id }"
               :title="t.name"
-              @click="tool = t.id"
+              @click="toggleTool(t.id)"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" v-html="t.svg"></svg>
             </button>
@@ -981,44 +1215,59 @@ onBeforeUnmount(() => {
 
           <span class="sep"></span>
 
-          <div class="group colors">
-            <button
-              v-for="c in COLORS"
-              :key="c.value"
-              class="dot"
-              :class="{ on: toolColor === c.value }"
-              :style="{ background: c.value }"
-              :title="c.name"
-              @click="toolColor = c.value"
-            ></button>
-          </div>
-
-          <span class="sep"></span>
-
-          <div class="group sizes">
-            <button
-              v-for="w in WIDTHS"
-              :key="w.value"
-              class="sbtn"
-              :class="{ on: lineWidth === w.value }"
-              :title="`${w.name}（${w.value}px）`"
-              @click="lineWidth = w.value"
-            >
-              <i :style="{ width: `${w.dot}px`, height: `${w.dot}px` }"></i>
+          <div class="group">
+            <button class="tbtn" title="复制到剪贴板（Ctrl+C）" @click="doCopy">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <rect x="8.5" y="8.5" width="10.5" height="10.5" rx="2" />
+                <path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2" />
+              </svg>
+            </button>
+            <button class="tbtn" title="另存为（Ctrl+S）" @click="doSave">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <path d="M12 4v10" />
+                <path d="m8 10.5 4 4 4-4" />
+                <path d="M5 18.5h14" />
+              </svg>
+            </button>
+            <button class="tbtn close-btn" title="取消（Esc）" @click="cancel">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+                <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
+              </svg>
+            </button>
+            <button class="tbtn done-btn" title="完成（Enter 或双击）" @click="done">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m5.5 12.5 4.3 4.3L18.6 7.6" />
+              </svg>
             </button>
           </div>
 
-          <span class="sep"></span>
-
-          <div class="group">
-            <button class="act" title="重新框选" @click="backToSelect">重选</button>
-            <button class="act" title="复制到剪贴板（Ctrl+C）" @click="doCopy">复制</button>
-            <button class="act" title="另存为（Ctrl+S）" @click="doSave">保存</button>
-            <button class="act" title="插入当前文档" @click="doInsert">插入</button>
-            <button class="act primary" title="完成（Enter 或双击）" @click="done">完成</button>
-            <button class="act ghost" @click="cancel">取消</button>
+          <!-- 选中工具后，在工具条下方展开大小和颜色 -->
+          <div v-if="hasProps" class="props" :class="{ up: propsUp }">
+            <template v-if="showWidth">
+              <button
+                v-for="w in WIDTHS"
+                :key="w.value"
+                class="sbtn"
+                :class="{ on: lineWidth === w.value }"
+                :title="`${w.name}（${w.value}px）`"
+                @click="setWidth(w.value)"
+              >
+                <i :style="{ width: `${w.dot}px`, height: `${w.dot}px` }"></i>
+              </button>
+            </template>
+            <span v-if="showWidth && showColor" class="sep"></span>
+            <template v-if="showColor">
+              <button
+                v-for="c in COLORS"
+                :key="c.value"
+                class="dot"
+                :class="{ on: toolColor === c.value }"
+                :style="{ background: c.value }"
+                :title="c.name"
+                @click="setColor(c.value)"
+              ></button>
+            </template>
           </div>
-        </template>
       </div>
     </Transition>
 

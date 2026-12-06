@@ -8,8 +8,9 @@
 //   2. 每块屏幕开一个无边框、置顶、跳过任务栏的窗口，把这张 PNG 铺满当背景
 //   3. 框选、窗口感知、标注全在这个静止画面上做，底下的视频在播也不会抖
 //
-// 与宿主解耦的四个点（插件里都变成可配）：
+// 与宿主解耦的几个点（插件里都变成可配）：
 //   · 藏谁/叫回谁 —— `set_main_window("main")`，不配就默认 main
+//   · 截图前藏不藏主窗口 —— `set_hide_window(true)`，默认藏
 //   · 回车默认去哪 —— `set_default_action("copy"|"save"|"insert")`
 //   · 插入文档怎么通知 —— 统一 emit `shot:committed`，payload { path, name }
 //   · 覆盖层页面从哪来 —— 插件内嵌单文件 HTML，走 shot:// 协议，不占宿主 dist/
@@ -22,6 +23,7 @@ mod hit;
 mod naming;
 
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -54,11 +56,14 @@ const OVERLAY_HTML: &str = include_str!("../assets/overlay.html");
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 static MAIN_WINDOW: Mutex<Option<String>> = Mutex::new(None);
 static DEFAULT_ACTION: Mutex<Option<String>> = Mutex::new(None);
+/// 截图前是否先把宿主主窗口藏起来；关掉就能把宿主自己也拍进去。默认藏。
+static HIDE_MAIN: AtomicBool = AtomicBool::new(true);
 
 struct Session {
     dir: std::path::PathBuf,
     monitors: Vec<Monitor>,
-    main_visible: bool,
+    /// 这一轮是否真的把主窗口藏起来了（决定收尾时要不要叫回来）
+    hidden: bool,
     mode: String,
     preselect: Option<Rect>,
 }
@@ -124,6 +129,16 @@ pub fn set_default_action(action: &str) {
     }
 }
 
+/// 告诉插件：截图前要不要先藏起主窗口。默认 true。
+/// 关掉之后，宿主窗口会留在画面里，适合截取宿主自己的界面。
+pub fn set_hide_window(hide: bool) {
+    HIDE_MAIN.store(hide, Ordering::Relaxed);
+}
+
+fn hide_window() -> bool {
+    HIDE_MAIN.load(Ordering::Relaxed)
+}
+
 fn main_window() -> String {
     MAIN_WINDOW
         .lock()
@@ -155,7 +170,9 @@ pub fn start(app: &AppHandle, mode: &str) -> Result<(), String> {
         .as_ref()
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
-    if main_visible {
+    // 是否真的藏：既要窗口可见，也要设置里允许隐藏
+    let hidden = main_visible && hide_window();
+    if hidden {
         if let Some(w) = &main_win {
             // 先关掉这个窗口的 DWM 过渡，hide 才不会留下淡出的残影
             hit::set_transitions(w, false);
@@ -182,7 +199,7 @@ pub fn start(app: &AppHandle, mode: &str) -> Result<(), String> {
     let (monitors, dir) = match captured {
         Ok(v) => v,
         Err(e) => {
-            if main_visible {
+            if hidden {
                 restore_main(app);
             }
             return Err(e);
@@ -221,7 +238,7 @@ pub fn start(app: &AppHandle, mode: &str) -> Result<(), String> {
         *guard = Some(Session {
             dir: dir.clone(),
             monitors: monitors.clone(),
-            main_visible,
+            hidden,
             mode: page_mode.clone(),
             preselect,
         });
@@ -551,7 +568,7 @@ fn finish(app: &AppHandle, restore: bool) {
     }
     if let Some(s) = session {
         let _ = fs::remove_dir_all(&s.dir);
-        if restore && s.main_visible {
+        if restore && s.hidden {
             restore_main(app);
         }
     }

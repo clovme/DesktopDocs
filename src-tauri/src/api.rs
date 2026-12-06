@@ -16,7 +16,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
-use crate::{config_dir, read_settings, vault_root, with_lib, AppState};
+use crate::AppState;
+use crate::util::{config_dir, read_settings, vault_root, with_lib};
 
 static API_PORT: Mutex<Option<u16>> = Mutex::new(None);
 

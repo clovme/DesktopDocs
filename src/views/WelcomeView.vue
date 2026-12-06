@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
+import RecoveryKeyDialog from "../components/RecoveryKeyDialog.vue";
 import {
   adoptVaultSettings,
   app,
+  askConfirm,
   chooseOnboardVault,
   completeOnboarding,
+  enableRecoveryKey,
   refreshKeyState,
   refreshSecurity,
   setAccessPassword,
@@ -39,6 +42,17 @@ const err = ref("");
 const dbPwd = ref("");
 const dbPwd2 = ref("");
 const showDb = ref(false);
+
+/* 恢复密钥弹窗：只展示一次 */
+const recSecret = ref("");
+const recDialog = ref(false);
+let recResolve: (() => void) | null = null;
+function closeRecDialog() {
+  recDialog.value = false;
+  recSecret.value = "";
+  recResolve?.();
+  recResolve = null;
+}
 const showDb2 = ref(false);
 const dbOk = ref(false);
 /** 刚才在这一步亲手输过访问密码：进工作区就不用再锁一次 */
@@ -258,13 +272,34 @@ async function next() {
     }
     busy.value = true;
     try {
-      await setDbPassword(dbPwd.value);
+      const password = dbPwd.value;
+      await setDbPassword(password);
       // 旧明文库可能本来就带访问密码：加密后重新读一遍门锁，下一步才不会误当新库
       await refreshSecurity();
       // 刚设完密码，本就是对钥匙的确认，下一步直接过
       dbOk.value = true;
       dbPwd.value = "";
       dbPwd2.value = "";
+
+      // 主动开启：设密成功后问一次，不强迫
+      const want = await askConfirm({
+        title: "生成恢复密钥？",
+        message:
+          "忘记数据库密码时，可以用它重置。恢复密钥只显示一次，请抄写或存进密码管理器；不要放进文档库、备份目录或本应用的笔记里。",
+        ok: "生成",
+      });
+      if (want) {
+        try {
+          const secret = await enableRecoveryKey(password);
+          recSecret.value = secret.key;
+          recDialog.value = true;
+          await new Promise<void>((resolve) => {
+            recResolve = resolve;
+          });
+        } catch (e) {
+          err.value = "恢复密钥生成失败：" + msgOf(e);
+        }
+      }
     } catch (e) {
       const m = msgOf(e);
       // 状态和实际文件对不上（比如这个文件夹的库其实是密文）：切到验证形态
@@ -753,4 +788,6 @@ async function finish() {
       <div class="onb-foot">配置只走这一次，之后都能在「设置」里改</div>
     </div>
   </div>
+
+  <RecoveryKeyDialog :open="recDialog" :secret="recSecret" @close="closeRecDialog" />
 </template>
