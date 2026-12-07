@@ -8,7 +8,7 @@
 import { $nodeSchema, $view } from "@milkdown/kit/utils";
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import { createCardBar, type CardBar } from "./blockChrome";
-import { insertParagraphAfterBlock } from "./editor";
+import { deleteBlockAt, insertParagraphAfterBlock } from "./editor";
 import { mountSourceEditor, type SourceEditorHandle } from "./sourceEditor";
 
 type MermaidApi = typeof import("mermaid")["default"];
@@ -300,6 +300,11 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
       editor = null;
       ed.destroy();
       const pos = typeof getPos === "function" ? getPos() : undefined;
+      // 源码被删空：整块删掉。留下空卡片的话正文看着不是空的，还会写回一段空的 ```mermaid
+      if (commit && !next.trim() && typeof pos === "number") {
+        deleteBlockAt(pos);
+        return;
+      }
       if (commit && next !== value && typeof pos === "number") {
         editorView.dispatch(editorView.state.tr.setNodeMarkup(pos, undefined, { value: next }));
         if (enter) insertParagraphAfterBlock(pos);
@@ -312,11 +317,7 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
     /** 空的编辑卡里按退格：整块删掉，别留一张删不掉的空图 */
     const removeSelf = () => {
       const pos = typeof getPos === "function" ? getPos() : undefined;
-      if (typeof pos !== "number") return;
-      const node = editorView.state.doc.nodeAt(pos);
-      if (!node) return;
-      editorView.dispatch(editorView.state.tr.delete(pos, pos + node.nodeSize).scrollIntoView());
-      editorView.focus();
+      if (typeof pos === "number") deleteBlockAt(pos);
     };
 
     const previewDiagram = async (v: string, host: HTMLElement) => {

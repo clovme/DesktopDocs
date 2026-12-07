@@ -27,6 +27,12 @@ export const cardTrailingPlugin = $prose(
         const para = schema.nodes.paragraph;
         if (!para) return null;
 
+        // 全选删除后可能一个块都不剩：补一个空段落，否则光标没有落脚点，
+        // 编辑器看起来也不像「空文档」而像卡住了
+        if (doc.childCount === 0) {
+          return state.tr.insert(0, para.create()).setMeta("addToHistory", false);
+        }
+
         // 先记下所有要插段落的位置，再从后往前插，位置才不会互相挤
         // 累加的 nodeSize 正好等于「这个块结束处」的位置（文末就是 doc.content.size）
         const spots: number[] = [];

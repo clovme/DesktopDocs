@@ -501,6 +501,27 @@ export function insertParagraphAfterBlock(pos: number): boolean {
   return true;
 }
 
+/**
+ * 删除 pos 处的块节点，光标落到附近的文本块。
+ * 删完如果整篇一个块都不剩，补一个空段落；否则 ProseMirror 会停在一个空文档上，
+ * 既没有落光标的地方，看起来也不像「空文档」。
+ */
+export function deleteBlockAt(pos: number): boolean {
+  const v = view();
+  if (!v) return false;
+  const node = v.state.doc.nodeAt(pos);
+  if (!node) return false;
+  let tr = v.state.tr.delete(pos, pos + node.nodeSize);
+  if (tr.doc.childCount === 0) {
+    const p = v.state.schema.nodes.paragraph?.create();
+    if (p) tr = tr.insert(0, p);
+  }
+  tr = tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
+  v.dispatch(tr.scrollIntoView());
+  v.focus();
+  return true;
+}
+
 /** 从正文删除右键点到的这张附件卡（按 DOM 实例匹配，重复插入同一附件也不会删错） */
 export function deleteAttachmentDom(dom: HTMLElement | null): boolean {
   return deleteNodeByDom(dom, ["attachment"]);

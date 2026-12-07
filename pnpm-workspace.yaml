@@ -1,0 +1,3 @@
+allowBuilds:
+  # sass 的可选依赖，安装时用 node-gyp-build 装原生文件监听器；放行即可
+  '@parcel/watcher': true
