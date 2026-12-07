@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import Icon from "../../../components/Icon.vue";
 import { app, lockNow, toast } from "../../../lib/store";
 import {
+  attachmentCacheClear,
+  attachmentCacheInfo,
   getAutostart,
   isTauri,
   saveSettings,
@@ -142,6 +144,40 @@ async function clearTtsCache() {
     toast("清理缓存失败：" + String(e instanceof Error ? e.message : e));
   } finally {
     ttsCacheBusy.value = false;
+  }
+}
+
+/* ---------- 附件预览缓存：锁定 / 退出时自动清 ---------- */
+
+const previewBytes = ref(0);
+const previewFiles = ref(0);
+const previewBusy = ref(false);
+const previewLabel = computed(() => formatBytes(previewBytes.value));
+
+async function refreshPreviewCache() {
+  try {
+    const s = await attachmentCacheInfo();
+    previewBytes.value = s.bytes;
+    previewFiles.value = s.files;
+  } catch {
+    previewBytes.value = 0;
+    previewFiles.value = 0;
+  }
+}
+
+async function clearPreviewCache() {
+  if (previewBusy.value) return;
+  previewBusy.value = true;
+  try {
+    const before = await attachmentCacheClear();
+    previewBytes.value = 0;
+    previewFiles.value = 0;
+    toast(before.files ? `已清理 ${formatBytes(before.bytes)} 预览缓存` : "预览缓存已经是空的");
+    await refreshPreviewCache();
+  } catch (e) {
+    toast("清理预览缓存失败：" + String(e instanceof Error ? e.message : e));
+  } finally {
+    previewBusy.value = false;
   }
 }
 
@@ -287,6 +323,7 @@ onMounted(() => {
   window.addEventListener("keydown", onWinKey, true);
   void refreshAutostart();
   void refreshTtsCache();
+  void refreshPreviewCache();
 });
 
 onBeforeUnmount(() => {
@@ -472,6 +509,31 @@ onBeforeUnmount(() => {
         <div class="set-note">
           <Icon name="shield" size="sm" />
           缓存文件使用 AES-256-GCM 加密，密钥由 Windows DPAPI 保护；预加载和播放时才在内存里解密，磁盘上不会留下明文音频。清理缓存只删除朗读临时文件，不影响文档与附件。
+        </div>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="t">
+        <b>附件预览缓存</b>
+        <span class="tag">{{ previewFiles }} 个文件 · {{ previewLabel }}</span>
+      </div>
+      <div class="bd">
+        <div class="set-row">
+          <div class="txt">
+            <b>临时解密文件</b>
+            <span>用系统程序打开附件时会先解密到本机临时目录；锁定、退出或下次启动都会自动清空，也可以现在手动清理。</span>
+          </div>
+          <div class="ctl">
+            <span class="chip">{{ previewLabel }} / {{ previewFiles }} 个文件</span>
+            <button class="btn" :disabled="previewBusy || !isTauri" @click="clearPreviewCache">
+              清理缓存
+            </button>
+          </div>
+        </div>
+        <div class="set-note">
+          <Icon name="shield" size="sm" />
+          缓存位于 %LOCALAPPDATA%\DesktopDocs\preview，不进数据文件夹、不参与 Git 备份；锁定和退出时会自动删除。
         </div>
       </div>
     </div>

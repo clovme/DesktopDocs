@@ -3,6 +3,7 @@ import type {
   GitInfo,
   GitRepoState,
   GitSyncInfo,
+  SnapshotInfo,
   SnapshotOutcome,
 } from "../types";
 import { isTauri } from "./base";
@@ -67,4 +68,16 @@ export async function gitPurgeRemote(alsoLocal = false): Promise<{
 export async function gitLastSync(): Promise<GitSyncInfo | null> {
   if (!isTauri) return null;
   return invoke<GitSyncInfo | null>("git_last_sync");
+}
+
+/** 当前数据文件夹里的所有快照（新的在前） */
+export async function gitSnapshots(): Promise<SnapshotInfo[]> {
+  if (!isTauri) return [];
+  return invoke<SnapshotInfo[]>("git_snapshots");
+}
+
+/** 把某个快照完整恢复到指定文件夹（必须是空文件夹或不存在），返回目标路径 */
+export async function gitRestoreSnapshot(tag: string, target: string): Promise<string> {
+  if (!isTauri) throw new Error("浏览器预览里不能恢复快照");
+  return invoke<string>("git_restore_snapshot", { tag, target });
 }

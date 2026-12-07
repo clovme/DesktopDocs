@@ -172,6 +172,8 @@ pub(crate) fn change_db_password(
 #[tauri::command]
 pub(crate) fn lock_db(state: State<AppState>, keep_key: Option<bool>) -> Result<(), String> {
     *state.lib.lock().map_err(|e| e.to_string())? = None;
+    // 锁屏时把附件预览解出来的明文一并清掉
+    crate::util::clean_preview_cache();
     // 锁屏只是把连接关掉。有访问密码时把数据库口令留在内存里，解锁那一关
     // 读门锁（security_get）才能透明地把库重开；否则读不到 security 行，
     // 好密码也会被判成「密码不正确」。没有访问密码才把口令一起丢掉。

@@ -80,7 +80,7 @@ export async function setAutostart(enabled: boolean): Promise<boolean> {
   return invoke<boolean>("set_autostart", { enabled });
 }
 
-/** 打开附件：先由后端导出到 .desktopdocs/cache，再交给系统默认程序 */
+/** 用系统默认程序打开附件：后端解密后写到 %LOCALAPPDATA%\DesktopDocs\preview 再交给系统（锁定/退出自动清） */
 export async function openAttachment(rel: string): Promise<void> {
   if (!isTauri) return;
   await invoke("open_attachment", { path: rel });

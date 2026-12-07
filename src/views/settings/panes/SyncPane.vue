@@ -3,13 +3,22 @@ import { computed, onMounted, ref } from "vue";
 import Icon from "../../../components/Icon.vue";
 import {
   app,
+  askConfirm,
   purgeCloudBackups,
   refreshGit,
   saveGitRemote,
   snapshotNow,
+  switchVault,
   toast,
 } from "../../../lib/store";
-import { openExternal, saveSettings } from "../../../lib/api";
+import {
+  gitRestoreSnapshot,
+  gitSnapshots,
+  openExternal,
+  pickFolder,
+  saveSettings,
+} from "../../../lib/api";
+import type { SnapshotInfo } from "../../../lib/types";
 import { gitStateText, gitStateWarn } from "../useGitState";
 
 const gitRemoteDraft = ref(app.settings.gitRemote);
@@ -72,7 +81,74 @@ async function openSub(path: string) {
   await openExternal(path);
 }
 
-onMounted(refreshGit);
+/* ------------------------------ 从快照恢复 ------------------------------ */
+
+const snaps = ref<SnapshotInfo[]>([]);
+const snapTag = ref("");
+const snapBusy = ref(false);
+const restoredPath = ref("");
+
+/** 秒级时间戳 → 本地时间文本 */
+function fmtTime(sec: number) {
+  if (!sec) return "";
+  const d = new Date(sec * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function loadSnapshots() {
+  if (!app.git.installed) {
+    snaps.value = [];
+    return;
+  }
+  try {
+    snaps.value = await gitSnapshots();
+    // 之前选的快照没了就退回到最新的一个
+    if (!snaps.value.some((s) => s.tag === snapTag.value)) {
+      snapTag.value = snaps.value[0]?.tag ?? "";
+    }
+  } catch {
+    snaps.value = [];
+  }
+}
+
+/** 恢复到用户选的空文件夹：不碰当前正在用的数据文件夹 */
+async function restoreSnapshot() {
+  if (!snapTag.value) {
+    toast("先选一个快照");
+    return;
+  }
+  const dir = await pickFolder("选择恢复到的空文件夹");
+  if (!dir) return;
+  const ok = await askConfirm({
+    title: "从快照恢复",
+    message: `会把 ${snapTag.value} 完整恢复到：\n${dir}\n\n当前正在用的数据文件夹不会被改动；恢复完成后可以再一键切换过去。`,
+    ok: "开始恢复",
+  });
+  if (!ok) return;
+  snapBusy.value = true;
+  try {
+    restoredPath.value = await gitRestoreSnapshot(snapTag.value, dir);
+    toast("恢复完成");
+  } catch (e) {
+    toast(`恢复失败：${e}`);
+  } finally {
+    snapBusy.value = false;
+  }
+}
+
+/** 切换到刚恢复出来的文件夹（加密库会让你重新输数据库密码） */
+async function goRestored() {
+  const p = restoredPath.value;
+  if (!p) return;
+  restoredPath.value = "";
+  await switchVault(p);
+}
+
+onMounted(() => {
+  void refreshGit();
+  void loadSnapshots();
+});
 </script>
 
 <template>
@@ -173,6 +249,49 @@ onMounted(refreshGit);
         <div class="set-note">
           <Icon name="info" size="sm" />
           {{ app.git.lastMsg || "还没有备份记录。改动会在下一个间隔点打成快照。" }}
+        </div>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="t">
+        <b>从快照恢复</b>
+        <span class="tag">{{ snaps.length ? `${snaps.length} 个可选` : "暂无快照" }}</span>
+      </div>
+      <div class="bd">
+        <div class="set-row">
+          <div class="txt">
+            <b>选一个快照</b>
+            <span>恢复会把整份内容克隆到一个空文件夹：当前正在用的数据文件夹原样不动，确认内容没问题再切换过去。</span>
+          </div>
+          <div class="ctl col">
+            <select class="select" v-model="snapTag" :disabled="snapBusy || !snaps.length">
+              <option v-if="!snaps.length" value="">还没有快照</option>
+              <option v-for="s in snaps" :key="s.tag" :value="s.tag">
+                {{ s.tag }}{{ s.time ? ` · ${fmtTime(s.time)}` : "" }}
+              </option>
+            </select>
+            <button class="btn" :disabled="snapBusy || !snaps.length" @click="restoreSnapshot">
+              <Icon name="export" size="sm" />{{ snapBusy ? "恢复中…" : "恢复到空文件夹" }}
+            </button>
+            <button class="btn" :disabled="snapBusy" @click="loadSnapshots">
+              <Icon name="sync" size="sm" />刷新快照
+            </button>
+          </div>
+        </div>
+        <div v-if="restoredPath" class="set-row">
+          <div class="txt">
+            <b>恢复完成</b>
+            <span>{{ restoredPath }}</span>
+          </div>
+          <div class="ctl">
+            <button class="btn" @click="goRestored"><Icon name="folder" size="sm" />切换到这个文件夹</button>
+            <button class="btn" @click="openSub(restoredPath)"><Icon name="export" size="sm" />打开</button>
+          </div>
+        </div>
+        <div class="set-note">
+          <Icon name="info" size="sm" />
+          有远端时从远端拿快照，没有远端就从当前数据文件夹的本地标签恢复；恢复出来的加密库需要重新输数据库密码。
         </div>
       </div>
     </div>

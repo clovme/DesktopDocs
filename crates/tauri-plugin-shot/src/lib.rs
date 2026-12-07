@@ -442,13 +442,7 @@ mod commands {
             "copy" => copy_image(&app, &bytes)?,
             "save" => {
                 let path = dest.ok_or("没有选择保存位置")?;
-                let p = std::path::PathBuf::from(&path);
-                if let Some(dir) = p.parent() {
-                    if !dir.as_os_str().is_empty() {
-                        fs::create_dir_all(dir).map_err(|e| format!("建目录失败：{e}"))?;
-                    }
-                }
-                fs::write(&p, &bytes).map_err(|e| format!("保存失败：{e}"))?;
+                save_png(&path, &bytes)?;
             }
             "insert" => {
                 let path = naming::stage_for_insert(&bytes, name.as_deref())?;
@@ -510,6 +504,17 @@ where
         let a2 = a.clone();
         let _ = a.run_on_main_thread(move || f(&a2));
     });
+}
+
+/// 把解码好的 PNG 写到用户选的位置；父目录不存在就顺手建出来。
+fn save_png(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let p = std::path::PathBuf::from(path);
+    if let Some(dir) = p.parent() {
+        if !dir.as_os_str().is_empty() {
+            fs::create_dir_all(dir).map_err(|e| format!("建目录失败：{e}"))?;
+        }
+    }
+    fs::write(&p, bytes).map_err(|e| format!("保存失败：{e}"))
 }
 
 fn copy_image(app: &AppHandle, png: &[u8]) -> Result<(), String> {
@@ -585,6 +590,24 @@ fn restore_main(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 「保存截图」这条去向：按用户给的路径落地，父目录不存在也要能建出来
+    #[test]
+    fn save_png_writes_bytes_and_creates_parent_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "shot-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        let file = dir.join("子目录").join("截图.png");
+        let bytes = [0x89u8, b'P', b'N', b'G', 0, 1, 2, 3];
+        save_png(file.to_str().unwrap(), &bytes).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn point_in_rect_is_half_open() {

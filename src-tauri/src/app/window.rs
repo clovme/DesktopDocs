@@ -5,12 +5,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::docfile;
-use crate::util::{documents_dir, read_settings};
+use crate::util::documents_dir;
 
 /* ------------------------------ 数据位置 ------------------------------ */
 
-/// 窗口位置只存数据文件夹里，不再往 AppData 写第二份。
-/// 放在 cache 目录下：这个目录本来就被 Git 备份排除。
 #[derive(Serialize, Deserialize, Default)]
 pub(crate) struct WindowStateFile {
     pub(crate) x: i32,
@@ -21,7 +19,13 @@ pub(crate) struct WindowStateFile {
     pub(crate) maximized: bool,
 }
 
-pub(crate) fn window_state_file(app: &AppHandle) -> PathBuf {
+/// 窗口状态是本机信息，放 %LOCALAPPDATA%\DesktopDocs，不进数据文件夹。
+pub(crate) fn window_state_file(_app: &AppHandle) -> PathBuf {
+    crate::util::local_app_dir().join("window-state.json")
+}
+
+/// 旧版本把窗口状态写在数据文件夹的 .desktopdocs/cache 里，读到就顺手搬走
+fn legacy_window_state_file(app: &AppHandle) -> PathBuf {
     documents_dir(app)
         .join(".desktopdocs")
         .join("cache")
@@ -29,16 +33,27 @@ pub(crate) fn window_state_file(app: &AppHandle) -> PathBuf {
 }
 
 pub(crate) fn read_window_state(app: &AppHandle) -> Option<WindowStateFile> {
-    let bytes = fs::read(window_state_file(app)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let file = window_state_file(app);
+    if let Ok(bytes) = fs::read(&file) {
+        if let Ok(st) = serde_json::from_slice(&bytes) {
+            return Some(st);
+        }
+    }
+
+    let legacy = legacy_window_state_file(app);
+    let bytes = fs::read(&legacy).ok()?;
+    let st: WindowStateFile = serde_json::from_slice(&bytes).ok()?;
+    if let Some(parent) = file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(raw) = serde_json::to_vec(&st) {
+        let _ = docfile::write_atomic(&file, &raw);
+    }
+    let _ = fs::remove_file(&legacy);
+    Some(st)
 }
 
 pub(crate) fn save_window_state(app: &AppHandle) {
-    // 首次配置完成前不写：窗口状态会顺手建出 `.desktopdocs/cache`，
-    // 导致随后的 Git 克隆因为目标文件夹非空而失败。
-    if !read_settings(app).onboarded {
-        return;
-    }
     let Some(win) = app.get_webview_window("main") else {
         return;
     };

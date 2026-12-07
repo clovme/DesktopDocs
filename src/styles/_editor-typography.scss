@@ -1,0 +1,675 @@
+// ==========================================================================
+// DesktopDocs · 正文排版（Milkdown / ProseMirror）
+// ==========================================================================
+@use "tokens" as t;
+
+.paper {
+  .milkdown {
+    outline: none;
+  }
+
+  .ProseMirror {
+    font-family: var(--editor-font);
+    font-size: var(--editor-size);
+    line-height: var(--editor-line);
+    color: var(--text);
+    outline: none;
+    caret-color: var(--brand);
+    word-break: break-word;
+    /* 各块自己带了 padding-left，这里整体左移同样的量，正文起始位置不变 */
+    margin-left: calc(0px - var(--editor-gap));
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      color: var(--text);
+      font-weight: 650;
+      letter-spacing: -0.012em;
+      text-wrap: balance;
+    }
+
+    h1 {
+      font-size: 1.92em;
+      line-height: 1.26;
+      font-weight: 700;
+      letter-spacing: -0.022em;
+      margin: 0 0 0.62em;
+    }
+
+    h2 {
+      font-size: 1.36em;
+      line-height: 1.4;
+      margin: 2.1em 0 0.52em;
+      letter-spacing: -0.014em;
+    }
+
+    h3 {
+      font-size: 1.13em;
+      line-height: 1.5;
+      margin: 1.6em 0 0.42em;
+    }
+
+    h4 {
+      font-size: 1em;
+      line-height: 1.55;
+      margin: 1.3em 0 0.34em;
+    }
+
+    h5 {
+      font-size: 0.92em;
+      margin: 1.2em 0 0.3em;
+      color: var(--text-2);
+    }
+
+    h6 {
+      font-size: 0.86em;
+      margin: 1.1em 0 0.28em;
+      color: var(--text-3);
+      letter-spacing: 0.02em;
+    }
+
+    p {
+      margin: 0 0 var(--editor-gap);
+      color: var(--text);
+      text-wrap: pretty;
+
+      & + p {
+        margin-top: 0;
+      }
+    }
+
+    > * {
+      box-sizing: border-box;
+    }
+
+    /* Milkdown 把 Markdown 的单换行解析成 inline hardbreak（span 包一个空格），
+       这里把它变成一条零高度的块，才能真的断行；空行仍由段落间距表达 */
+    span[data-type="hardbreak"] {
+      display: block;
+      height: 0;
+      margin: 0;
+      padding: 0;
+      font-size: 0;
+      line-height: 0;
+    }
+
+    strong {
+      font-weight: 650;
+    }
+
+    em {
+      font-style: italic;
+    }
+
+    mark {
+      padding: 0.05em 0.24em;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--brand) 16%, transparent);
+      color: inherit;
+    }
+
+    a {
+      color: var(--brand);
+      text-decoration: underline;
+      text-decoration-thickness: 1px;
+      text-underline-offset: 3px;
+      text-decoration-color: color-mix(in srgb, var(--brand) 32%, transparent);
+      transition: text-decoration-color 0.15s ease;
+
+      &:hover {
+        text-decoration-color: var(--brand);
+      }
+    }
+
+    ul,
+    ol {
+      /* 用 margin 平移整个列表（不是用 padding 把条目文字推远）：符号跟着条目一起走，
+         符号与文字间距保持浏览器默认比例，14–22px 各档字号下都不会挤或越界。
+         25px 在 16px 字号下符号左缘贴着正文左缘，22px 时仍留有余量。 */
+      margin: 0 0 var(--editor-gap);
+      padding-left: 1.55em;
+    }
+
+    li {
+      margin: 0.28em 0;
+      padding-left: 0.18em;
+
+      &::marker {
+        color: var(--text-3);
+      }
+
+      &[data-checked="true"] {
+        color: var(--text-3);
+      }
+    }
+
+    /* 嵌套列表收紧一点，层级多了不至于越缩越窄 */
+    li > ul,
+    li > ol {
+      margin: 0.28em 0 0.1em;
+    }
+
+    /* 任务清单：li 由自定义 nodeView 渲染，勾选框代替项目符号 */
+    .dd-li {
+      &.task {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        list-style: none;
+        margin-left: -1.35em;
+      }
+
+      .dd-check {
+        -webkit-appearance: none;
+        appearance: none;
+        flex: none;
+        display: inline-grid;
+        place-content: center;
+        width: 15px;
+        height: 15px;
+        margin-top: 0.3em;
+        border: 1.5px solid var(--line-2);
+        border-radius: 5px;
+        background: var(--win);
+        cursor: pointer;
+        transition:
+          background-color 0.14s ease,
+          border-color 0.14s ease,
+          box-shadow 0.14s ease;
+
+        /* 用伪元素画勾，勾的粗细和圆角能跟着主题走，比系统原生复选框干净 */
+        &::before {
+          content: "";
+          width: 9px;
+          height: 9px;
+          transform: scale(0);
+          background: #fff;
+          clip-path: polygon(12% 45%, 0 60%, 38% 96%, 100% 17%, 88% 4%, 37% 70%);
+          transition: transform 0.12s ease;
+        }
+
+        &:hover {
+          border-color: var(--brand);
+        }
+
+        &:checked {
+          border-color: var(--brand);
+          background: var(--brand);
+          box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--brand) 55%, transparent);
+
+          &::before {
+            transform: scale(1);
+          }
+        }
+
+        &:disabled {
+          opacity: 0.55;
+          cursor: default;
+        }
+      }
+
+      .dd-li-body {
+        flex: 1;
+        min-width: 0;
+
+        p {
+          margin: 0;
+        }
+      }
+
+      &.done .dd-li-body p,
+      &:has(.dd-check:checked) .dd-li-body p {
+        color: var(--text-3);
+        text-decoration: line-through;
+        text-decoration-thickness: 1px;
+        text-decoration-color: currentColor;
+      }
+    }
+
+    blockquote {
+      margin: 1.25em 0;
+      padding: 0.9em 1.15em 0.9em 1.25em;
+      border: 0;
+      border-left: 3px solid color-mix(in srgb, var(--brand) 52%, transparent);
+      border-radius: 4px 10px 10px 4px;
+      background: color-mix(in srgb, var(--brand) 5%, var(--panel));
+      color: var(--text-2);
+      font-size: 0.94em;
+
+      p {
+        margin: 0;
+        color: inherit;
+      }
+
+      p + p {
+        margin-top: 0.55em;
+      }
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.84em;
+      padding: 0.1em 0.4em;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--text) 6%, transparent);
+      color: color-mix(in srgb, var(--text) 88%, var(--brand));
+      border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+      word-break: break-word;
+    }
+
+    /* ---------------------------- 代码块卡片 ---------------------------- */
+    .milkdown-code-block {
+      position: relative;
+      margin: 1.35em 0;
+      border-radius: 10px;
+      border: 1px solid var(--blk-line);
+      background: var(--blk-bg);
+      box-shadow:
+        0 1px 0 color-mix(in srgb, var(--blk-fg) 4%, transparent) inset,
+        var(--blk-shadow);
+      overflow: hidden;
+      font-family: var(--mono);
+      color: var(--blk-code-fg);
+      transition: border-color 0.16s ease;
+
+      &:hover {
+        border-color: var(--blk-line-2);
+      }
+
+      &.selected {
+        outline: 2px solid var(--brand);
+        outline-offset: 2px;
+      }
+
+      /* 语言面板比代码块高时会被卡片的 overflow:hidden 切掉：
+         打开面板期间放开裁剪，并把上下圆角补回头部和代码区 */
+      &:has(.language-picker .list-wrapper) {
+        z-index: 5;
+        overflow: visible;
+
+        .language-picker {
+          /* Milkdown 把浮层定位到按钮左缘，靠近右侧栏时会被编辑区裁掉：
+             改为贴代码块右侧，整块面板留在可视区域内 */
+          left: auto !important;
+          right: 10px;
+        }
+
+        .tools {
+          border-radius: 9px 9px 0 0;
+        }
+
+        .codemirror-host {
+          border-radius: 0 0 9px 9px;
+        }
+      }
+
+      .tools {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        height: 32px;
+        padding: 0 10px 0 66px;
+        background: var(--blk-bar);
+        border-bottom: 1px solid var(--blk-line);
+
+        /* 左上角三个窗口点，和参考图一致 */
+        &::before {
+          content: "";
+          position: absolute;
+          left: 13px;
+          top: 12.5px;
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: #ff5f57;
+          box-shadow:
+            13px 0 0 #febc2e,
+            26px 0 0 #28c840;
+        }
+      }
+
+      .tools-button-group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .language-button,
+      .copy-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 24px;
+        padding: 0 7px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--blk-muted);
+        font-family: var(--mono);
+        font-size: 11px;
+        line-height: 1;
+        cursor: pointer;
+        opacity: 1;
+        transition:
+          background-color 0.15s ease,
+          color 0.15s ease;
+      }
+
+      .language-button:hover,
+      .copy-button:hover {
+        background: var(--blk-hover);
+        color: var(--blk-fg);
+      }
+
+      .copy-button .milkdown-icon {
+        display: none;
+      }
+
+      .language-button .expand-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 12px;
+        height: 12px;
+        transition: transform 0.16s ease;
+
+        .milkdown-icon {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+
+        svg {
+          display: block;
+          width: 11px;
+          height: 11px;
+          fill: currentColor;
+        }
+      }
+
+      .language-button[data-expanded="true"] .expand-icon {
+        transform: rotate(180deg);
+      }
+
+      .codemirror-host {
+        background: var(--blk-code-bg);
+      }
+
+      .cm-editor {
+        background: transparent;
+        outline: none !important;
+      }
+
+      .cm-scroller {
+        overflow: auto;
+        font-family: var(--mono);
+        scrollbar-width: thin;
+        scrollbar-color: color-mix(in srgb, var(--blk-fg) 16%, transparent) transparent;
+      }
+
+      .cm-gutters {
+        // 行号和代码之间不再画一条竖线：整块是同一个平面，竖线只是噪音
+        border-right: 0;
+        background: transparent;
+      }
+
+      /* ---------- 折叠：收起 6 行 / 展开 18 行 / 再长就块内滚动 ---------- */
+      // 高度取整行，不然最后会露半行字的头，看起来像被裁坏了；
+      // 加上的 10px 是 .cm-content 的顶部内边距（不加会整体上移、末行被切）
+      &.dd-foldable .cm-scroller {
+        max-height: calc(12.5px * 1.72 * var(--dd-cb-rows-open, 18) + 10px);
+      }
+
+      &.dd-foldable.dd-folded .cm-scroller {
+        max-height: calc(12.5px * 1.72 * var(--dd-cb-rows, 6) + 10px);
+        overflow: hidden;
+      }
+
+      .dd-cb-more {
+        display: block;
+        width: 100%;
+        height: 30px;
+        padding: 0;
+        border: 0;
+        border-top: 1px solid var(--blk-line);
+        background: var(--blk-soft);
+        color: var(--blk-muted);
+        font-family: var(--mono);
+        font-size: 11px;
+        letter-spacing: 0.01em;
+        cursor: pointer;
+        transition:
+          background-color 0.15s ease,
+          color 0.15s ease;
+
+        &:hover {
+          background: var(--blk-hover);
+          color: var(--blk-fg);
+        }
+      }
+
+      /* 点「复制」后闪一下「已复制」 */
+      .copy-button.dd-copied {
+        color: var(--blk-ok);
+      }
+
+      .cm-lineNumbers .cm-gutterElement {
+        color: var(--blk-code-gutter);
+      }
+
+      .cm-activeLineGutter {
+        color: var(--blk-muted);
+      }
+
+      .milkdown-code-block-placeholder {
+        margin: 0;
+        padding: 14px 18px 16px;
+        background: transparent;
+        border: 0;
+        border-radius: 0;
+        color: var(--blk-code-fg);
+        font-family: var(--mono);
+        font-size: 12.5px;
+        line-height: 1.72;
+        white-space: pre-wrap;
+        overflow-x: auto;
+      }
+
+      .language-picker {
+        position: absolute;
+        top: 32px;
+        right: 10px;
+        z-index: 40;
+        padding-top: 4px;
+        width: max-content;
+      }
+
+      .list-wrapper {
+        width: 236px;
+        padding: 8px 0;
+        border: 1px solid var(--blk-line-2);
+        border-radius: 10px;
+        background: var(--blk-bar);
+        box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.55);
+        overflow: hidden;
+      }
+
+      .search-box {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0 8px 7px;
+        padding: 5px 8px;
+        border-radius: 6px;
+        background: var(--blk-hover);
+
+        .search-icon {
+          display: none;
+        }
+
+        .search-input {
+          width: 100%;
+          border: 0;
+          outline: none;
+          background: transparent;
+          color: var(--blk-fg);
+          font-family: var(--mono);
+          font-size: 11px;
+
+          &::placeholder {
+            color: var(--blk-muted);
+          }
+        }
+
+        .clear-icon {
+          display: flex;
+          color: var(--blk-muted);
+          cursor: pointer;
+        }
+      }
+
+      .language-list {
+        max-height: 280px;
+        margin: 0;
+        padding: 0;
+        overflow-y: auto;
+      }
+
+      .language-list-item {
+        display: flex;
+        align-items: center;
+        padding: 6px 12px;
+        color: color-mix(in srgb, var(--blk-fg) 78%, transparent);
+        font-family: var(--mono);
+        font-size: 11px;
+        cursor: pointer;
+
+        &:hover {
+          background: var(--blk-hover);
+          color: var(--blk-fg);
+        }
+
+        &.no-result {
+          color: var(--blk-muted);
+          cursor: default;
+        }
+      }
+    }
+
+    /* 兼容极少数仍然直接渲染成 pre 的代码块 */
+    pre:not(.milkdown-code-block-placeholder) {
+      margin: 0;
+      padding: 1em 1.15em;
+      background: var(--blk-bg);
+      color: var(--blk-fg);
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.78em;
+      line-height: 1.75;
+      border: 1px solid var(--blk-line);
+
+      code {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: inherit;
+        font-size: inherit;
+      }
+    }
+
+    hr {
+      border: 0;
+      height: 1px;
+      margin: 34px 0;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        color-mix(in srgb, var(--line-2) 82%, transparent),
+        transparent
+      );
+    }
+
+    img {
+      max-width: 100%;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      margin: 10px 0;
+      // 图片保持行内排版：如果设成 block，图片段顶部会多出一条空行，
+      // 光标停在那条空行上按 Delete 会把图片本身删掉
+      display: inline-block;
+      vertical-align: bottom;
+      box-shadow: 0 10px 30px -18px rgb(20 18 40 / 30%);
+    }
+
+    /* 表格：正式文档的整齐网格，不要圆角卡片和行悬停那种演示感 */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1.4em 0;
+      font-family: var(--sans);
+      font-size: 0.86em;
+      line-height: 1.55;
+
+      th,
+      td {
+        padding: 9px 14px;
+        border: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+
+        // 单元格里的段落不再带正文段距，否则每一行都会被撑高
+        p {
+          margin: 0;
+        }
+      }
+
+      th {
+        background: var(--panel);
+        color: var(--text);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      td {
+        background: var(--win);
+        color: var(--text);
+      }
+    }
+
+    input[type="checkbox"]:not(.dd-check) {
+      accent-color: var(--brand);
+      margin-right: 7px;
+      transform: translateY(1px);
+    }
+
+    .ProseMirror-selectednode {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+      border-radius: 5px;
+    }
+
+    // 空文档提示
+    p.is-editor-empty:first-child::before {
+      content: attr(data-placeholder);
+      color: var(--text-3);
+      float: left;
+      height: 0;
+      pointer-events: none;
+    }
+  }
+
+  .ProseMirror-gapcursor:after {
+    border-top-color: var(--brand);
+  }
+}
+
+// 段首缩进两字：只影响顶层正文段落，图片段、列表、引用不动
+[data-indent="on"] .paper .ProseMirror > p:not(:has(> img:only-child)) {
+  text-indent: 2em;
+}
+

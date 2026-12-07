@@ -26,7 +26,8 @@ pub use repo::{
     clone, dirty_now, has_pending_push, has_remote, probe, remote_offline, state,
 };
 pub use snapshot::{
-    commit_message, looks_syncable, purge_remote, push_latest, remote_set, snapshot,
+    commit_message, list_snapshots, looks_syncable, purge_remote, push_latest, remote_set,
+    restore_snapshot, snapshot,
 };
 
 /* ------------------------------- 数据结构 ------------------------------- */
@@ -75,6 +76,16 @@ pub struct SnapshotOutcome {
     pub message: String,
 }
 
+/// 一个可恢复的快照
+#[derive(Serialize, Clone, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotInfo {
+    pub tag: String,
+    /// Unix 秒；0 表示取不到
+    pub time: i64,
+    pub subject: String,
+}
+
 /// 清空云端备份的结果
 #[derive(Serialize, Clone, Default, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +115,40 @@ mod git_local_tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn restore_snapshot_to_new_folder() {
+        let root = scratch("restore");
+        let remote = root.join("remote.git");
+        let work = root.join("vault");
+        run(
+            None,
+            &["init", "--bare", remote.to_str().unwrap()],
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        clone(remote.to_str().unwrap(), &work).unwrap();
+
+        fs::create_dir_all(work.join(".desktopdocs")).unwrap();
+        fs::write(work.join(".desktopdocs").join("library.db"), b"db-v1").unwrap();
+        fs::write(work.join("a.md"), b"first").unwrap();
+        let first = snapshot(&work, true, 5, "v1").unwrap();
+
+        fs::write(work.join("a.md"), b"second").unwrap();
+        snapshot(&work, true, 5, "v2").unwrap();
+
+        assert!(list_snapshots(&work).len() >= 2);
+
+        let dest = root.join("restored");
+        restore_snapshot(&work, &first.tag, &dest).unwrap();
+        assert_eq!(fs::read(dest.join("a.md")).unwrap(), b"first");
+        assert!(dest.join(".desktopdocs").join("library.db").exists());
+
+        // 恢复到当前正在用的文件夹必须被拒绝
+        assert!(restore_snapshot(&work, &first.tag, &work).is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

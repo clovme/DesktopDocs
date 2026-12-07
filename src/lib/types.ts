@@ -214,6 +214,8 @@ export interface Settings {
   previewTextExt: string[];
   /** 附件预览：代码文本扩展名 */
   previewCodeExt: string[];
+  /** 附件预览内存上限（MB）：超过的改为落盘预览；0 = 不限制 */
+  previewMemoryMb: number;
   /** 数据文件夹位置：documents = 用户文档/DesktopDocs；program = 程序目录/data */
   dataLocation: "documents" | "program";
   /** 这个数据文件夹是不是 git 仓库（false = 纯本地） */
@@ -333,9 +335,16 @@ export interface GitRepoState {
   commitTime: number;
 }
 
+/** 一个可恢复的快照 */
+export interface SnapshotInfo {
+  tag: string;
+  /** Unix 秒；0 表示取不到 */
+  time: number;
+  subject: string;
+}
+
 /** 一次备份（快照）的结果 */
-export interface SnapshotOutcome {
-  ok: boolean;
+export interface SnapshotOutcome {  ok: boolean;
   /** 内容跟上一个快照一样，这次没有生成新的 */
   skipped: boolean;
   /** 新快照的标签名，形如 snap-20261129-0812 */

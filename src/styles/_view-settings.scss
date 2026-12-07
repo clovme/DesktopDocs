@@ -1,0 +1,600 @@
+// 从同主题主体里拆出的分片；整体顺序由外层 @use 决定，不要单独调整。
+@use "tokens" as t;
+@use "mixins" as m;
+
+// ---------------- 设置 ----------------
+.settings {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.set-nav {
+  @include m.hairline(right);
+  background: var(--panel);
+  padding: 12px 10px;
+  overflow-y: auto;
+
+  .lbl {
+    padding: 4px 8px 8px;
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    color: var(--text-3);
+  }
+
+  button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: t.$r-sm;
+    font-size: 12.5px;
+    color: var(--text-2);
+    text-align: left;
+
+    &:hover {
+      background: var(--panel-2);
+      color: var(--text);
+    }
+
+    &.on {
+      background: var(--brand-soft);
+      color: var(--brand);
+      font-weight: 500;
+
+      .ic {
+        color: var(--brand);
+      }
+    }
+
+    .ic {
+      color: var(--text-3);
+    }
+  }
+}
+
+.set-main {
+  overflow-y: auto;
+  padding: 26px 40px 60px;
+  background: var(--win);
+
+  .hd {
+    h2 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    p {
+      margin: 7px 0 0;
+      font-size: 11.5px;
+      color: var(--text-3);
+      line-height: 1.7;
+    }
+  }
+
+  .stack {
+    margin-top: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-width: 700px;
+  }
+}
+
+.set-card {
+  @include m.card;
+
+  .t {
+    display: flex;
+    align-items: baseline;
+    gap: t.$gap-2;
+    padding: 13px 16px 11px;
+
+    b {
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .tag {
+      margin-left: auto;
+      font-size: 10.5px;
+      color: var(--text-3);
+      font-family: var(--mono);
+    }
+
+    .desc {
+      font-size: 11px;
+      color: var(--text-3);
+      font-weight: 400;
+    }
+  }
+
+  .bd {
+    padding: 0 16px 14px;
+  }
+}
+
+/* 设置 › 附件预览：扩展名分组 */
+.preview-group {
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+
+  &:first-child {
+    border-top: 0;
+    padding-top: 4px;
+  }
+
+  .pg-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .pg-title {
+    flex: 1;
+    min-width: 0;
+
+    b {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      margin-bottom: 3px;
+    }
+
+    span {
+      display: block;
+      font-size: 11px;
+      line-height: 1.6;
+      color: var(--text-3);
+    }
+  }
+
+  .pg-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+
+    .btn {
+      height: 24px;
+      padding: 0 8px;
+      font-size: 11px;
+    }
+  }
+
+  .preview-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .preview-add {
+    display: flex;
+    gap: 7px;
+    margin-top: 9px;
+
+    .db-input {
+      flex: 1;
+      width: auto;
+      height: 28px;
+    }
+
+    .btn {
+      height: 28px;
+      padding: 0 11px;
+      font-size: 11.5px;
+    }
+  }
+}
+
+.chip.ext {
+  cursor: pointer;
+  color: var(--text-2);
+  font-family: var(--mono);
+
+  .x {
+    opacity: 0.45;
+    font-family: var(--ui, inherit);
+  }
+
+  &:hover {
+    border-color: var(--brand);
+    color: var(--brand);
+  }
+
+  &:hover .x {
+    opacity: 1;
+  }
+}
+
+.chip.more {
+  cursor: pointer;
+  color: var(--brand);
+  background: var(--brand-soft);
+  border-color: transparent;
+
+  &:hover {
+    border-color: var(--brand);
+  }
+}
+
+.preview-empty {
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 24px;
+}
+
+.preview-fixed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+
+  .chip {
+    font-family: var(--mono);
+  }
+}
+
+.set-row {
+  display: flex;
+  align-items: flex-start;
+  gap: t.$gap-3;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+
+  &:first-child {
+    border-top: 0;
+    padding-top: 4px;
+  }
+
+  .txt {
+    flex: 1;
+    min-width: 0;
+
+    b {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      margin-bottom: 3px;
+    }
+
+    span {
+      display: block;
+      font-size: 11px;
+      color: var(--text-3);
+      line-height: 1.6;
+    }
+  }
+
+  .ctl {
+    display: flex;
+    align-items: center;
+    gap: t.$gap-2;
+    padding-top: 2px;
+  }
+}
+
+/* 外观页里的滑杆（背景图透明度 / 模糊 / 蒙层） */
+.range {
+  width: 132px;
+  height: 18px;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+
+  &::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--line-2);
+  }
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    margin-top: -4.5px;
+    border-radius: 50%;
+    border: 0;
+    background: var(--brand);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+}
+
+.range-val {
+  min-width: 42px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-family: var(--mono);
+}
+
+// 全局快捷键录制框：读起来像键位卡，点一下进入录制态
+.hk-input {
+  width: 172px;
+  height: 28px;
+  padding: 0 10px;
+  text-align: center;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--win);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+
+  &:hover {
+    border-color: var(--line-2);
+  }
+
+  &.rec {
+    border-color: var(--brand);
+    color: var(--brand);
+    background: var(--brand-soft);
+  }
+}
+
+/* 数据库加密密码：卡片里就地输入 */
+.db-input {
+  width: 210px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--win);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  outline: none;
+  user-select: text;
+
+  &:focus {
+    border-color: var(--brand);
+  }
+
+  &::placeholder {
+    color: var(--text-3);
+    font-family: var(--ui, inherit);
+  }
+
+  &.wide {
+    width: 100%;
+    font-family: var(--ui, inherit);
+  }
+}
+
+// 设置行里竖排的两行控件（密保问题 + 答案）
+.set-row .ctl.col {
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 340px;
+
+  .row {
+    display: flex;
+    gap: t.$gap-2;
+    align-items: center;
+
+    .db-input {
+      flex: 1;
+      width: auto;
+      min-width: 150px;
+    }
+  }
+}
+
+
+.path-box {
+  display: flex;
+  gap: t.$gap-2;
+
+  .p {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: t.$gap-2;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: t.$r-md;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+    overflow: hidden;
+
+    .v {
+      @include m.ellipsis;
+    }
+  }
+}
+
+.dir-row {
+  display: grid;
+  grid-template-columns: 22px 130px minmax(0, 1fr) 74px auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+
+  &:first-of-type {
+    border-top: 0;
+  }
+
+  .nm {
+    font-family: var(--mono);
+    color: var(--text);
+    font-size: 12px;
+  }
+
+  .ds {
+    color: var(--text-3);
+    @include m.ellipsis;
+  }
+
+  .sz {
+    color: var(--text-2);
+    font-family: var(--mono);
+    font-size: 11px;
+    text-align: right;
+  }
+
+  .btn {
+    height: 24px;
+    font-size: 11px;
+    padding: 0 8px;
+  }
+
+  .ic {
+    color: var(--text-3);
+  }
+}
+
+.usage-bar {
+  display: flex;
+  height: 9px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--line);
+  margin: 4px 0 12px;
+
+  i {
+    height: 100%;
+  }
+}
+
+.usage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 10.5px;
+  color: var(--text-3);
+
+  span {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  em {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+  }
+}
+
+.key-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-2);
+
+  &::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+}
+
+.key-input {
+  display: flex;
+  align-items: center;
+  gap: t.$gap-2;
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: t.$r-md;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--text-2);
+  overflow: hidden;
+
+  .ic {
+    color: var(--text-3);
+    opacity: 0.7;
+  }
+
+  .v {
+    @include m.ellipsis;
+  }
+}
+
+.danger-card {
+  border-color: rgba(207, 69, 73, 0.35);
+  background: rgba(207, 69, 73, 0.035);
+
+  .t b {
+    color: var(--danger);
+  }
+}
+
+.chip.warn {
+  color: var(--danger);
+  border-color: rgba(207, 69, 73, 0.35);
+}
+
+/* 关于页：状态正常的小标记 */
+.chip.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+}
+
+/* 设置 › 同步：仓库地址输入框 */
+.git-in {
+  width: 268px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: var(--mono);
+  outline: none;
+
+  &:focus {
+    border-color: var(--brand);
+    background: var(--win);
+  }
+}
+
+.set-note {  display: flex;
+  gap: 6px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+  padding-top: 8px;
+}
+
+.tag + .tag {
+  margin-left: 8px;
+}
+
+.tag.warn {
+  color: var(--danger);
+}
+
+.set-note.warn-note {
+  color: var(--danger);
+  opacity: 0.85;
+  align-items: flex-start;
+}

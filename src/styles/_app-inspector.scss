@@ -1,0 +1,341 @@
+// 从同主题主体里拆出的分片；整体顺序由外层 @use 决定，不要单独调整。
+@use "tokens" as t;
+@use "mixins" as m;
+
+/* ---------------- 属性页：星标与标签编辑 ---------------- */
+
+.ins-sec {
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+
+    h4 {
+      margin: 0;
+    }
+  }
+
+  .star-btn {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    color: var(--text-3);
+
+    &:hover {
+      background: var(--panel-2);
+      color: var(--text);
+    }
+
+    &.on {
+      color: var(--star);
+    }
+  }
+
+  .tag-edit {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+
+    .tag-chip {
+      cursor: pointer;
+      user-select: none;
+      padding-right: 8px;
+
+      &:hover {
+        filter: brightness(0.97);
+      }
+    }
+
+    .tag-x {
+      display: grid;
+      place-items: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      color: inherit;
+      opacity: 0.65;
+
+      &:hover {
+        opacity: 1;
+        background: rgb(0 0 0 / 0.06);
+      }
+    }
+
+    .tag-input {
+      flex: 1;
+      min-width: 92px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 1px dashed var(--line);
+      background: var(--win);
+      color: var(--text);
+      font-size: 11.5px;
+
+      &::placeholder {
+        color: var(--text-3);
+      }
+
+      &:focus {
+        border-style: solid;
+        border-color: var(--brand);
+      }
+
+      &:disabled {
+        opacity: 0.5;
+      }
+    }
+  }
+}
+
+/* 导航树里的星标文档列表 */
+.star-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: t.$r-sm;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+
+  .nm {
+    @include m.ellipsis;
+  }
+
+  &:hover {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+
+  &.selected {
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+
+  &.tag-head {
+    .nm {
+      font-weight: 600;
+    }
+
+    .cnt {
+      margin-left: auto;
+      font-size: 10.5px;
+      color: var(--text-3);
+      font-family: var(--mono);
+    }
+  }
+
+  &.sub {
+    padding-left: 24px;
+    height: 26px;
+    font-size: 11.5px;
+    color: var(--text-3);
+  }
+
+  &.today-row {
+    .tm {
+      margin-left: auto;
+      font-size: 10.5px;
+      color: var(--text-3);
+      font-family: var(--mono);
+    }
+  }
+}
+
+/* 树行里的小星标 */
+.star-mark {
+  flex: none;
+  color: var(--star);
+}
+
+/* 接口视图：文档 / 连接 两个小页签 */
+.api-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+
+  .api-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px 6px;
+    flex: none;
+  }
+
+  .api-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: t.$r-sm;
+    background: transparent;
+    color: var(--text-3);
+    font-size: 11.5px;
+    cursor: pointer;
+
+    .n {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--text-3);
+    }
+
+    &:hover {
+      background: var(--panel-2);
+      color: var(--text);
+    }
+
+    &.on {
+      background: var(--brand-soft);
+      color: var(--brand);
+
+      .n {
+        color: var(--brand);
+      }
+    }
+  }
+
+  .api-tabs > .icon-btn {
+    margin-left: auto;
+  }
+
+  .star-list {
+    overflow-y: auto;
+    min-height: 0;
+    flex: 1;
+  }
+
+  /* 文档行右侧的放行档位：只读 / 可拷贝 / 可下载 */
+  .perm {
+    flex: none;
+    margin-left: 6px;
+    padding: 0 5px;
+    height: 16px;
+    line-height: 16px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    color: var(--text-3);
+    font-size: 10px;
+
+    &.copy {
+      color: var(--brand);
+      border-color: var(--brand-soft);
+      background: var(--brand-soft);
+    }
+
+    &.dl {
+      color: var(--brand);
+      border-color: var(--brand);
+    }
+  }
+
+  /* 连接行：两行文字（名字 + 主机/时间/令牌头），比文档行高 */
+  .api-row {
+    height: auto;
+    min-height: 40px;
+    padding: 5px 8px;
+    align-items: flex-start;
+
+    .star-mark {
+      color: var(--brand);
+      margin-top: 3px;
+    }
+
+    .api-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .tm {
+      font-size: 10px;
+      color: var(--text-3);
+      font-family: var(--mono);
+      @include m.ellipsis;
+    }
+
+    .row-acts {
+      display: flex;
+      gap: 2px;
+      flex: none;
+      opacity: 0;
+      transition: opacity 0.12s;
+    }
+
+    &:hover .row-acts,
+    &:focus-within .row-acts {
+      opacity: 1;
+    }
+
+    .icon-btn.danger:hover {
+      color: var(--danger);
+    }
+
+    .rename-in {
+      width: 100%;
+      height: 22px;
+      padding: 0 6px;
+      border: 1px solid var(--brand);
+      border-radius: t.$r-sm;
+      background: var(--panel);
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+    }
+  }
+}
+
+/* 属性页里的「接口分享」三档：一行文字 + 一个开关 */
+.ins-sec .perm-row {
+  display: flex;
+  align-items: center;
+  gap: t.$gap-2;
+  padding: 5px 0;
+
+  .txt {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+
+    b {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-2);
+    }
+
+    span {
+      font-size: 10.5px;
+      color: var(--text-3);
+    }
+  }
+
+  .switch {
+    flex: none;
+  }
+
+  &.off {
+    opacity: 0.62;
+  }
+}
+
+.ins-sec .perm-note {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--panel-2);
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+}

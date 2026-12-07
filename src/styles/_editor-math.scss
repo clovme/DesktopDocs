@@ -1,0 +1,169 @@
+// 从同主题主体里拆出的分片；整体顺序由外层 @use 决定，不要单独调整。
+@use "tokens" as t;
+@use "mixins" as m;
+
+// ==========================================================================
+// 扩展插件 · 公式（KaTeX）：块级公式居中、可横向滚动；行内公式贴基线
+// 只有设置里打开「扩展 › 公式渲染」才会在正文里出现这些节点
+// ==========================================================================
+.paper .ProseMirror {
+  .md-math {
+    cursor: text;
+  }
+
+  .md-math-inline {
+    display: inline-block;
+    margin: 0 0.1em;
+    padding: 0 2px;
+    border-radius: 4px;
+    vertical-align: baseline;
+
+    &.md-math-empty {
+      color: var(--text-3);
+      font-size: 0.88em;
+      border: 1px dashed var(--line-2);
+      padding: 0 6px;
+      font-family: var(--editor-font);
+    }
+  }
+
+  /* 公式 / 图表卡片共用的标题栏：左边三个窗口点，右边类型名与复制 */
+  .md-card-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px 0 66px;
+    background: var(--blk-bar);
+    border-bottom: 1px solid var(--blk-line);
+    font-family: var(--sans);
+
+    &::before {
+      content: "";
+      position: absolute;
+      left: 13px;
+      top: 12.5px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #ff5f57;
+      box-shadow:
+        13px 0 0 #febc2e,
+        26px 0 0 #28c840;
+    }
+  }
+
+  .md-card-label {
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    color: var(--blk-muted);
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  .md-card-copy {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--blk-muted);
+    font-family: var(--sans);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      color 0.15s ease;
+
+    &:hover {
+      background: var(--blk-hover);
+      color: var(--blk-fg);
+    }
+
+    &.dd-copied {
+      color: var(--blk-ok);
+    }
+  }
+
+  .md-math-block {
+    display: block;
+    margin: 20px 0;
+    border: 1px solid var(--blk-line);
+    border-radius: 10px;
+    background: var(--blk-bg);
+    color: var(--blk-fg);
+    box-shadow: var(--blk-shadow);
+    text-align: center;
+    overflow: hidden;
+    transition: border-color 0.15s ease;
+
+    &:hover {
+      border-color: var(--blk-line-2);
+    }
+
+    .md-math-body {
+      padding: 4px 16px 12px;
+      overflow-x: auto;
+    }
+
+    .katex-display {
+      margin: 0;
+      padding: 16px 0;
+      overflow-x: auto;
+    }
+
+    // 编辑卡自己已经有完整边框，外层不要再套一层
+    &:has(> .md-src-edit) {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      overflow: visible;
+    }
+
+    // 空公式仍保留卡片外观，只在内容区显示一行提示
+    &.md-math-empty {
+      color: var(--blk-muted);
+      font-size: 12px;
+      letter-spacing: 0.01em;
+      font-family: var(--editor-font);
+
+      .md-math-body {
+        padding: 13px 16px;
+        text-align: left;
+      }
+    }
+  }
+
+  .md-math .katex {
+    font-size: 1.02em;
+  }
+
+  .md-math-block .katex {
+    font-size: 1.12em;
+  }
+
+  .md-math-edit {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 200px;
+    padding: 8px 10px;
+    border: 1px solid var(--brand);
+    border-radius: 8px;
+    background: var(--win);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.6;
+    resize: vertical;
+    outline: none;
+    text-align: left;
+  }
+}

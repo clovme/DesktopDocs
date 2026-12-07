@@ -21,6 +21,66 @@ pub(crate) fn config_dir(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// 本机应用目录：%LOCALAPPDATA%\DesktopDocs
+/// 只放窗口状态、附件预览缓存这类「本机临时文件」，不放任何文档数据。
+pub(crate) fn local_app_dir() -> PathBuf {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(base).join("DesktopDocs");
+    }
+    std::env::temp_dir().join("DesktopDocs")
+}
+
+/// 附件预览解出来的明文目录：只在本机、退出/锁定时清空，不进数据文件夹和备份
+pub(crate) fn preview_cache_dir() -> PathBuf {
+    local_app_dir().join("preview")
+}
+
+/// 返回（总字节，文件数）
+pub(crate) fn dir_stats(dir: &Path) -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() {
+            bytes += meta.len();
+            files += 1;
+        } else if meta.is_dir() {
+            let (b, f) = dir_stats(&entry.path());
+            bytes += b;
+            files += f;
+        }
+    }
+    (bytes, files)
+}
+
+pub(crate) fn clean_preview_cache() {
+    let _ = fs::remove_dir_all(preview_cache_dir());
+}
+
+/// 老版本把附件明文预览放在数据文件夹的 .desktopdocs/cache；
+/// 升级后清掉，但保留 window-state.json（启动时还要读它做迁移）。
+pub(crate) fn clean_legacy_vault_cache(root: &Path) {
+    let cache = root.join(".desktopdocs").join("cache");
+    let Ok(entries) = fs::read_dir(&cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name() == "window-state.json" {
+            continue;
+        }
+        let path = entry.path();
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            let _ = fs::remove_dir_all(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 pub(crate) fn settings_file(app: &AppHandle) -> PathBuf {
     // 设置只存数据文件夹一份：`.desktopdocs/desktopdocs.cfg`
     // 数据位置固定是「文档/DesktopDocs」，不再往 AppData/Roaming 写第二份。
@@ -80,7 +140,7 @@ pub(crate) fn cleanup_legacy_config_dir(app: &AppHandle) {
     if dir == Path::new(".") {
         return;
     }
-    // 旧版窗口状态插件留下的文件；现在窗口状态存在数据文件夹里
+    // 旧版窗口状态插件留下的文件；现在窗口状态存在 %LOCALAPPDATA%\DesktopDocs
     let _ = fs::remove_file(dir.join(".window-state.json"));
     if let Ok(mut entries) = fs::read_dir(&dir) {
         if entries.next().is_none() {
@@ -298,6 +358,100 @@ pub(crate) fn load_attachment_cached(state: &State<AppState>, id: &str) -> Optio
         }
     }
     Some((mime, arc))
+}
+
+/// 预览缓存里的文件名：只用附件 id + 扩展名，不把原始文件名写到磁盘上
+pub(crate) fn preview_file_name(id: &str, name: &str) -> String {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let safe = !ext.is_empty()
+        && ext
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '_');
+    if safe {
+        format!("{id}.{ext}")
+    } else {
+        id.to_string()
+    }
+}
+
+/// 清掉超过 max_age 的预览临时件：只在打开/落盘时顺手做，不常驻后台
+pub(crate) fn prune_preview_cache(max_age: std::time::Duration) {
+    let Ok(entries) = fs::read_dir(preview_cache_dir()) else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(max_age)
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.modified().map(|m| m < cutoff).unwrap_or(false) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// 读附件元信息（mime、字节数、原名），协议层用它决定走内存还是磁盘
+pub(crate) fn attachment_meta(state: &State<AppState>, id: &str) -> Option<(String, u64, String)> {
+    let g = state.lib.lock().ok()?;
+    let l = g.as_ref()?;
+    let row = l.attachment_by_id(id)?;
+    Some((row.mime, row.size.max(0) as u64, row.name))
+}
+
+/// 单个附件允许常驻内存的上限；0 = 不限制
+pub(crate) fn preview_memory_limit(app: &AppHandle) -> u64 {
+    let mb = read_settings(app).preview_memory_mb as u64;
+    if mb == 0 {
+        u64::MAX
+    } else {
+        mb * 1024 * 1024
+    }
+}
+
+/// 把附件解密到预览缓存（<id>.<扩展名>），返回 (mime, 路径)。
+/// 大附件走这条路：协议层之后从磁盘按 Range 读，不用每个请求都整份解密。
+pub(crate) fn materialize_preview(state: &State<AppState>, id: &str) -> Option<(String, PathBuf)> {
+    prune_preview_cache(std::time::Duration::from_secs(24 * 3600));
+    let vault = state.vault.lock().ok().and_then(|v| v.clone())?;
+    let (mime, name, salt, file) = {
+        let g = state.lib.lock().ok()?;
+        let l = g.as_ref()?;
+        let row = l.attachment_by_id(id)?;
+        (row.mime, row.name, row.salt, l.attachment_file(&vault, id))
+    };
+    let target = preview_cache_dir().join(preview_file_name(id, &name));
+    if target.is_file() {
+        return Some((mime, target));
+    }
+    // 同一附件只解一次，和内存预览共用一把锁
+    let _guard = state.att_lock.lock();
+    if target.is_file() {
+        return Some((mime, target));
+    }
+    let bytes = if let Some(p) = file {
+        fs::read(&p).ok().and_then(|blob| {
+            if salt.is_empty() {
+                Some(blob)
+            } else {
+                docfile::open(docfile::ATT_DOMAIN, &salt, id, &blob).ok()
+            }
+        })
+    } else {
+        state
+            .lib
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|l| l.attachment_bytes(&vault, id)))
+    }?;
+    docfile::write_atomic(&target, &bytes).ok()?;
+    Some((mime, target))
 }
 
 pub(crate) fn media_response(

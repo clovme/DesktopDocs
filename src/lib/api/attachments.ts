@@ -175,3 +175,21 @@ export async function writeAttachmentFile(id: string, dest: string): Promise<voi
   if (!isTauri) return;
   await invoke("write_attachment_file", { id, dest });
 }
+
+/** 附件预览缓存：解密出来的明文只放在 %LOCALAPPDATA%\DesktopDocs\preview */
+export interface PreviewCacheStats {
+  bytes: number;
+  files: number;
+}
+
+const EMPTY_PREVIEW: PreviewCacheStats = { bytes: 0, files: 0 };
+
+export async function attachmentCacheInfo(): Promise<PreviewCacheStats> {
+  if (!isTauri) return EMPTY_PREVIEW;
+  return invoke<PreviewCacheStats>("attachment_cache_info");
+}
+
+export async function attachmentCacheClear(): Promise<PreviewCacheStats> {
+  if (!isTauri) return EMPTY_PREVIEW;
+  return invoke<PreviewCacheStats>("attachment_cache_clear");
+}

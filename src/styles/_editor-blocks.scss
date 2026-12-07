@@ -1,0 +1,963 @@
+// 从同主题主体里拆出的分片；整体顺序由外层 @use 决定，不要单独调整。
+@use "tokens" as t;
+@use "mixins" as m;
+
+// ==========================================================================
+// 扩展插件 · 图表（Mermaid / Chart.js）
+// 图形块本身不参与排版缩进，双击可换成源码编辑
+// ==========================================================================
+.paper .ProseMirror {
+  .md-diagram {
+    display: block;
+    margin: 20px 0;
+    border: 1px solid var(--blk-line);
+    border-radius: 10px;
+    background: var(--blk-bg);
+    color: var(--blk-fg);
+    box-shadow: var(--blk-shadow);
+    text-align: center;
+    overflow: hidden;
+    transition: border-color 0.15s ease;
+
+    &:hover {
+      border-color: var(--blk-line-2);
+    }
+
+    // 源码编辑卡自己带边框，编辑时去掉外层框，避免两层描边
+    &:has(> .md-src-edit) {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      overflow: visible;
+    }
+
+    // 空图仍保留卡片外观，只在画布里显示一行提示
+    &.is-empty {
+      .md-diagram-canvas {
+        min-height: 0;
+        padding: 13px 16px;
+        align-items: flex-start;
+        justify-content: flex-start;
+      }
+
+      .md-diagram-hint {
+        padding: 0;
+        font-size: 12px;
+        text-align: left;
+      }
+    }
+  }
+
+  .md-diagram-canvas {
+    display: flex;
+    min-height: 56px;
+    padding: 14px;
+    align-items: center;
+    justify-content: center;
+
+    svg {
+      max-width: 100%;
+      max-height: 600px;
+      width: auto;
+      height: auto;
+    }
+  }
+
+  // 甘特图 / 时间线这类长图不压缩，保持原尺寸，超宽时在块内横向滚动
+  .md-diagram-wide .md-diagram-canvas {
+    justify-content: flex-start;
+    overflow-x: auto;
+
+    svg {
+      max-width: none;
+      flex: none;
+    }
+  }
+
+  // Mermaid 的节点文字是 foreignObject 里的 HTML 段落，会被正文的 p 颜色覆盖；
+  // 这里统一跟随内容块主题，深色界面 + 浅色卡片时不会出现「浅底浅字」。
+  .md-diagram-canvas,
+  .md-src-preview-body {
+    foreignObject,
+    .nodeLabel,
+    .edgeLabel,
+    .nodeLabel p,
+    .edgeLabel p {
+      color: var(--blk-fg) !important;
+    }
+
+    foreignObject p {
+      margin: 0;
+    }
+  }
+
+  .md-diagram-hint {
+    color: var(--blk-muted);
+    font-size: 13px;
+    letter-spacing: 0.02em;
+    font-family: var(--editor-font);
+    padding: 10px 4px;
+
+    &.loading {
+      color: var(--blk-muted);
+    }
+
+    &.error {
+      color: var(--blk-syn-invalid);
+      text-align: left;
+      white-space: pre-wrap;
+    }
+  }
+
+  .md-diagram-mermaid .md-diagram-hint.error + pre {
+    margin: 8px 0 0;
+    text-align: left;
+  }
+
+  // Chart.js 要一个确定高度的父容器，不然会无限撑高
+  .md-diagram-chart .md-diagram-canvas {
+    display: block;
+    height: 320px;
+
+    .md-chart-box {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+  }
+
+  .md-diagram-chart .md-diagram-hint {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+  }
+
+  // 空图表卡不能撑 320px 高：那是画布预留，没数据时就是一大片空白
+  .md-diagram-chart.is-empty .md-diagram-canvas {
+    height: auto;
+  }
+
+  .md-diagram-chart.is-empty .md-diagram-hint {
+    height: auto;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+
+  .md-diagram-edit {
+    text-align: left;
+    min-height: 200px;
+  }
+
+  /* ---------- 图表 / 公式的「源码 + 实时预览」编辑卡 ---------- */
+  .md-src-edit {
+    width: 100%;
+    max-width: 100%;
+    border: 1px solid var(--blk-line);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--blk-bg);
+    color: var(--blk-fg);
+    text-align: left;
+    box-shadow: var(--blk-shadow);
+    transition: border-color 0.15s, box-shadow 0.15s;
+
+    &:focus-within {
+      border-color: var(--blk-line-2);
+      box-shadow:
+        var(--blk-shadow),
+        0 0 0 3px color-mix(in srgb, var(--brand) 14%, transparent);
+    }
+  }
+
+  /* 公式结构条：一行分组标签 + 一行当前组按钮，避免几十个符号平铺 */
+  .md-src-fx {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 12px 8px;
+    background: var(--blk-soft);
+    border-bottom: 1px solid var(--blk-line);
+  }
+
+  .md-src-fx-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .md-src-fx-tab {
+    appearance: none;
+    height: 22px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--blk-muted);
+    font: inherit;
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      background-color 0.12s,
+      color 0.12s;
+
+    &:hover {
+      background: var(--blk-hover);
+      color: var(--blk-fg);
+    }
+
+    &.on {
+      background: color-mix(in srgb, var(--brand) 18%, transparent);
+      color: var(--brand);
+      font-weight: 600;
+    }
+  }
+
+  .md-src-fx-sep {
+    flex: none;
+    width: 1px;
+    height: 12px;
+    margin: 0 5px;
+    background: var(--blk-line);
+  }
+
+  .md-src-fx-items {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px;
+    min-height: 24px;
+  }
+
+  .md-src-fx-newline {
+    min-width: 30px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+
+  .md-src-tool {
+    appearance: none;
+    display: grid;
+    place-items: center;
+    min-width: 26px;
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid var(--blk-line);
+    border-radius: 5px;
+    background: var(--blk-inner);
+    color: var(--blk-fg);
+    font-family: "Cambria Math", "STIX Two Math", "Times New Roman", serif;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s, color 0.12s;
+
+    &:hover {
+      border-color: var(--brand-ring);
+      background: color-mix(in srgb, var(--brand) 16%, transparent);
+      color: var(--brand);
+    }
+
+    &:active {
+      transform: translateY(0.5px);
+    }
+  }
+
+  .md-src-body {
+    display: grid;
+    // 竖着排：正文区本来就不宽，左右分栏会把源码和预览各挤成一条窄缝
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    background: var(--blk-bg);
+  }
+
+  .md-src-code {
+    position: relative;
+    background: var(--blk-code-bg);
+
+    .cm-editor {
+      background: transparent;
+      outline: none !important;
+    }
+
+    .cm-scroller {
+      overflow: auto;
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--blk-fg) 16%, transparent) transparent;
+    }
+
+    /* 源码框里的滚动条别把深色底切开 */
+    .cm-gutters {
+      display: none;
+    }
+  }
+
+  .md-src-preview {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 12px 14px 14px;
+    border-top: 1px solid var(--blk-line);
+    background: var(--blk-soft);
+  }
+
+  .md-src-preview-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    color: var(--blk-muted);
+    margin-bottom: 8px;
+  }
+
+  .md-src-live {
+    display: none;
+  }
+
+  .md-src-preview-body {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    min-height: 120px;
+    max-height: 360px;
+    padding: 4px;
+    color: var(--blk-fg);
+    font-size: 15px;
+    overflow: auto;
+    border-radius: 8px;
+
+    // 只约束预览里直接放的 Mermaid 图；KaTeX 的根号/长除号是内部小 SVG，
+    // 不能改成 height:auto，否则会按 400em 宽的 viewBox 等比缩成一条细线
+    > svg {
+      max-width: 100%;
+      height: auto;
+      max-height: 340px;
+    }
+
+    .katex-display {
+      margin: 0;
+    }
+
+    .md-chart-box {
+      width: 100%;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .md-src-preview-body {
+      max-height: 300px;
+    }
+  }
+}
+
+
+/* ---------------- 正文里的文件附件卡片 ---------------- */
+.md-attachment-card {
+  position: relative;
+  margin: 16px 0;
+  background: var(--panel);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+
+  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  border-radius: 5px;
+  box-shadow: 0px 0px 0px 1px var(--line);
+
+  &:hover {
+    box-shadow: 0 0 0 1px var(--line), 0px 0px 20px 10px var(--line);
+  }
+
+  &.ProseMirror-selectednode {
+    border-color: var(--brand);
+  }
+
+  &.dragging {
+    opacity: 0.42;
+  }
+
+  &.drop-before::before,
+  &.drop-after::after {
+    content: "";
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--brand);
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  &.drop-before::before {
+    top: 0;
+  }
+
+  &.drop-after::after {
+    bottom: 0;
+  }
+}
+
+body.dd-att-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.md-att-grip {
+  width: 16px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-left: -4px;
+  border-radius: 6px;
+  color: var(--text-3);
+  opacity: 0.55;
+  cursor: grab;
+  touch-action: none;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+
+  svg {
+    width: 8px;
+    height: 16px;
+    display: block;
+    pointer-events: none;
+  }
+
+  &:hover {
+    opacity: 1;
+    color: var(--text-2);
+    background: var(--panel-2);
+  }
+
+  &:active {
+    cursor: grabbing;
+  }
+}
+
+// 阅读模式不显示拖动把手，附件卡顺序也不能改
+.ProseMirror[contenteditable="false"] .md-att-grip {
+  display: none;
+}
+
+.md-att-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  min-height: 50px;
+}
+
+.md-att-ic {
+  width: 44px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 16px;
+  line-height: 1;
+
+  svg {
+    width: 38px;
+    height: auto;
+    display: block;
+  }
+}
+
+.md-att-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+
+  b {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  span {
+    font-size: 10.5px;
+    color: var(--text-3);
+    letter-spacing: 0.02em;
+  }
+}
+
+.md-att-acts {
+  display: flex;
+  gap: 5px;
+  flex: none;
+
+  button {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--win);
+    color: var(--text-2);
+    font-size: 11px;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      border-color: var(--brand);
+      color: var(--brand);
+    }
+
+    &.on {
+      background: var(--brand-soft);
+      border-color: var(--brand-ring);
+      color: var(--brand);
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 0.55;
+    }
+  }
+}
+
+.md-att-preview {
+  display: none;
+  border-top: 1px solid var(--line);
+  background: var(--canvas-2);
+
+  &.open {
+    display: block;
+  }
+}
+
+.md-att-preview-state {
+  padding: 22px 14px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-align: center;
+
+  &.error {
+    color: var(--danger);
+  }
+}
+
+.md-att-audio {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px 15px;
+
+  .md-att-audio-time {
+    min-width: 38px;
+    color: var(--text-3);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  .md-att-audio-bar {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    height: 18px;
+    cursor: pointer;
+
+    &::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--line);
+    }
+
+    i {
+      position: relative;
+      display: block;
+      width: 0;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--brand);
+      transition: width 0.1s linear;
+    }
+  }
+
+  .md-att-audio-vol {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    padding-left: 2px;
+    color: var(--text-3);
+
+    .md-att-audio-vol-icon svg {
+      display: block;
+      width: 16px;
+      height: 16px;
+    }
+
+    input {
+      width: 72px;
+      height: 18px;
+      margin: 0;
+      padding: 0;
+      appearance: none;
+      -webkit-appearance: none;
+      background: transparent;
+      cursor: pointer;
+
+      &::-webkit-slider-runnable-track {
+        height: 4px;
+        border-radius: 999px;
+        background: linear-gradient(to right, var(--brand) var(--vol, 100%), var(--line) 0);
+      }
+
+      &::-webkit-slider-thumb {
+        width: 10px;
+        height: 10px;
+        margin-top: -3px;
+        border: 0;
+        border-radius: 50%;
+        background: var(--brand);
+        appearance: none;
+        -webkit-appearance: none;
+      }
+    }
+  }
+}
+
+.md-att-pdf {
+  display: block;
+  width: 100%;
+  height: 480px;
+  border: 0;
+  background: var(--win);
+}
+
+.md-att-html {
+  height: 420px;
+  background: #fff;
+}
+
+/* 阅读模式下正文只读，代码块里的 CodeMirror 不该再显示光标 */
+.ProseMirror[contenteditable="false"] .milkdown-code-block {
+  .cm-cursor,
+  .cm-dropCursor {
+    display: none !important;
+  }
+
+  .cm-content {
+    caret-color: transparent;
+  }
+}
+
+.md-att-video {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 190px;
+  padding: 10px;
+  background: #0d0c12;
+
+  video {
+    display: block;
+    width: 100%;
+    max-height: 440px;
+    border-radius: 8px;
+    background: #000;
+    object-fit: contain;
+    outline: none;
+    color-scheme: dark;
+  }
+
+  .md-att-video-error {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    color: #f0a0a8;
+    background: rgba(13, 12, 18, 0.92);
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .md-att-preview-state:not(.md-att-video-error) {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #9d99ad;
+    pointer-events: none;
+  }
+}
+
+.md-att-code {
+  max-height: 420px;
+  overflow: hidden;
+  background: #17161f;
+
+  .md-att-code-body {
+    max-height: 420px;
+    overflow: hidden;
+  }
+
+  .cm-editor {
+    max-height: 420px;
+    outline: none;
+  }
+
+  .cm-scroller {
+    max-height: 420px;
+    overflow: auto !important;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+  }
+
+  .cm-gutters {
+    border-right: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .md-att-code-note {
+    padding: 6px 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    color: #8f8b9f;
+    font-size: 11px;
+    font-family: var(--sans);
+  }
+}
+
+.md-att-text-preview {
+  margin: 0;
+  padding: 14px 16px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+  background: var(--win);
+}
+
+.md-att-docx {
+  padding: 0;
+  max-height: 480px;
+  overflow: auto;
+  background: var(--canvas-2);
+
+  .dd-docx-wrapper {
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: var(--win) !important;
+    box-shadow: var(--shadow-1);
+  }
+
+  .dd-docx {
+    margin: 0 !important;
+  }
+}
+
+.md-att-xlsx {
+  display: flex;
+  flex-direction: column;
+  max-height: 480px;
+  background: var(--win);
+  color: var(--text);
+
+  .md-att-xlsx-tabs {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 4px;
+    padding: 8px 10px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--line);
+    background: var(--canvas-2);
+    scrollbar-width: thin;
+  }
+
+  .md-att-xlsx-tab {
+    flex: 0 0 auto;
+    padding: 3px 9px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--text);
+      background: var(--win);
+    }
+
+    &.on {
+      border-color: var(--brand);
+      color: var(--brand);
+      background: var(--win);
+    }
+  }
+
+  .md-att-xlsx-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 430px;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
+  }
+
+  .md-att-xlsx-tablewrap {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  table.md-att-xlsx-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    min-width: 100%;
+    font-family: var(--sans);
+    font-size: 11.5px;
+
+    th,
+    td {
+      max-width: 280px;
+      padding: 5px 9px;
+      overflow: hidden;
+      border-right: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    thead th {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      color: var(--text-2);
+      font-weight: 500;
+      text-align: center;
+      background: var(--canvas-2);
+    }
+
+    thead th.corner {
+      left: 0;
+      z-index: 4;
+      min-width: 34px;
+    }
+
+    tbody th.row {
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      min-width: 34px;
+      color: var(--text-2);
+      font-weight: 400;
+      text-align: right;
+      background: var(--canvas-2);
+    }
+
+    td.num {
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+
+    td.bool {
+      text-align: center;
+    }
+
+    td.err {
+      color: #c4404a;
+    }
+
+    td.formula {
+      color: var(--brand);
+      font-family: var(--mono);
+    }
+
+    tbody tr:hover td,
+    tbody tr:hover th.row {
+      background: var(--canvas-2);
+    }
+
+    tbody tr:hover td {
+      background: color-mix(in srgb, var(--canvas-2) 70%, var(--win));
+    }
+  }
+
+  .md-att-xlsx-empty {
+    padding: 28px 16px;
+    color: var(--text-2);
+    font-size: 12px;
+    text-align: center;
+  }
+
+  .md-att-xlsx-note {
+    position: sticky;
+    left: 0;
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    border-top: 1px solid var(--line);
+    color: var(--text-2);
+    font-size: 11px;
+    background: var(--canvas-2);
+  }
+}
+
+.md-att-pptx {
+  max-height: 540px;
+  padding: 10px;
+  overflow: auto;
+  background: var(--canvas-2);
+  scrollbar-width: thin;
+
+  .pptx-preview-wrapper {
+    margin: 0 auto;
+  }
+}
+
+.md-att-psd {
+  max-height: 520px;
+  padding: 10px;
+  overflow: auto;
+  background: var(--canvas-2);
+  scrollbar-width: thin;
+
+  .md-att-psd-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px;
+    background: repeating-conic-gradient(var(--canvas-2) 0% 25%, var(--win) 0% 50%) 50% / 16px 16px;
+  }
+
+  .md-att-psd-canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    box-shadow: var(--shadow-1);
+  }
+
+  .md-att-psd-meta {
+    padding: 7px 2px 0;
+    color: var(--text-2);
+    font-size: 11px;
+    text-align: right;
+  }
+}

@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::process::*;
 use super::repo::*;
-use super::{PurgeOutcome, SnapshotOutcome};
+use super::{PurgeOutcome, SnapshotInfo, SnapshotOutcome};
 
 const TAG_PREFIX: &str = "snap-";
 
@@ -48,6 +48,76 @@ pub(super) fn snapshots(dir: &Path) -> Vec<String> {
 
 pub fn latest_snapshot(dir: &Path) -> Option<String> {
     snapshots(dir).into_iter().next()
+}
+
+/// 快照列表（新的在前），带时间和提交说明，给「从快照恢复」用
+pub fn list_snapshots(dir: &Path) -> Vec<SnapshotInfo> {
+    let text = run(
+        Some(dir),
+        &[
+            "for-each-ref",
+            "--sort=-creatordate",
+            "--format=%(refname:short)%09%(creatordate:unix)%09%(subject)",
+            "refs/tags/snap-*",
+        ],
+        Duration::from_secs(30),
+    )
+    .unwrap_or_default();
+
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let tag = parts.next()?.trim().to_string();
+            if tag.is_empty() {
+                return None;
+            }
+            let time = parts.next().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
+            let subject = parts.next().unwrap_or("").trim().to_string();
+            Some(SnapshotInfo { tag, time, subject })
+        })
+        .collect()
+}
+
+fn remote_url(dir: &Path) -> Option<String> {
+    run(
+        Some(dir),
+        &["remote", "get-url", "origin"],
+        Duration::from_secs(20),
+    )
+    .ok()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty())
+}
+
+/// 把指定快照恢复到一个新文件夹，不动当前正在用的数据文件夹。
+/// 返回恢复目录（由调用方告知用户去哪里切换）。
+pub fn restore_snapshot(dir: &Path, tag: &str, target: &Path) -> Result<(), String> {
+    if !tag.starts_with(TAG_PREFIX) || !tag_exists(dir, tag) {
+        return Err("没有这个快照，或者标签不合法".to_string());
+    }
+    if target == dir {
+        return Err("不能恢复到当前数据文件夹；请选择一个空的、别的位置".to_string());
+    }
+    if let (Ok(a), Ok(b)) = (dir.canonicalize(), target.canonicalize()) {
+        if a == b {
+            return Err("不能恢复到当前数据文件夹；请选择一个空的、别的位置".to_string());
+        }
+    }
+
+    // 有远端就从远端拿，没有远端就把当前数据文件夹当本地源
+    let source = remote_url(dir).unwrap_or_else(|| dir.to_string_lossy().to_string());
+    clone(&source, target)?;
+    run(
+        Some(target),
+        &["checkout", "-f", &format!("tags/{tag}")],
+        Duration::from_secs(600),
+    )
+    .map_err(|e| format!("快照检出失败：{e}"))?;
+
+    if !target.join(".desktopdocs").join("library.db").exists() {
+        return Err("这个快照里没有 library.db，无法作为数据文件夹使用".to_string());
+    }
+    Ok(())
 }
 
 pub(super) fn tag_exists(dir: &Path, tag: &str) -> bool {

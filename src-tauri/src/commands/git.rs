@@ -39,6 +39,36 @@ pub(crate) async fn git_clone(url: String, path: String) -> Result<(), String> {
         .map_err(|e| format!("克隆线程出错：{e}"))?
 }
 
+/// 列出可恢复的快照
+#[tauri::command]
+pub(crate) fn git_snapshots(app: AppHandle) -> Vec<git::SnapshotInfo> {
+    let s = read_settings(&app);
+    let Ok(dir) = vault_of_settings(&s) else {
+        return Vec::new();
+    };
+    git::list_snapshots(&dir)
+}
+
+/// 把指定快照恢复到一个新文件夹：不动当前正在用的数据文件夹
+#[tauri::command]
+pub(crate) async fn git_restore_snapshot(
+    app: AppHandle,
+    tag: String,
+    target: String,
+) -> Result<String, String> {
+    let s = read_settings(&app);
+    let dir = vault_of_settings(&s)?;
+    let target = PathBuf::from(target.trim());
+    if target.as_os_str().is_empty() {
+        return Err("先选一个空文件夹".to_string());
+    }
+    let out = target.to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || git::restore_snapshot(&dir, &tag, &target))
+        .await
+        .map_err(|e| format!("恢复线程出错：{e}"))??;
+    Ok(out)
+}
+
 /// 立即备份：打一个快照（孤儿提交 + 标签）；开了自动推送就推到远端
 #[tauri::command]
 pub(crate) async fn git_snapshot_now(app: AppHandle) -> Result<git::SnapshotOutcome, String> {

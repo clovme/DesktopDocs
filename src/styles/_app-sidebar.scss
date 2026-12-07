@@ -1,0 +1,305 @@
+// 从同主题主体里拆出的分片；整体顺序由外层 @use 决定，不要单独调整。
+@use "tokens" as t;
+@use "mixins" as m;
+
+// ---------------- 左栏 ----------------
+.side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  @include m.hairline(right);
+  background: var(--panel);
+}
+
+.side-top {
+  padding: 10px 8px 6px;
+  display: grid;
+  /* 接口开关关掉时只有四个入口，auto-fit 会让它们自动占满一行 */
+  grid-template-columns: repeat(auto-fit, minmax(38px, 1fr));
+  gap: 3px;
+}
+
+/* 侧栏顶部的四个入口：一行四个小方块，图标在上、名字（带计数）在下 */
+.view-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 46px;
+  border-radius: t.$r-sm;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: 0.12s;
+
+  &:hover {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+
+  &.on {
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 500;
+
+    .ic {
+      color: var(--brand);
+    }
+
+    .cnt {
+      color: var(--brand);
+    }
+  }
+
+  .ic {
+    color: var(--text-3);
+  }
+
+  .lb {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    line-height: 1;
+  }
+
+  .cnt {
+    font-size: 9.5px;
+    color: var(--text-3);
+    font-family: var(--mono);
+    opacity: 0.85;
+  }
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 14px 6px 12px;
+  color: var(--text-3);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+
+  .acts {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .icon-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+
+    svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    &.on {
+      background: var(--brand-soft);
+      color: var(--brand);
+    }
+  }
+}
+
+.tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* 侧栏树的滚动条槽位也固定，展开/收起后列表不会左右挪 */
+  scrollbar-gutter: stable;
+  padding: 0 8px 10px;
+}
+
+.tree-node {
+  position: relative;
+  width: 100%;
+}
+
+/* 拖到列表末尾空白处的插入线 */
+.drop-end-line {
+  height: 2px;
+  margin: 2px 8px 4px;
+  border-radius: 2px;
+  background: var(--brand);
+  box-shadow: 0 0 0 1px var(--brand-soft);
+}
+
+.tree-children {
+  margin-left: 11px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 6px 0 4px;
+  border-radius: t.$r-sm;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: default;
+  user-select: none;
+  position: relative;
+  transition: 0.12s;
+
+  &:hover {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+
+  &.selected {
+    background: var(--brand-soft);
+    color: var(--brand);
+
+    .name {
+      font-weight: 500;
+    }
+  }
+
+  .chev {
+    width: 12px;
+    height: 12px;
+    color: var(--text-3);
+    transition: transform 0.14s;
+    flex: none;
+  }
+
+  .name {
+    flex: 1;
+    min-width: 0;
+    @include m.ellipsis;
+  }
+
+  // 行内改名：就地变成输入框，不再弹系统对话框
+  .name-edit {
+    flex: 1;
+    min-width: 0;
+    height: 20px;
+    padding: 0 4px;
+    border: 1px solid var(--brand);
+    border-radius: 4px;
+    background: var(--win);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+    box-shadow: 0 0 0 2px var(--brand-ring);
+  }
+
+  &.editing {
+    background: var(--panel-2);
+    cursor: text;
+  }
+
+  .count {
+    margin-left: auto;
+    min-width: 18px;
+    text-align: right;
+    font-size: 11px;
+    color: var(--text-3);
+    font-family: var(--mono);
+    flex: none;
+  }
+
+  .row-more {
+    opacity: 0;
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    @include m.center;
+    color: var(--text-3);
+    background: var(--panel-2);
+
+    &:hover {
+      background: var(--win);
+      color: var(--text);
+    }
+  }
+
+  &:hover .row-more {
+    opacity: 1;
+  }
+
+  &.dragging {
+    opacity: 0.45;
+  }
+
+  &.dragover {
+    background: var(--brand-soft);
+    box-shadow: inset 0 0 0 1px var(--brand);
+  }
+
+  // 拖动排序：上沿 / 下沿各画一条插入线，说明会插到这一项前面 / 后面
+  &.drop-before::after,
+  &.drop-after::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    right: 3px;
+    height: 2px;
+    background: var(--brand);
+    border-radius: 2px;
+    box-shadow: 0 0 0 2px var(--brand-soft);
+    z-index: 3;
+  }
+
+  &.drop-before::after {
+    top: -1px;
+  }
+
+  &.drop-after::after {
+    bottom: -1px;
+  }
+
+  &[draggable="true"]:active {
+    cursor: grabbing;
+  }
+}
+
+.tree-node.open > .tree-row .chev {
+  transform: rotate(90deg);
+}
+
+.tree-empty {
+  padding: 22px 14px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.7;
+}
+
+.side-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  font-size: 11px;
+  color: var(--text-3);
+  @include m.hairline(top);
+
+  .side-spin {
+    width: 13px;
+    height: 13px;
+    border: 2px solid var(--line);
+    border-top-color: var(--brand);
+    border-radius: 50%;
+    flex: none;
+    animation: side-spin 0.75s linear infinite;
+  }
+}
+
+@keyframes side-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

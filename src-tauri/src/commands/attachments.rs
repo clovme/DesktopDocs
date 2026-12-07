@@ -331,7 +331,7 @@ pub(crate) async fn open_attachment(app: AppHandle, path: String) -> Result<(), 
             })?;
             emit_transfer(&app, "open", "写入临时文件", 0, 1, &name);
 
-            let cache = root.join(".desktopdocs").join("cache");
+            let cache = crate::util::preview_cache_dir();
             fs::create_dir_all(&cache).map_err(|e| format!("创建缓存目录失败：{e}"))?;
             let abs = cache.join(&name);
             fs::write(&abs, data).map_err(|e| format!("写入缓存失败：{e}"))?;
@@ -358,6 +358,31 @@ pub(crate) async fn open_attachment(app: AppHandle, path: String) -> Result<(), 
     })
     .await
     .map_err(|e| format!("打开附件线程异常：{e}"))?
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreviewCacheStats {
+    bytes: u64,
+    files: u64,
+}
+
+fn preview_stats() -> PreviewCacheStats {
+    let (bytes, files) = crate::util::dir_stats(&crate::util::preview_cache_dir());
+    PreviewCacheStats { bytes, files }
+}
+
+/// 附件预览缓存目前占多少（只统计 %LOCALAPPDATA%\DesktopDocs\preview）
+#[tauri::command]
+pub(crate) fn attachment_cache_info() -> PreviewCacheStats {
+    preview_stats()
+}
+
+/// 清空附件预览缓存：锁定、退出时也会自动清
+#[tauri::command]
+pub(crate) fn attachment_cache_clear() -> PreviewCacheStats {
+    crate::util::clean_preview_cache();
+    preview_stats()
 }
 
 /// 把附件解密后另存到用户选择的位置

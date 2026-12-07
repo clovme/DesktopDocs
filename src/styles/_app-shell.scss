@@ -1,0 +1,438 @@
+// ==========================================================================
+// DesktopDocs · 应用外壳布局
+// ==========================================================================
+@use "tokens" as t;
+@use "mixins" as m;
+
+// 像原生程序：界面本身不可选中，正文与输入框可以
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body.tree-dragging,
+body.tree-dragging * {
+  cursor: grabbing !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+/* 拖动落点提示：跟着指针，告诉用户松手后的动作 */
+.drag-hint {
+  position: fixed;
+  z-index: 900;
+  pointer-events: none;
+  max-width: 238px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--win);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 12%);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+input,
+textarea,
+.milkdown-wrap,
+.paper,
+.ProseMirror {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--win);
+  overflow: hidden;
+  position: relative;
+
+  // 背景层在最底下，其余三块内容抬到它上面
+  // 标题栏要压在 body 之上，否则「文档库」下拉菜单会被 body 盖住（同级 z-index 后者胜）
+  > .titlebar {
+    position: relative;
+    z-index: 6;
+  }
+
+  > .body,
+  > .statusbar {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+/* ---------------- 自定义背景图 ---------------- */
+.app-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -12%;
+    background-image: var(--bg-img);
+    background-size: var(--bg-size, cover);
+    background-repeat: var(--bg-repeat, no-repeat);
+    background-position: center;
+    opacity: var(--bg-opacity, 0.7);
+    filter: blur(var(--bg-blur, 8px));
+  }
+
+  // 主题色蒙层：想把图片压淡一点、保住正文对比度
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--canvas);
+    opacity: var(--bg-dim, 0.35);
+  }
+}
+
+// 有背景图时，窗口与面板换成半透明，图片才透得出来
+[data-bg="on"] {
+  --win: rgba(255, 255, 255, 0.7);
+  --panel: rgba(250, 248, 244, 0.6);
+  --panel-2: rgba(242, 239, 232, 0.5);
+}
+
+[data-bg="on"][data-theme="dark"] {
+  --win: rgba(22, 22, 26, 0.72);
+  --panel: rgba(28, 28, 33, 0.62);
+  --panel-2: rgba(35, 35, 41, 0.54);
+}
+
+// ---------------- 标题栏 ----------------
+.titlebar {
+  height: var(--titlebar-h);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: t.$gap-2;
+  padding: 0 6px 0 12px;
+  @include m.hairline(bottom);
+  background: var(--win);
+  user-select: none;
+}
+
+.tb-brand {
+  display: flex;
+  align-items: center;
+  gap: t.$gap-2;
+  padding-right: 4px;
+}
+
+.tb-logo {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  @include m.center;
+  background: t.$brand-grad;
+  box-shadow: 0 4px 10px -6px rgba(74, 62, 194, 0.9);
+
+  svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+.tb-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.tb-vault {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 8px 0 9px;
+  border-radius: t.$r-md;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 12px;
+  max-width: 220px;
+
+  &:hover {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+
+  .nm {
+    max-width: 120px;
+    @include m.ellipsis;
+  }
+}
+
+.tb-search {
+  margin: 0 auto;
+  width: min(420px, 36%);
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: t.$gap-2;
+  padding: 0 8px 0 10px;
+  border-radius: t.$r-md;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-3);
+  font-size: 12px;
+  transition: 0.14s;
+
+  &:hover {
+    border-color: var(--line-2);
+    background: var(--win);
+  }
+
+  .ph {
+    flex: 1;
+    @include m.ellipsis;
+  }
+}
+
+.tb-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.titlebar.solo .tb-right {
+  margin-left: auto;
+}
+
+.tb-back {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  margin-left: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 12px;
+
+  &:hover {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+
+  svg {
+    transform: rotate(180deg);
+    width: 13px;
+    height: 13px;
+  }
+}
+
+.tb-vault-only {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+}
+
+.tb-menu {
+  top: 36px;
+  left: 0;
+  width: 302px;
+
+  .cur {
+    padding: 0 10px 6px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-3);
+    @include m.ellipsis;
+  }
+
+  .h {
+    margin-left: auto;
+    font-size: 10.5px;
+    color: var(--text-3);
+    max-width: 152px;
+    @include m.ellipsis;
+  }
+
+  .empty {
+    padding: 3px 10px 8px;
+    font-size: 10.5px;
+    color: var(--text-3);
+  }
+}
+
+.save-dot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-3);
+  padding-right: 6px;
+
+  i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 0 3px rgba(47, 143, 91, 0.1);
+  }
+
+  &.dirty i {
+    background: var(--warn);
+    box-shadow: 0 0 0 3px rgba(180, 129, 58, 0.12);
+  }
+}
+
+.tb-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 6px;
+}
+
+.win-ctl {
+  display: flex;
+  align-items: center;
+  margin-left: 4px;
+
+  button {
+    width: 34px;
+    height: 30px;
+    border-radius: 6px;
+    @include m.center;
+    color: var(--text-3);
+
+    &:hover {
+      background: var(--panel-2);
+      color: var(--text);
+    }
+
+    &.close:hover {
+      background: #e5484d;
+      color: #fff;
+    }
+  }
+
+  svg {
+    width: 12px;
+    height: 12px;
+    stroke-width: 1.4;
+  }
+}
+
+// ---------------- 主体 ----------------
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.view {
+  flex: 1;
+  min-width: 0;
+  display: none;
+
+  &.on {
+    display: flex;
+  }
+}
+
+.workspace {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: var(--side-w, #{t.$sidebar-w}) minmax(0, 1fr) var(--ins-w, #{t.$inspector-w});
+  min-height: 0;
+
+  &.no-side {
+    grid-template-columns: 24px minmax(0, 1fr) var(--ins-w, #{t.$inspector-w});
+  }
+
+  &.no-ins {
+    grid-template-columns: var(--side-w, #{t.$sidebar-w}) minmax(0, 1fr) 24px;
+  }
+
+  &.no-side.no-ins {
+    grid-template-columns: 24px minmax(0, 1fr) 24px;
+  }
+
+  &.dragging {
+    user-select: none;
+
+    * {
+      user-select: none !important;
+    }
+  }
+}
+
+/* 左右面板之间的拖动条：贴着分界线，两侧各探出 3px 好抓 */
+.grab {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 30;
+  cursor: col-resize;
+  background: transparent;
+
+  &.left {
+    left: var(--side-w, #{t.$sidebar-w});
+    transform: translateX(-3px);
+  }
+
+  &.right {
+    right: var(--ins-w, #{t.$inspector-w});
+    transform: translateX(3px);
+  }
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0 3px;
+    background: transparent;
+    transition: background 0.12s;
+  }
+
+  &:hover::after,
+  .workspace.dragging &::after {
+    background: var(--brand-ring);
+  }
+}
+
+/* 面板收起后留在边上的细条，点一下再展开 */
+.rail {
+  width: 24px;
+  padding: 0;
+  border: 0;
+  background: var(--panel);
+  color: var(--text-3);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 12px;
+  transition: 0.12s;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--text);
+    background: var(--panel-2);
+  }
+
+  &.left {
+    @include m.hairline(right);
+
+    .ic {
+      transform: rotate(180deg);
+    }
+  }
+
+  &.right {
+    @include m.hairline(left);
+  }
+}

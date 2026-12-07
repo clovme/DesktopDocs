@@ -4,7 +4,8 @@
 // 每个文件用「库内 salt + 文件 id」派生密钥加密（与数据库密码无关，换密码不用重写文件）。
 //   documents/      正文存储：<文件夹>/<文档 id>.dd（AES-256-GCM 密文）
 //   attachments/    附件存储：年/月/日/<附件 id>.dd（密文）
-//   .desktopdocs/   library.db、cache/（打开附件时的临时导出）；没有别的元文件
+//   .desktopdocs/   library.db；应用内预览只在内存里解密，唯一会落盘的明文是
+//                   「用系统程序打开」的临时副本，放在 %LOCALAPPDATA%\DesktopDocs\preview
 
 mod api;
 mod app;
@@ -23,6 +24,13 @@ mod state;
 mod tts;
 mod types;
 mod util;
+
+// 关键流程端到端自测（只在测试 + 加密特性下编译）
+#[cfg(all(test, feature = "sqlcipher"))]
+mod e2e;
+// 大库性能基准（#[ignore]，手动跑）
+#[cfg(all(test, feature = "sqlcipher"))]
+mod perf;
 
 pub use state::AppState;
 pub use types::*;
@@ -74,7 +82,7 @@ pub fn run() {
                     .build(),
             )
         // 窗口位置 / 尺寸 / 最大化状态由 setup 里自己读写，
-        // 存在数据文件夹 `.desktopdocs/cache/window-state.json`，不再用 AppData。
+        // 存在 %LOCALAPPDATA%\DesktopDocs\window-state.json，不放进数据文件夹。
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -219,6 +227,8 @@ pub fn run() {
 
             // 老版本语音缓存是明文 mp3，升级后直接清掉
             tts::clean_legacy_plaintext();
+            // 附件预览已搬到 %LOCALAPPDATA%，这里清掉旧版留在数据文件夹里的明文副本
+            util::clean_preview_cache();
 
             // 老默认键位 Alt+Shift+D 迁到 Ctrl+Shift+D；只动还是旧默认的那批设置，
             // 用户自己另选过的组合保持原样。迁移后后端和前端读到的是同一个值。
@@ -230,6 +240,9 @@ pub fn run() {
                 }
                 s
             };
+            if !startup_settings.vault_path.trim().is_empty() {
+                util::clean_legacy_vault_cache(std::path::Path::new(startup_settings.vault_path.trim()));
+            }
 
             // 先恢复上次的位置和尺寸，再把窗口显示出来：
             // 窗口在配置里默认隐藏，避免“先看到居中的窗口、再跳去上次位置”。
@@ -296,7 +309,7 @@ pub fn run() {
                 let quit_i = MenuItem::with_id(
                     app,
                     "quit",
-                    format!("退出 {}", brand::APP_NAME),
+                    format!("退出{}", brand::APP_NAME),
                     true,
                     None::<&str>,
                 )?;
@@ -559,6 +572,8 @@ pub fn run() {
             commands::git::git_repo_state,
             commands::git::git_clone,
             commands::git::git_snapshot_now,
+            commands::git::git_snapshots,
+            commands::git::git_restore_snapshot,
             commands::git::git_remote_set,
             commands::git::git_purge_remote,
             commands::git::git_last_sync,
@@ -598,6 +613,8 @@ pub fn run() {
             commands::attachments::prepare_attachment,
             commands::attachments::delete_attachment,
             commands::attachments::open_attachment,
+            commands::attachments::attachment_cache_info,
+            commands::attachments::attachment_cache_clear,
             commands::attachments::save_attachment,
             commands::export::export_docs,
             commands::export::export_folder,
@@ -634,6 +651,12 @@ pub fn run() {
             app::autostart::autostart_enabled,
             app::autostart::set_autostart
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // 退出时把附件预览解出来的明文一起清掉
+            if let tauri::RunEvent::Exit = event {
+                util::clean_preview_cache();
+            }
+        });
 }
