@@ -1212,67 +1212,42 @@
   }
 }
 
-/* 源码视图：同一块纸面位置，换成可编辑的 Markdown 原文 */
+/* 源码视图：横向跟正文纸面用同一套宽度（--paper-w + 同样的左右留白），
+   切来切去文字左右不跳；工具条压到底部一条。
+   不做成「输入框」——没有边框、圆角、底色和拖拽手柄，字直接落在纸面上。 */
 .src-pane {
-  max-width: min(calc(var(--paper-w) + 80px), 100%);
+  width: 100%;
+  max-width: var(--paper-w);
   min-height: 100%;
   box-sizing: border-box;
   margin: 0 auto;
-  padding: 24px 40px 40px;
+  padding: 40px 48px 6px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-
-  .src-head {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-
-    b {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text);
-    }
-
-    .src-meta {
-      font-size: 11px;
-      color: var(--text-3);
-    }
-
-    .spacer {
-      flex: 1;
-    }
-  }
 
   .src-body {
     flex: 1 1 auto;
+    min-height: 0;
     width: 100%;
-    box-sizing: border-box;
     margin: 0;
-    padding: 18px 20px 20px;
-    min-height: 320px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--panel);
-    color: var(--text-2);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text);
     font-family: var(--mono);
-    font-size: 12.5px;
-    line-height: 1.8;
+    font-size: 13px;
+    line-height: 1.9;
     white-space: pre-wrap;
     word-break: break-word;
-    user-select: text;
-    resize: vertical;
-    outline: none;
     tab-size: 2;
-    transition:
-      border-color 0.14s,
-      box-shadow 0.14s,
-      background-color 0.14s;
+    user-select: text;
+    resize: none;
+    caret-color: var(--brand);
+    outline: none;
 
     &:focus {
-      border-color: var(--brand);
-      background: var(--win);
-      @include m.focus-ring;
+      outline: none;
     }
 
     &::placeholder {
@@ -1280,14 +1255,49 @@
     }
   }
 
-  .src-tip {
+  /* 底部一条：左行数字数，右动作。只占一行高度，正文能一直写到它上面 */
+  .src-foot {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 7px 0 8px;
+    border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
     font-size: 11px;
-    line-height: 1.6;
     color: var(--text-3);
 
-    code {
-      font-family: var(--mono);
-      font-size: 10.5px;
+    .src-meta {
+      font-variant-numeric: tabular-nums;
     }
+
+    .spacer {
+      flex: 1;
+    }
+
+    .src-act {
+      padding: 3px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-3);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      transition:
+        background-color 0.12s,
+        color 0.12s;
+
+      &:hover {
+        background: var(--panel-2);
+        color: var(--text);
+      }
+    }
+  }
+}
+
+@media (max-width: 720px) {
+  .src-pane {
+    padding: 28px 24px 6px;
   }
 }

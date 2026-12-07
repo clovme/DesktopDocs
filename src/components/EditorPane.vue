@@ -758,6 +758,9 @@ const menus: Record<MenuKey, { title: string; items: MenuItem[] }> = {
       { label: "一级标题", hint: "H1", cur: () => bs.value.heading === 1, act: () => cmd(wrapInHeadingCommand, 1) },
       { label: "二级标题", hint: "H2", cur: () => bs.value.heading === 2, act: () => cmd(wrapInHeadingCommand, 2) },
       { label: "三级标题", hint: "H3", cur: () => bs.value.heading === 3, act: () => cmd(wrapInHeadingCommand, 3) },
+      { label: "四级标题", hint: "H4", cur: () => bs.value.heading === 4, act: () => cmd(wrapInHeadingCommand, 4) },
+      { label: "五级标题", hint: "H5", cur: () => bs.value.heading === 5, act: () => cmd(wrapInHeadingCommand, 5) },
+      { label: "六级标题", hint: "H6", cur: () => bs.value.heading === 6, act: () => cmd(wrapInHeadingCommand, 6) },
     ],
   },
   diagram: {
@@ -1480,13 +1483,6 @@ onBeforeUnmount(() => {
 
     <div ref="scrollEl" class="editor-scroll">
       <div v-if="activeTab && mode === 'edit' && srcOpen" class="src-pane">
-        <div class="src-head">
-          <b>Markdown 源码</b>
-          <span class="src-meta">{{ srcLines }} 行 · {{ srcChars }} 字 · 直接编辑</span>
-          <div class="spacer"></div>
-          <button class="btn sm" @click="copySrc()">复制</button>
-          <button class="btn sm" @click="toggleSrc()">回到排版</button>
-        </div>
         <textarea
           v-model="srcDraft"
           class="src-body"
@@ -1495,8 +1491,11 @@ onBeforeUnmount(() => {
           @input="onSrcInput()"
           @keydown.tab.prevent="srcTab($event)"
         ></textarea>
-        <div class="src-tip">
-          改的是存进库里的原文（<code>docimg://</code> 是图片引用，别删成空）。停手两秒自动保存，点「回到排版」立刻看效果。
+        <div class="src-foot">
+          <span class="src-meta">{{ srcLines }} 行 · {{ srcChars }} 字</span>
+          <div class="spacer"></div>
+          <button class="src-act" @click="copySrc()">复制</button>
+          <button class="src-act" @click="toggleSrc()">回到排版</button>
         </div>
       </div>
 

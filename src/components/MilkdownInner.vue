@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, watch } from "vue";
 import { Milkdown, useEditor } from "@milkdown/vue";
 import { Editor, rootCtx, defaultValueCtx, editorStateOptionsCtx } from "@milkdown/kit/core";
 import { NodeSelection, Selection, TextSelection, AllSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { GapCursor } from "@milkdown/kit/prose/gapcursor";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { commonmark } from "@milkdown/kit/preset/commonmark";
@@ -12,6 +13,7 @@ import { clipboard } from "@milkdown/kit/plugin/clipboard";
 import { cursor } from "@milkdown/kit/plugin/cursor";
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { codeBlockComponent, codeBlockConfig } from "@milkdown/kit/component/code-block";
+import { wrapInHeadingCommand } from "@milkdown/kit/preset/commonmark";
 import { resolveAsset, attachmentUrl, importAttachmentBytes, openUrl, saveAttachmentAs } from "../lib/api";
 import { app, askConfirm, refreshAttachments, toast } from "../lib/store";
 import {
@@ -23,6 +25,8 @@ import {
   deleteCodeBlockDom,
   tabIndent,
   appendParagraphAfterSelection,
+  run,
+  blockState,
 } from "../lib/editor";
 import { ddTaskList } from "../lib/tasklist";
 import { mathPlugins } from "../lib/math";
@@ -30,7 +34,7 @@ import { mermaidPlugins } from "../lib/mermaid";
 import { chartPlugins } from "../lib/chart";
 import { attachmentPlugins } from "../lib/attachment";
 import { codeBlockOptions, codeBlockEditablePlugin } from "../lib/codeblock";
-import { cardTrailingPlugin } from "../lib/cards";
+import { cardTrailingPlugin, stripBlankParagraphsBetweenCards } from "../lib/cards";
 import { stripEmptyDiagramFences } from "../lib/diagrams";
 import { bindCodeBlockExtras } from "../lib/codefold";
 
@@ -104,6 +108,9 @@ const { loading, get } = useEditor((root) => {
           next.doc = doc.type.create(null, doc.type.schema.nodes.paragraph.create());
         }
       }
+      // 两张卡片之间多出来的空行（历史文档里落成 `<br />`）：打开就清掉，
+      // 别让人一进来就得按退格去跟它较劲
+      if (next.doc) next.doc = stripBlankParagraphsBetweenCards(next.doc);
       return next;
     });
     ctx.get(listenerCtx).markdownUpdated((_ctx, raw) => {
@@ -310,6 +317,7 @@ function bindCodeLanguageInput() {
   rootEl.addEventListener("keydown", onTabKey, true);
   rootEl.addEventListener("keydown", onCtrlEnterKey, true);
   rootEl.addEventListener("keydown", onSelectAllKey, true);
+  rootEl.addEventListener("keydown", onHeadingKey, true);
   codeLanguageBound = true;
 }
 
@@ -331,6 +339,27 @@ function onSelectAllKey(e: KeyboardEvent) {
   const { state } = view;
   view.dispatch(state.tr.setSelection(new AllSelection(state.doc)));
   view.focus();
+}
+
+/**
+ * Ctrl / Cmd + 1…6：把光标所在的块设成对应级别的标题。
+ * 已经在这一级了再按一次回正文——跟工具栏那排「正文 / 一级标题…」一致，
+ * 省掉「先选正文再选别的」这一步。
+ */
+function onHeadingKey(e: KeyboardEvent) {
+  if (app.mode !== "edit" || e.isComposing || e.repeat) return;
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+  if (!/^[1-6]$/.test(e.key)) return;
+  const target = e.target as HTMLElement | null;
+  if (!target?.closest?.(".ProseMirror")) return;
+  // 代码块（CodeMirror）、输入框里敲数字归它们自己
+  if (target.closest("input, textarea, select, .cm-content, iframe")) return;
+  const view = getView();
+  if (!view || !view.editable) return;
+  const level = Number(e.key);
+  e.preventDefault();
+  e.stopPropagation();
+  run(wrapInHeadingCommand, blockState().heading === level ? 0 : level);
 }
 
 /**
@@ -394,6 +423,20 @@ function textSelectionNear(doc: any, pos: number) {
 }
 
 /**
+ * 删掉两张卡片之间那条空行之后，光标就停在那条缝里（GapCursor）：
+ * 一打字会自动长出段落，不用先跳到别处再回来。给不了才退回最近的文本块。
+ */
+function caretBetween(doc: any, pos: number) {
+  try {
+    const $pos = doc.resolve(pos);
+    if ($pos.nodeBefore?.isBlock && $pos.nodeAfter?.isBlock) return new GapCursor($pos);
+  } catch {
+    /* 位置对不上就走兜底 */
+  }
+  return textSelectionNear(doc, pos);
+}
+
+/**
  * 附件卡与附件之间那条空行（Markdown 里就是一个 br）：
  * - 选中附件卡后按 Delete / Backspace 直接删卡；
  * - 光标停在紧挨附件卡的空段落里，按 Delete / Backspace 只删空行，不误删卡片。
@@ -445,7 +488,7 @@ function onAttachmentKey(e: KeyboardEvent) {
     const p = view.state.schema.nodes.paragraph?.create();
     if (p) tr.insert(0, p);
   }
-  tr.setSelection(textSelectionNear(tr.doc, start));
+  tr.setSelection(caretBetween(tr.doc, start));
   view.dispatch(tr.scrollIntoView());
   view.focus();
 }
@@ -539,6 +582,7 @@ onBeforeUnmount(() => {
     rootEl.removeEventListener("keydown", onAttachmentKey, true);
     rootEl.removeEventListener("keydown", onTabKey, true);
     rootEl.removeEventListener("keydown", onCtrlEnterKey, true);
+    rootEl.removeEventListener("keydown", onHeadingKey, true);
   }
   pasteBound = false;
   linkBound = false;

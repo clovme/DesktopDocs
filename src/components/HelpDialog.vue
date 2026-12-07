@@ -172,6 +172,7 @@ async function openManual() {
                 <div><kbd>Ctrl</kbd><kbd>K</kbd><span>搜索文档</span></div>
                 <div><kbd>Ctrl</kbd><kbd>F</kbd><span>文内查找</span></div>
                 <div><kbd>Ctrl</kbd><kbd>H</kbd><span>查找替换</span></div>
+            <div><kbd>Ctrl</kbd><kbd>1…6</kbd><span>设为标题级别</span></div>
                 <div><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>O</kbd><span>导入 Markdown</span></div>
                 <div><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>A</kbd><span>打开附件库</span></div>
                 <div><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd><span>复制全文</span></div>
