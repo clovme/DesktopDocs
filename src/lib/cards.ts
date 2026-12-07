@@ -17,6 +17,33 @@ const CARD_NODES = ["math_block", "mermaid_block", "chart_block", "attachment"];
 
 const isCard = (name: string) => CARD_NODES.includes(name);
 
+/** 什么都没有的段落：空段落，或只剩一个换行（Markdown 里落成一条 `<br />`） */
+const isBlankPara = (node: any) =>
+  node.type.name === "paragraph" &&
+  (node.content.size === 0 ||
+    (node.content.size === 1 && node.firstChild?.type.name === "hardbreak"));
+
+/**
+ * 两张卡片之间那个空段落要删掉。
+ *
+ * 卡片本身是整块，两张挨着排不需要中间垫一行——点了就是在卡片边缘，光标有 GapCursor 接。
+ * 历史文档里这种空行还带了个换行，落盘就是一条 `<br />`，看着像正文里多了个空行。
+ * 打开文档和每次编辑后都过一遍，老文档打开即自愈。
+ */
+export function stripBlankParagraphsBetweenCards(doc: any): any {
+  if (!doc || doc.childCount < 3) return doc;
+  const children: any[] = [];
+  for (let i = 0; i < doc.childCount; i++) children.push(doc.child(i));
+  const keep = children.filter((node, i) => {
+    if (!isBlankPara(node)) return true;
+    const prev = children[i - 1];
+    const next = children[i + 1];
+    return !(prev && next && isCard(prev.type.name) && isCard(next.type.name));
+  });
+  if (keep.length === children.length) return doc;
+  return doc.type.create(doc.attrs, keep);
+}
+
 export const cardTrailingPlugin = $prose(
   () =>
     new Plugin({
@@ -40,7 +67,19 @@ export const cardTrailingPlugin = $prose(
             blanks.push(pos);
           }
         });
-        for (const pos of blanks.reverse()) {
+        // 两张卡片之间的空段落（历史数据里那条 `<br />`）也顺手清掉：
+        // 否则它在正文里占一行，按退格删了会被下面的「补段落」再补回来
+        let gapOffset = 0;
+        for (let i = 0; i < state.doc.childCount; i++) {
+          const node = state.doc.child(i);
+          const prev = state.doc.maybeChild(i - 1);
+          const next = state.doc.maybeChild(i + 1);
+          if (isBlankPara(node) && prev && next && isCard(prev.type.name) && isCard(next.type.name)) {
+            blanks.push(gapOffset);
+          }
+          gapOffset += node.nodeSize;
+        }
+        for (const pos of blanks.sort((a, b) => b - a)) {
           const node = state.doc.nodeAt(pos);
           if (node) tr = tr.delete(pos, pos + node.nodeSize);
         }
@@ -63,7 +102,9 @@ export const cardTrailingPlugin = $prose(
           if (!isCard(node.type.name)) continue;
           // 注意用 maybeChild：child(i + 1) 在越界时会抛 RangeError
           const next = doc.maybeChild(i + 1);
-          if (!next || !next.isTextblock) spots.push(offset);
+          // 后面还是卡片就不用垫段落：两张卡挨着排，谁也不用给谁留落脚点。
+          // 垫出来的那行在正文里是条空行，删掉又被补回来，等于退格键失灵。
+          if (!next || (!next.isTextblock && !isCard(next.type.name))) spots.push(offset);
         }
 
         for (const at of spots.reverse()) tr = tr.insert(at, para.create());
