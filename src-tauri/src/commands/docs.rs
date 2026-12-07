@@ -129,13 +129,8 @@ pub(crate) fn create_doc(
     };
     with_lib(&app, &state, |l| {
         let path = l.unique_doc_path(&dir, &name);
-        let title = {
-            let (_, n) = db::split_path(&path);
-            n.trim_end_matches(".md")
-                .trim_end_matches(".markdown")
-                .to_string()
-        };
-        l.put_doc(&path, &format!("# {title}\n\n"))?;
+        // 新建文档只要一个空文件：内容区由编辑器自己给空段落，标题用文件名就够了
+        l.put_doc(&path, "")?;
         l.ensure_chain(&dir);
         Ok(path)
     })

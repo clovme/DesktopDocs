@@ -108,7 +108,10 @@ export const chartSchema = $nodeSchema("chart_block", () => ({
     match: (node) =>
       node.type === "code" && String(node.lang ?? "").trim().toLowerCase().split(/\s+/)[0] === "chart",
     runner: (state, node, type) => {
-      state.addNode(type, { value: String(node.value ?? "") });
+      const value = String(node.value ?? "");
+      // 空配置没有可画的内容：直接丢掉，别在正文里留一张空图表
+      if (!value.trim()) return;
+      state.addNode(type, { value });
     },
   },
   toMarkdown: {
@@ -363,6 +366,13 @@ const view: NodeViewConstructor = (_node, editorView, getPos) => {
 
   // 用 setTimeout 而不是 rAF：插入后如果窗口不在前台，rAF 可能一直不回调，会留下空白块
   setTimeout(render, 0);
+
+  // 空的图表块没有任何内容：挂载后自己回收掉（插入的都是模板，非空）
+  setTimeout(() => {
+    if (destroyed || editor || value.trim() || !editorView.editable) return;
+    const pos = typeof getPos === "function" ? getPos() : undefined;
+    if (typeof pos === "number") deleteBlockAt(pos);
+  }, 0);
 
   return {
     dom,

@@ -19,7 +19,9 @@ function instanceKey() {
     app.settings.mermaidEnabled ? "d" : "",
     app.settings.chartEnabled ? "c" : "",
   ].join("");
-  return `${docPath}|${on}`;
+  // 编辑器内部插件改动后 bump 一下版本号：热更新时强制重建实例，
+  // 否则已经打开的文档还在跑旧插件（旧插件列表不会热替换）
+  return `${docPath}|${on}|e12`;
 }
 
 function ready() {

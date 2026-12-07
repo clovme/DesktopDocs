@@ -32,20 +32,10 @@
       overflow: visible;
     }
 
-    // 空图仍保留卡片外观，只在画布里显示一行提示
+    // 空图表没有任何内容可展示：直接不占位。
+    // 删空正文、历史数据、异常事务都不该在正文里冒出一张空卡。
     &.is-empty {
-      .md-diagram-canvas {
-        min-height: 0;
-        padding: 13px 16px;
-        align-items: flex-start;
-        justify-content: flex-start;
-      }
-
-      .md-diagram-hint {
-        padding: 0;
-        font-size: 12px;
-        text-align: left;
-      }
+      display: none;
     }
   }
 

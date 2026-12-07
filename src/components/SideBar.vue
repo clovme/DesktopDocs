@@ -34,6 +34,10 @@ import { copyText } from "../lib/clipboard";
 
 const openPaths = ref<string[]>([]);
 const selected = ref<string[]>([]);
+/** Shift 连选的锚点：最近一次普通点击（含 Ctrl 点击）的那一行 */
+let pickAnchor = "";
+/** 最后一次按下鼠标是不是在侧栏里：Delete 删文档只在这种时候生效，避免误删 */
+let sideActive = false;
 const ctx = reactive<{ node: TreeNode | null; x: number; y: number; reveal: boolean }>({
   node: null,
   x: 0,
@@ -107,6 +111,7 @@ onBeforeUnmount(() => {
 /** 点到菜单以外的任何地方（左键、右键、滚轮按下）都收起菜单 */
 function onAway(ev: Event) {
   const t = ev.target as HTMLElement | null;
+  sideActive = !!t?.closest(".side");
   if (rootMenu.value && !t?.closest(".dropdown")) rootMenu.value = false;
   if (!ctx.node) return;
   if (t?.closest(".dropdown")) return;
@@ -125,7 +130,27 @@ function onKey(ev: KeyboardEvent) {
     rename(p);
     return;
   }
-  if (!ctx.node) return;
+  if (!ctx.node) {
+    // 列表里按 Delete / Backspace：批量删除选中项（正文、输入框里不拦）
+    if (ev.key === "Delete" || ev.key === "Backspace") {
+      if (app.dialog || moving.value || !sideActive || !selected.value.length) return;
+      const t = ev.target as HTMLElement | null;
+      if (t?.closest("input,textarea,select,[contenteditable],.ProseMirror,.cm-content")) return;
+      ev.preventDefault();
+      const list = [...selected.value];
+      selected.value = [];
+      pickAnchor = "";
+      if (list.length > 1) void removeMany(list);
+      else void remove(list[0]);
+      return;
+    }
+    if (ev.key === "Escape" && selected.value.length) {
+      ev.preventDefault();
+      clearSel();
+      return;
+    }
+    return;
+  }
   if (ev.key === "Escape") {
     ctx.node = null;
     ev.stopPropagation();
@@ -190,6 +215,7 @@ function revealInTree(p: string) {
     if (!openPaths.value.includes(cur)) openPaths.value.push(cur);
   }
   selected.value = [p];
+  pickAnchor = p;
   // 展开后这一行可能被挤到看不见的地方，滚一下让它露出来
   nextTick(() => {
     const row = document.querySelector(".side .tree .tree-row.selected") as HTMLElement | null;
@@ -226,6 +252,7 @@ function closeCtx() {
 /** 点空白处清掉选中，之后表头的「新建」就落到顶层，而不是选中的那个文件夹里 */
 function clearSel() {
   selected.value = [];
+  pickAnchor = "";
   app.selected = "";
 }
 
@@ -255,8 +282,46 @@ function toggle(path: string) {
   else openPaths.value.push(path);
 }
 
+/** 当前视图里按显示顺序排列的行（树里折叠的分支不算）——Shift 连选按这个顺序取区间 */
+function visibleNodes(): TreeNode[] {
+  if (todayOnly.value) return todayDocs.value;
+  if (starOnly.value) return starredDocs.value;
+  if (apiOnly.value) return apiTab.value === "docs" ? apiDocs.value : [];
+  if (tagOnly.value) {
+    const out: TreeNode[] = [];
+    for (const g of tagGroups.value) if (openTags.value.includes(g.tag)) out.push(...g.docs);
+    return out;
+  }
+  const out: TreeNode[] = [];
+  const walk = (n: TreeNode) => {
+    out.push(n);
+    if (n.isDir && openPaths.value.includes(n.path)) n.children.forEach(walk);
+  };
+  for (const n of treeSorted.value?.children ?? []) walk(n);
+  return out;
+}
+
 function pick(node: TreeNode, ev: MouseEvent) {
-  if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {
+  // Shift 连选：从锚点选到当前行（区间两端都包含），并保留锚点，方便继续拉大/缩小
+  if (ev.shiftKey) {
+    const list = visibleNodes().map((n) => n.path);
+    const anchor = pickAnchor || app.selected;
+    const a = list.indexOf(anchor);
+    const b = list.indexOf(node.path);
+    if (a >= 0 && b >= 0) {
+      selected.value = list.slice(Math.min(a, b), Math.max(a, b) + 1);
+      app.selected = node.path;
+      return;
+    }
+    // 找不到锚点（刚切过视图）：当作普通点击，只选这一行
+    pickAnchor = node.path;
+    selected.value = [node.path];
+    app.selected = node.path;
+    return;
+  }
+
+  pickAnchor = node.path;
+  if (ev.ctrlKey || ev.metaKey) {
     const i = selected.value.indexOf(node.path);
     if (i >= 0) selected.value.splice(i, 1);
     else selected.value.push(node.path);
@@ -306,6 +371,24 @@ function startMove(paths: string[]) {
   moving.value = paths;
   target.value = "";
   ctx.node = null;
+}
+
+/** 底部批量条：删掉当前选中的整批 */
+function removeBulk() {
+  const list = [...selected.value];
+  selected.value = [];
+  pickAnchor = "";
+  void removeMany(list);
+}
+
+/** 右键菜单里删除：多选时删整批，单选时走单项确认 */
+function removeSelectedNow() {
+  const list = [...selected.value];
+  closeCtx();
+  selected.value = [];
+  pickAnchor = "";
+  if (list.length > 1) void removeMany(list);
+  else if (list.length) void remove(list[0]);
 }
 
 function doMove(dir: string) {
@@ -1119,9 +1202,9 @@ function fmtSeen(t: number) {
 
     <div v-if="selected.length > 1" class="bulk">
       <span>已选 {{ selected.length }} 项</span>
-      <button class="btn sm" @click="startMove(selected)">移动到…</button>
-      <button class="btn sm danger" @click="removeMany(selected); selected = []">删除</button>
-      <button class="icon-btn" title="取消选择" @click="selected = []"><Icon name="close" size="sm" /></button>
+      <button class="btn sm" @click="startMove([...selected])">移动到…</button>
+      <button class="btn sm danger" @click="removeBulk">删除</button>
+      <button class="icon-btn" title="取消选择" @click="clearSel"><Icon name="close" size="sm" /></button>
     </div>
 
     <!-- 拖动时跟着指针的落点提示 -->
@@ -1190,14 +1273,17 @@ function fmtSeen(t: number) {
       <button class="it" @click="rename(ctx.node!.path, ctx.node!.name); closeCtx()">
         <Icon name="pen" size="sm" />重命名
       </button>
-      <button class="it" @click="startMove([ctx.node!.path])">
-        <Icon name="move" size="sm" />移动到…
+      <button class="it" @click="startMove(selected.length > 1 && selected.includes(ctx.node!.path) ? [...selected] : [ctx.node!.path])">
+        <Icon name="move" size="sm" />{{ selected.length > 1 && selected.includes(ctx.node!.path) ? `移动选中的 ${selected.length} 项…` : "移动到…" }}
       </button>
       <button v-if="ctx.reveal" class="it" @click="revealPath(ctx.node!.path); closeCtx()">
         <Icon name="folder" size="sm" />在资源管理器中显示
       </button>
       <div class="hr"></div>
-      <button class="it danger" @click="remove(ctx.node!.path); closeCtx()">
+      <button v-if="selected.length > 1" class="it danger" @click="removeSelectedNow">
+        <Icon name="trash" size="sm" />删除选中的 {{ selected.length }} 项
+      </button>
+      <button v-else class="it danger" @click="remove(ctx.node!.path); closeCtx()">
         <Icon name="trash" size="sm" />删除
       </button>
     </div>

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, watch } from "vue";
 import { Milkdown, useEditor } from "@milkdown/vue";
-import { Editor, rootCtx, defaultValueCtx } from "@milkdown/kit/core";
-import { NodeSelection, Selection, TextSelection } from "@milkdown/kit/prose/state";
+import { Editor, rootCtx, defaultValueCtx, editorStateOptionsCtx } from "@milkdown/kit/core";
+import { NodeSelection, Selection, TextSelection, AllSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
+import { $prose } from "@milkdown/kit/utils";
 import { commonmark } from "@milkdown/kit/preset/commonmark";
 import { gfm } from "@milkdown/kit/preset/gfm";
 import { history } from "@milkdown/kit/plugin/history";
@@ -29,6 +31,7 @@ import { chartPlugins } from "../lib/chart";
 import { attachmentPlugins } from "../lib/attachment";
 import { codeBlockOptions, codeBlockEditablePlugin } from "../lib/codeblock";
 import { cardTrailingPlugin } from "../lib/cards";
+import { stripEmptyDiagramFences } from "../lib/diagrams";
 import { bindCodeBlockExtras } from "../lib/codefold";
 
 import "@milkdown/kit/prose/view/style/prosemirror.css";
@@ -46,12 +49,66 @@ const emit = defineEmits<{ (e: "change", md: string): void; (e: "ready"): void }
 let rootEl: HTMLDivElement | null = null;
 let lastMd = props.markdown ?? "";
 
+/** 空文档的初始 doc：直接给 JSON 空段落，绕开解析器自动补「默认块」的行为 */
+const EMPTY_DOC = {
+  type: "json" as const,
+  value: { type: "doc", content: [{ type: "paragraph" }] },
+};
+
+/** 空文档提示：样式见 _editor-typography.scss 的 p.is-editor-empty::before */
+const emptyDocPlaceholder = $prose(
+  () =>
+    new Plugin({
+      key: new PluginKey("dd-empty-placeholder"),
+      props: {
+        decorations(state) {
+          if (app.mode !== "edit") return null;
+          const doc = state.doc;
+          if (doc.childCount !== 1) return null;
+          const p = doc.firstChild;
+          if (!p || p.type.name !== "paragraph" || p.content.size > 0) return null;
+          return DecorationSet.create(doc, [
+            Decoration.node(0, p.nodeSize, {
+              class: "is-editor-empty",
+              "data-placeholder": "开始书写…",
+            }),
+          ]);
+        },
+      },
+    })
+);
+
 const { loading, get } = useEditor((root) => {
   rootEl = root;
   const editor = Editor.make().config((ctx) => {
     ctx.set(rootCtx, root);
-    ctx.set(defaultValueCtx, props.markdown);
-    ctx.get(listenerCtx).markdownUpdated((_ctx, md) => {
+    // 先把正文里内容为空的图表围栏剥掉；空正文直接给 JSON 空段落。
+    // 空 Markdown 交给解析器时，doc 的 block+ 会自动补一个「默认块」，而图节点
+    // 注册在 commonmark 之前，默认块恰好是 mermaid_block —— 空文档会凭空长出空图表。
+    const initial = stripEmptyDiagramFences(props.markdown ?? "");
+    ctx.set(defaultValueCtx, initial.trim() ? initial : EMPTY_DOC);
+    // 空 Markdown 里一个块都没有，schema 的 block+ 会自动补一个「默认块」。
+    // 图节点注册在 commonmark 之前，这个默认块恰好是 mermaid_block —— 空文档
+    // 因此会凭空长出一张空图表。建 state 前把它换回空段落，空文档才是真空白。
+    ctx.update(editorStateOptionsCtx, (prev) => (opts) => {
+      const next = prev(opts);
+      const doc = next.doc;
+      if (doc && doc.childCount === 1) {
+        const only = doc.firstChild;
+        const name = only?.type.name;
+        const blank =
+          name === "attachment"
+            ? !String(only?.attrs.id ?? "")
+            : !String(only?.attrs.value ?? "").trim();
+        if (only && blank && (name === "mermaid_block" || name === "chart_block" || name === "attachment")) {
+          next.doc = doc.type.create(null, doc.type.schema.nodes.paragraph.create());
+        }
+      }
+      return next;
+    });
+    ctx.get(listenerCtx).markdownUpdated((_ctx, raw) => {
+      // 编辑器内部事务（清空图表卡等）的中间态可能还是序列化出空围栏，写回前再剥一遍
+      const md = stripEmptyDiagramFences(raw);
       if (md === lastMd) return;
       // 卡片后面补空段落这类结构修正，只会在文末多出空行：不算用户改动，不标脏
       if (md.trimEnd() === lastMd.trimEnd()) {
@@ -76,6 +133,8 @@ const { loading, get } = useEditor((root) => {
 
   // 卡片（公式 / 图 / 附件）后面补空段落：光标才有地方落，接着写不用先右键
   editor.use(cardTrailingPlugin);
+  // 空文档在空段落上显示「开始书写…」提示
+  editor.use(emptyDocPlaceholder);
 
   // 代码块换成 CodeMirror 视图：语法高亮、行号、复制按钮都交给这个节点视图，
   // 仍然读写 commonmark 的 code_block，Markdown 源文件不受影响。
@@ -250,7 +309,28 @@ function bindCodeLanguageInput() {
   rootEl.addEventListener("keydown", onAttachmentKey, true);
   rootEl.addEventListener("keydown", onTabKey, true);
   rootEl.addEventListener("keydown", onCtrlEnterKey, true);
+  rootEl.addEventListener("keydown", onSelectAllKey, true);
   codeLanguageBound = true;
+}
+
+/**
+ * Ctrl/Cmd + A：全选必须包含图表、附件这类原子卡。
+ * 浏览器原生全选只会框住文字，后面的卡片会漏掉，删完就剩一张空图。
+ */
+function onSelectAllKey(e: KeyboardEvent) {
+  if (app.mode !== "edit" || e.isComposing || e.repeat) return;
+  if (e.key.toLowerCase() !== "a" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+  const target = e.target as HTMLElement | null;
+  if (!target?.closest?.(".ProseMirror")) return;
+  // 代码块（CodeMirror）、输入框里的 Ctrl+A 归它们自己管
+  if (target.closest("input, textarea, select, .cm-content, iframe")) return;
+  const view = getView();
+  if (!view || !view.editable) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const { state } = view;
+  view.dispatch(state.tr.setSelection(new AllSelection(state.doc)));
+  view.focus();
 }
 
 /**

@@ -4,13 +4,13 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
-    "build:shot-ui": "vite build --config vite.shot.config.ts && node scripts/build-shot-overlay.mjs",
+    "vite:dev": "vite",
+    "vite:build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "tauri": "tauri",
-    "tauri:dev": "tauri dev --features sqlcipher",
-    "tauri:build": "node scripts/tauri-build-release.mjs",
+    "dev": "tauri dev --features sqlcipher",
+    "build": "tauri build --features sqlcipher",
+    "release": "node scripts/tauri-build-release.mjs",
+    "build:shot-ui": "vite build --config vite.shot.config.ts && node scripts/build-shot-overlay.mjs",
     "app:icon": "pnpm tauri icon ./app-icon.svg && node -e \"const fs=require('node:fs');['android','ios'].forEach(d=>fs.rmSync('src-tauri/icons/'+d,{recursive:true,force:true}))\""
   },
   "dependencies": {

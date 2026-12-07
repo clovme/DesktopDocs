@@ -70,3 +70,16 @@ data: 18, 6, 9`,
 } as const;
 
 export type ChartKind = keyof typeof CHART_TEMPLATES;
+
+/**
+ * 剥掉「内容为空」的图表代码块（```mermaid / ```chart）。
+ * 解析阶段这类块会被直接丢掉；写回正文（markdownUpdated）前再兜一层，
+ * 避免编辑器内部事务的中间态把空围栏漏存到文件里。
+ */
+export function stripEmptyDiagramFences(md: string): string {
+  const cleaned = md.replace(
+    /^```(?:mermaid|chart)[^\n]*\r?\n(?:[ \t]*\r?\n)*```[ \t]*(?=\r?\n|$)/gm,
+    ""
+  );
+  return cleaned.trim() ? cleaned : "";
+}

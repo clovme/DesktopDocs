@@ -23,14 +23,34 @@ export const cardTrailingPlugin = $prose(
       key: new PluginKey("dd-card-trailing"),
       appendTransaction(trs, _oldState, state) {
         if (!trs.some((t) => t.docChanged)) return null;
-        const { doc, schema } = state;
+        const { schema } = state;
         const para = schema.nodes.paragraph;
         if (!para) return null;
+
+        let tr = state.tr;
+
+        // 内容为空的图表卡不该留在正文里：可能是历史数据，也可能是全选删除时
+        // 没被选区覆盖到的空卡。任何一次文档变动都顺手清掉，避免「删空后还剩一张空图」。
+        const blanks: number[] = [];
+        state.doc.descendants((node, pos) => {
+          if (
+            (node.type.name === "mermaid_block" || node.type.name === "chart_block") &&
+            !String(node.attrs.value ?? "").trim()
+          ) {
+            blanks.push(pos);
+          }
+        });
+        for (const pos of blanks.reverse()) {
+          const node = state.doc.nodeAt(pos);
+          if (node) tr = tr.delete(pos, pos + node.nodeSize);
+        }
+
+        const doc = tr.doc;
 
         // 全选删除后可能一个块都不剩：补一个空段落，否则光标没有落脚点，
         // 编辑器看起来也不像「空文档」而像卡住了
         if (doc.childCount === 0) {
-          return state.tr.insert(0, para.create()).setMeta("addToHistory", false);
+          return tr.insert(0, para.create()).setMeta("addToHistory", false);
         }
 
         // 先记下所有要插段落的位置，再从后往前插，位置才不会互相挤
@@ -46,7 +66,6 @@ export const cardTrailingPlugin = $prose(
           if (!next || !next.isTextblock) spots.push(offset);
         }
 
-        let tr = state.tr;
         for (const at of spots.reverse()) tr = tr.insert(at, para.create());
 
         // 文末统一留一行：最后一个块不是「空段落」就补上

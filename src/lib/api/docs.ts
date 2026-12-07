@@ -18,7 +18,7 @@ export async function writeDoc(path: string, content: string): Promise<void> {
 export async function createDoc(dir: string, name: string): Promise<string> {
   if (!isTauri) {
     const p = dir ? `${dir}/${name}` : name;
-    mem.files[p] = `# ${name.replace(/\.md$/, "")}\n\n`;
+    mem.files[p] = "";
     return p;
   }
   return invoke<string>("create_doc", { dir, name });

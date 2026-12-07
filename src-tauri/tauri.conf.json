@@ -5,9 +5,9 @@
   "version": "0.1.0",
   "identifier": "DesktopDocs",
   "build": {
-    "beforeDevCommand": "pnpm dev",
+    "beforeDevCommand": "pnpm vite:dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build && pnpm build:shot-ui",
+    "beforeBuildCommand": "pnpm vite:build && pnpm build:shot-ui",
     "frontendDist": "../dist"
   },
   "app": {
