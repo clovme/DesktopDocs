@@ -8,6 +8,7 @@ import Inspector from "./components/Inspector.vue";
 import CommandPalette from "./components/CommandPalette.vue";
 import ContextMenu from "./components/ContextMenu.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
+import HelpDialog from "./components/HelpDialog.vue";
 import LockView from "./views/LockView.vue";
 import WelcomeView from "./views/WelcomeView.vue";
 import Icon from "./components/Icon.vue";
@@ -23,10 +24,12 @@ import {
   boot,
   copyDocText,
   exportJob,
+  helpOpen,
   importDocs,
   insertAttachmentIntoActiveDoc,
   lockNow,
   newDoc,
+  openHelp,
   openSettings,
   refreshAttachments,
   saveActive,
@@ -178,6 +181,20 @@ function onKey(e: KeyboardEvent) {
   // 锁屏 / 空闲自动锁定 / 首次引导：上面该挡的照挡，但应用自己的快捷键一律不响应。
   // 否则锁着的时候 Ctrl+K 能翻出全部文档标题、Ctrl+, 直接进设置，锁等于没锁。
   if (app.locked || app.view === "lock" || app.view === "welcome") return;
+  // 帮助弹窗开着时只处理 Esc，别让 Ctrl+N 之类在弹窗背后生效
+  if (helpOpen.value) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      openHelp(false);
+    }
+    return;
+  }
+  // 帮助：F1 或 Ctrl+Shift+H（Ctrl+H 已经是查找替换，所以这里必须带 Shift）
+  if (e.key === "F1" || (ctrl && e.shiftKey && k === "h")) {
+    e.preventDefault();
+    openHelp(true);
+    return;
+  }
   if (ctrl && k === "k") {
     e.preventDefault();
     palette.value = !palette.value;
@@ -278,7 +295,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="shell">
     <div v-if="app.settings.bgImage" class="app-bg" aria-hidden="true"></div>
-    <TitleBar @search="palette = true" @open-settings="openSettings" />
+    <TitleBar @search="palette = true" @open-settings="openSettings" @help="openHelp(true)" />
 
     <div class="body">
       <div
@@ -349,6 +366,7 @@ onBeforeUnmount(() => {
     <CommandPalette :open="palette && !app.locked" @close="palette = false" />
     <ContextMenu />
     <ConfirmDialog />
+    <HelpDialog :open="helpOpen" @close="openHelp(false)" />
 
     <div v-if="app.toast" class="toast fade-up">{{ app.toast }}</div>
 

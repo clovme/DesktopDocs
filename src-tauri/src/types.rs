@@ -120,6 +120,9 @@ pub struct Settings {
     /// 附件预览内存上限（MB）：超过的附件解密后落到预览缓存、按需从磁盘读；0 = 不限制
     #[serde(default = "default_preview_memory_mb")]
     pub preview_memory_mb: u32,
+    /// 标题栏是否显示帮助按钮（关掉后可用 F1 / Ctrl+Shift+H 打开）
+    #[serde(default = "default_help_button")]
+    pub help_button: bool,
     /// 数据文件夹位置：documents（用户文档下的 DesktopDocs）/ program（程序目录下的 data）
     pub data_location: String,
     /// 这个数据文件夹是不是一个 git 仓库（关掉就是纯本地）
@@ -191,6 +194,10 @@ fn default_preview_text_ext() -> Vec<String> {
 /// 预览内存上限默认 96MB：超过后改为落盘预览，避免大视频把内存吃满
 fn default_preview_memory_mb() -> u32 {
     96
+}
+
+fn default_help_button() -> bool {
+    true
 }
 
 fn default_preview_code_ext() -> Vec<String> {
@@ -282,6 +289,7 @@ impl Default for Settings {
             preview_text_ext: default_preview_text_ext(),
             preview_code_ext: default_preview_code_ext(),
             preview_memory_mb: default_preview_memory_mb(),
+            help_button: default_help_button(),
             data_location: "documents".into(),
             git_enabled: false,
             git_remote: String::new(),

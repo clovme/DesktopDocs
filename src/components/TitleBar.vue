@@ -5,7 +5,7 @@ import { isTauri } from "../lib/api";
 import { APP_NAME } from "../lib/brand";
 import { app, activeTab, lockNow, revealVault, toggleTheme } from "../lib/store";
 
-const emit = defineEmits<{ (e: "search"): void; (e: "open-settings"): void }>();
+const emit = defineEmits<{ (e: "search"): void; (e: "open-settings"): void; (e: "help"): void }>();
 
 const locked = computed(() => app.view === "lock");
 const firstRun = computed(() => app.view === "welcome");
@@ -106,6 +106,14 @@ async function winCtl(action: "min" | "max" | "close") {
         <Icon name="lock" />
       </button>
       <!-- 锁着的时候不给齿轮：设置里的库路径 / 附件 / 索引都该在锁后面 -->
+      <button
+        v-if="!firstRun && !locked && app.settings.helpButton !== false"
+        class="icon-btn"
+        title="帮助 (F1)"
+        @click="emit('help')"
+      >
+        <Icon name="help" />
+      </button>
       <button v-if="!firstRun && !locked" class="icon-btn" title="设置" @click="emit('open-settings')">
         <Icon name="settings" />
       </button>

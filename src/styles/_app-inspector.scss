@@ -213,10 +213,17 @@
     flex: 1;
   }
 
+  /* 文档行：名字可省略、目录可压缩，档位固定贴右 */
+  .star-list .star-row > .tm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* 文档行右侧的放行档位：只读 / 可拷贝 / 可下载 */
   .perm {
     flex: none;
-    margin-left: 6px;
+    margin-left: auto;
     padding: 0 5px;
     height: 16px;
     line-height: 16px;
@@ -224,6 +231,14 @@
     border: 1px solid var(--line);
     color: var(--text-3);
     font-size: 10px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: 0.12s;
+
+    &:hover {
+      color: var(--text);
+      border-color: var(--text-3);
+    }
 
     &.copy {
       color: var(--brand);
@@ -234,6 +249,23 @@
     &.dl {
       color: var(--brand);
       border-color: var(--brand);
+    }
+  }
+
+  /* 连接行左侧的在线小圆点 */
+  .live-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-top: 8px;
+    border-radius: 50%;
+    background: var(--text-3);
+    opacity: 0.45;
+
+    &.live {
+      background: #3fb950;
+      opacity: 1;
+      box-shadow: 0 0 0 2px color-mix(in srgb, #3fb950 22%, transparent);
     }
   }
 

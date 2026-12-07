@@ -6,11 +6,11 @@
 // 只读设计：外部要的是「拿一份走」，所以 /v1/docs/content 直接把明文 markdown 交给它，
 // 拷贝出去就是对方的副本，改了也不会回流——这里不做双向同步。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -20,6 +20,10 @@ use crate::AppState;
 use crate::util::{config_dir, read_settings, vault_root, with_lib};
 
 static API_PORT: Mutex<Option<u16>> = Mutex::new(None);
+
+/// 「哪些附件可以经接口下载」的缓存：按开放文档的属性指纹失效，最多放 60 秒。
+/// 一篇文档带几十张图时，不用为每张图都把全部开放文档重新解密一遍。
+static ATT_ALLOW: Mutex<Option<(String, HashSet<String>, Instant)>> = Mutex::new(None);
 
 pub fn port() -> Option<u16> {
     API_PORT.lock().ok().and_then(|g| *g)
@@ -211,6 +215,20 @@ fn send_json(s: &mut TcpStream, status: u16, v: Value) {
 /// 网页版的壳子：编译时直接嵌进来，不依赖外部文件
 const VIEWER_HTML: &str = include_str!("../web/viewer.html");
 
+/// 预览页的公式渲染：KaTeX 的 MathML 输出不需要额外字体与 CSS，直接嵌进二进制
+const KATEX_JS: &str = include_str!("../web/katex.min.js");
+
+fn send_katex(s: &mut TcpStream) {
+    let body = KATEX_JS.as_bytes();
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: public, max-age=86400\r\nX-Content-Type-Options: nosniff\r\n\r\n",
+        body.len()
+    );
+    let _ = s.write_all(head.as_bytes());
+    let _ = s.write_all(body);
+    let _ = s.flush();
+}
+
 fn send_html(s: &mut TcpStream) {
     send(
         s,
@@ -220,7 +238,7 @@ fn send_html(s: &mut TcpStream) {
             ("X-Frame-Options", "DENY".to_string()),
             (
                 "Content-Security-Policy",
-                "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'"
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'"
                     .to_string(),
             ),
         ],
@@ -236,6 +254,7 @@ fn fail(s: &mut TcpStream, status: u16, msg: &str) {
 
 fn handle(app: &AppHandle, mut s: TcpStream) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    s.set_write_timeout(Some(Duration::from_secs(10)))?;
     let req = match read_req(&mut s) {
         Some(r) => r,
         None => {
@@ -259,6 +278,11 @@ fn handle(app: &AppHandle, mut s: TcpStream) -> std::io::Result<()> {
     let early = req.path.trim_end_matches('/').to_string();
     if early.is_empty() || early == "/index.html" {
         send_html(&mut s);
+        return Ok(());
+    }
+    // 公式渲染脚本：静态资源，不含数据，同样不要求令牌
+    if early == "/assets/katex.min.js" {
+        send_katex(&mut s);
         return Ok(());
     }
 
@@ -323,14 +347,20 @@ fn handle(app: &AppHandle, mut s: TcpStream) -> std::io::Result<()> {
             let r = with_lib(app, &state, |l| {
                 let mut out = Vec::new();
                 for d in l.docs().into_iter().filter(|d| d.api != 0) {
-                    let body = l.doc_content(&d.path).unwrap_or_default();
+                    // 老库可能还没算过指纹：只有这种少数情况才解密一次
+                    let hash = if d.hash.is_empty() {
+                        hash_of(&l.doc_content(&d.path).unwrap_or_default())
+                    } else {
+                        short_hash(&d.hash)
+                    };
                     out.push(json!({
                         "path": d.path,
                         "name": d.name,
                         "folder": d.folder,
                         "updated": d.mtime,
                         "size": d.size,
-                        "hash": hash_of(&body),
+                        // 保存时已经算好的内容指纹：列文档时不再为每篇解密一次
+                        "hash": hash,
                         "tags": parse_tags(&d.tags),
                         // 只能看属性 / 可以拷正文 / 还可以下载原文件与附件
                         "copy": d.api_copy != 0,
@@ -357,7 +387,7 @@ fn handle(app: &AppHandle, mut s: TcpStream) -> std::io::Result<()> {
                 let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("doc.md").to_string();
                 let disp = format!(
                     "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-                    ascii_name(&name),
+                    doc_download_name(&name),
                     url_encode(&name)
                 );
                 send(
@@ -518,27 +548,73 @@ fn attachment_bytes(
     state: &tauri::State<AppState>,
     id: &str,
 ) -> Result<Option<(String, Vec<u8>, String)>, String> {
+    // 先看这张图是否属于某篇「可下载」的开放文档
+    if !allowed_attachment_ids(app, state)?.contains(id) {
+        return Ok(None);
+    }
     let root = vault_root(app, state)?;
     let hit = with_lib(app, state, |l| {
-        let att = l.attachment_by_id(id);
-        let allowed = match att.as_ref() {
-            None => false,
-            Some(a) => l
-                .docs()
-                .into_iter()
-                .filter(|d| d.api != 0 && d.api_copy != 0 && d.api_download != 0)
-                .any(|d| l.doc_content(&d.path).map(|c| crate::db::Library::refers_to(&c, a)).unwrap_or(false)),
+        let att = match l.attachment_by_id(id) {
+            Some(a) => a,
+            None => return Ok(None),
         };
-        if !allowed {
-            return Ok(None);
-        }
         let bytes = l.attachment_bytes(&root, id);
-        Ok(bytes.map(|b| {
-            let a = att.unwrap();
-            (a.mime.clone(), b, a.name.clone())
-        }))
+        Ok(bytes.map(|b| (att.mime.clone(), b, att.name.clone())))
     })?;
     Ok(hit)
+}
+
+/// 允许经接口下载的附件 id 集合。
+/// 指纹只读 docs 行（路径 / 更新时间 / 开放级别），文档一改或权限一变就重算；
+/// 同一份指纹最多缓存 60 秒，避免一篇文档几十张图时反复解密全部开放文档。
+fn allowed_attachment_ids(
+    app: &AppHandle,
+    state: &tauri::State<AppState>,
+) -> Result<HashSet<String>, String> {
+    let key = with_lib(app, state, |l| {
+        let mut key = String::new();
+        for d in l.docs().into_iter().filter(|d| d.api != 0) {
+            key.push_str(&format!(
+                "{}|{}|{}|{};",
+                d.path, d.mtime, d.api_copy, d.api_download
+            ));
+        }
+        Ok(key)
+    })?;
+    if let Ok(g) = ATT_ALLOW.lock() {
+        if let Some((k, ids, at)) = g.as_ref() {
+            if *k == key && at.elapsed() < Duration::from_secs(60) {
+                return Ok(ids.clone());
+            }
+        }
+    }
+    let ids = with_lib(app, state, |l| {
+        let atts = l.attachments();
+        let mut ids = HashSet::new();
+        for d in l
+            .docs()
+            .into_iter()
+            .filter(|d| d.api != 0 && d.api_copy != 0 && d.api_download != 0)
+        {
+            let Some(body) = l.doc_content(&d.path) else {
+                continue;
+            };
+            for a in &atts {
+                if crate::db::Library::refers_to(&body, a) {
+                    ids.insert(a.id.clone());
+                }
+            }
+        }
+        Ok(ids)
+    })?;
+    if let Ok(mut g) = ATT_ALLOW.lock() {
+        *g = Some((key, ids.clone(), Instant::now()));
+    }
+    Ok(ids)
+}
+
+fn short_hash(full: &str) -> String {
+    full.chars().take(16).collect()
 }
 
 /* ------------------------------- 小工具 ------------------------------- */
@@ -565,11 +641,23 @@ fn title_of(name: &str) -> String {
 }
 
 fn ascii_name(name: &str) -> String {
-    let mut out: String = name
+    let out: String = name
         .chars()
         .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '_' })
         .collect();
-    if !out.to_lowercase().ends_with(".md") {
+    let out = out.trim().to_string();
+    if out.is_empty() {
+        "download".to_string()
+    } else {
+        out
+    }
+}
+
+/// 文档另存名：补 .md；附件下载不能用这个，否则图片会变成 xxx.png.md
+fn doc_download_name(name: &str) -> String {
+    let mut out = ascii_name(name);
+    let lower = out.to_lowercase();
+    if !lower.ends_with(".md") && !lower.ends_with(".markdown") {
         out.push_str(".md");
     }
     out
@@ -587,6 +675,31 @@ fn url_encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachment_download_keeps_own_extension() {
+        assert_eq!(ascii_name("photo.png"), "photo.png");
+        assert_eq!(ascii_name("report-v2.pdf"), "report-v2.pdf");
+        // 空白名也要有个能保存的文件名
+        assert_eq!(ascii_name("  "), "download");
+    }
+
+    #[test]
+    fn doc_download_appends_markdown_ext() {
+        assert_eq!(doc_download_name("note"), "note.md");
+        assert_eq!(doc_download_name("note.markdown"), "note.markdown");
+    }
+
+    #[test]
+    fn short_hash_is_16_chars() {
+        assert_eq!(short_hash("0123456789abcdef0123").len(), 16);
+        assert_eq!(short_hash(""), "");
+    }
 }
 
 // 触发重编译：viewer.html 内嵌内容

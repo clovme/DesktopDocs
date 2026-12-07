@@ -198,7 +198,7 @@ impl Library {
     pub fn docs(&self) -> Vec<DocRow> {
         let mut st = match self
             .conn
-            .prepare("SELECT path, folder, name, updated, size, coalesce(tags, ''), coalesce(starred, 0), coalesce(opens, 0), coalesce(api, 0), coalesce(api_copy, 1), coalesce(api_download, 1) FROM docs")
+            .prepare("SELECT path, folder, name, updated, size, coalesce(tags, ''), coalesce(starred, 0), coalesce(opens, 0), coalesce(api, 0), coalesce(api_copy, 1), coalesce(api_download, 1), coalesce(hash, '') FROM docs")
         {
             Ok(s) => s,
             Err(_) => return vec![],
@@ -216,6 +216,7 @@ impl Library {
                 api: r.get(8)?,
                 api_copy: r.get(9)?,
                 api_download: r.get(10)?,
+                hash: r.get(11)?,
             })
         });
         match rows {
@@ -406,7 +407,7 @@ impl Library {
              FROM api_clients WHERE token = ?1",
             )
             .ok()?;
-        let row: ApiClientRow = st
+        let mut row: ApiClientRow = st
             .query_row(params![token], |r| {
                 Ok(ApiClientRow {
                     id: r.get(0)?,
@@ -420,17 +421,30 @@ impl Library {
             })
             .ok()?;
         drop(st);
-        // 名字还停在默认值时，跟着主机名走；用户改过就不再覆盖
-        let rename = if row.host.is_empty() && !host.is_empty() && row.name == "未命名连接" {
-            Some(host.to_string())
+        let host_new = if host.is_empty() {
+            row.host.clone()
         } else {
-            None
+            host.to_string()
         };
-        let _ = self.conn.execute(
-            "UPDATE api_clients SET host = ?2, last_seen = ?3, name = coalesce(?4, name) WHERE id = ?1",
-            params![row.id, host, now, rename],
-        );
-        self.api_clients().into_iter().find(|c| c.id == row.id)
+        // 名字还停在默认值时，跟着主机名走；用户改过就不再覆盖
+        let name = if row.host.is_empty() && !host_new.is_empty() && row.name == "未命名连接" {
+            host_new.clone()
+        } else {
+            row.name.clone()
+        };
+        // 每次请求都写库没必要：同一连接 60 秒最多更新一次 last_seen；
+        // 主机名 / 名字变了才立刻落一次。
+        let stale = row.last_seen == 0 || now - row.last_seen >= 60;
+        if stale || row.host != host_new || row.name != name {
+            let _ = self.conn.execute(
+                "UPDATE api_clients SET host = ?2, last_seen = ?3, name = ?4 WHERE id = ?1",
+                params![row.id, host_new, now, name],
+            );
+            row.last_seen = now;
+        }
+        row.host = host_new;
+        row.name = name;
+        Some(row)
     }
 
     /// 保存正文（保留 created）：元信息进库，正文加密落盘
@@ -761,8 +775,24 @@ impl Library {
         }
     }
 
-    pub fn delete_folder(&self, path: &str) {
-        let prefix = format!("{path}/");
+    /// 旧版「打开使用文档」误把文件名当成目录，留下一个空的
+    /// `使用文档/使用文档.md` 文件夹；只在它确实为空时清掉，避免误伤。
+    pub(super) fn cleanup_bogus_welcome_folder(&self) {
+        let bogus = "使用文档/使用文档.md";
+        let prefix = format!("{bogus}/");
+        // 同名的文档本身不算「里面还有东西」，只看它下面是否真有子文档 / 子目录
+        let has_child_docs = self.doc_paths_under(bogus).iter().any(|p| p.starts_with(&prefix));
+        let has_child_folders = self.folders().iter().any(|f| f.starts_with(&prefix));
+        let exists = self.folders().iter().any(|f| f == bogus);
+        if exists && !has_child_docs && !has_child_folders {
+            let _ = self
+                .conn
+                .execute("DELETE FROM folders WHERE path = ?1", params![bogus]);
+            self.prune_empty_dirs(bogus);
+        }
+    }
+
+    pub fn delete_folder(&self, path: &str) {        let prefix = format!("{path}/");
         let ids: Vec<String> = self
             .docs()
             .into_iter()

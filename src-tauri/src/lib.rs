@@ -159,6 +159,21 @@ pub fn run() {
                 .and_then(|v| v.to_str().ok())
                 .map(ToString::to_string);
             let method = req.method().clone();
+            // 超过「预览内存上限」的大附件：解密到预览缓存，之后从磁盘按 Range 读
+            let limit = crate::util::preview_memory_limit(ctx.app_handle());
+            if let Some((_, size, _)) = crate::util::attachment_meta(&state, &id) {
+                if size > limit {
+                    if let Some((mime, file)) = crate::util::materialize_preview(&state, &id) {
+                        return crate::util::media_response_from_file(
+                            &mime,
+                            &file,
+                            &method,
+                            range_header.as_deref(),
+                        );
+                    }
+                    // 落盘失败就退回内存预览，不至于直接 404
+                }
+            }
             // 先看缓存：同一段视频拖动进度会连续发很多 Range 请求，
             // 每次都重新读密文 + AES 解密整份，31MB 的文件会明显卡首帧。
             let cached = state
@@ -581,6 +596,7 @@ pub fn run() {
             commands::vault::open_vault,
             commands::vault::scan_tree,
             commands::docs::read_doc,
+            commands::docs::ensure_welcome_doc,
             commands::docs::search_docs,
             commands::docs::search_index_status,
             commands::docs::set_search_index_enabled,

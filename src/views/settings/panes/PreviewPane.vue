@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive } from "vue";
+import { computed, reactive } from "vue";
 import Icon from "../../../components/Icon.vue";
 import { app, toast } from "../../../lib/store";
 import { saveSettings } from "../../../lib/api";
@@ -44,6 +44,19 @@ const PREVIEW_GROUPS: {
     placeholder: "css、js、vue",
   },
 ];
+
+const previewMemoryMb = computed({
+  get: () => app.settings.previewMemoryMb ?? 96,
+  set: async (v: number) => {
+    app.settings.previewMemoryMb = Number(v);
+    await saveSettings(app.settings);
+    toast(
+      Number(v) === 0
+        ? "所有附件都整份解密到内存"
+        : `超过 ${v}MB 的附件改为落盘预览`
+    );
+  },
+});
 
 const previewDrafts = reactive<Record<PreviewGroup, string>>({
   audio: "",
@@ -141,6 +154,36 @@ function renderExtLabel(f: RenderFormat) {
     <p>按扩展名决定附件卡片用哪种预览方式。音频、视频、纯文本、代码文本可以调整；HTML、PDF、Word 等依赖内置渲染器的格式固定处理。</p>
   </div>
   <div class="stack">
+    <div class="set-card">
+      <div class="t">
+        <b>预览内存上限</b>
+        <span class="tag">{{ previewMemoryMb === 0 ? "全部内存" : `超过 ${previewMemoryMb}MB 落盘` }}</span>
+      </div>
+      <div class="bd">
+        <div class="set-row">
+          <div class="txt">
+            <b>单个附件超过多少就不整份放内存</b>
+            <span>
+              不超过的整份解密到内存，切换、拖进度都快；超过的落到
+              <code>%LOCALAPPDATA%\DesktopDocs\preview</code>，按需从磁盘读，锁定 / 退出 / 启动自动清。
+              0 = 不限制。
+            </span>
+          </div>
+          <div class="ctl">
+            <select class="select" v-model.number="previewMemoryMb">
+              <option :value="32">32 MB</option>
+              <option :value="64">64 MB</option>
+              <option :value="96">96 MB</option>
+              <option :value="128">128 MB</option>
+              <option :value="256">256 MB</option>
+              <option :value="512">512 MB</option>
+              <option :value="0">不限制</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="set-card">
       <div class="t">
         <b>可配置类型</b>

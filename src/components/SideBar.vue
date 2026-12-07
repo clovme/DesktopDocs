@@ -670,6 +670,33 @@ function permOf(d: TreeNode) {
   return "dl";
 }
 
+/** 接口文档行只显示父目录名，完整路径放 title，侧栏太窄放不下整条 */
+function folderTail(path: string) {
+  const parts = path.split("/").slice(0, -1);
+  return parts.length ? parts[parts.length - 1] : "顶层";
+}
+function folderFull(path: string) {
+  const parts = path.split("/").slice(0, -1);
+  return parts.length ? parts.join(" / ") : "顶层";
+}
+
+/** 点放行档位按「只读 → 可拷贝 → 可下载 → 只读」转一圈 */
+async function cyclePerm(d: TreeNode) {
+  if (!d.apiCopy) {
+    await toggleDocApiCopy(d.path, true);
+  } else if (!d.apiDownload) {
+    await toggleDocApiDownload(d.path, true);
+  } else {
+    await toggleDocApiDownload(d.path, false);
+    await toggleDocApiCopy(d.path, false);
+  }
+}
+
+/** 最近 5 分钟有请求就当在线 */
+function isLive(c: ApiClient) {
+  return !!c.lastSeen && Date.now() / 1000 - c.lastSeen < 300;
+}
+
 // 在设置里把接口关掉时，如果正停在接口视图，顺手退回目录树
 watch(apiOn, (on) => {
   if (!on) apiOnly.value = false;
@@ -992,8 +1019,13 @@ function fmtSeen(t: number) {
           >
             <Icon name="api" size="sm" class="star-mark" />
             <span class="nm">{{ d.name.replace(/\.md$/i, "") }}</span>
-            <span class="tm">· {{ d.path.split("/").slice(0, -1).join(" / ") || "顶层" }}</span>
-            <span class="perm" :class="permOf(d)">{{ permText(d) }}</span>
+            <span class="tm" :title="'目录：' + folderFull(d.path)">· {{ folderTail(d.path) }}</span>
+            <span
+              class="perm"
+              :class="permOf(d)"
+              title="点击切换放行级别：只读 → 可拷贝 → 可下载"
+              @click.stop="cyclePerm(d)"
+            >{{ permText(d) }}</span>
           </div>
           <div v-if="!apiDocs.length" class="tree-empty">
             还没有开放给 API 的文档。在左侧树里右键一篇文档，选「开放接口调用」，它就会出现在这里。
@@ -1003,6 +1035,11 @@ function fmtSeen(t: number) {
         <div v-else class="star-list">
           <div v-for="c in clients" :key="c.id" class="star-row api-row">
             <Icon name="api" size="sm" class="star-mark" />
+            <span
+              class="live-dot"
+              :class="{ live: isLive(c) }"
+              :title="isLive(c) ? '最近 5 分钟有请求' : '最近没有请求'"
+            ></span>
             <div class="api-meta">
               <input
                 v-if="editingClient === c.id"

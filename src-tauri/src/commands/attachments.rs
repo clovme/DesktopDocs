@@ -29,6 +29,15 @@ pub(crate) async fn prepare_attachment(app: AppHandle, path: String) -> Result<(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let id = attachment_id_of(&path);
+        // 超过内存上限的大附件先解密到预览缓存，协议层后面从磁盘按需读
+        let limit = crate::util::preview_memory_limit(&app);
+        let big = crate::util::attachment_meta(&state, &id)
+            .map(|(_, size, _)| size > limit)
+            .unwrap_or(false);
+        if big && crate::util::materialize_preview(&state, &id).is_some() {
+            return Ok(());
+        }
+        // 落盘失败或没超过上限：退回内存预览
         load_attachment_cached(&state, &id)
             .map(|_| ())
             .ok_or_else(|| "附件不存在或解不开".to_string())
@@ -313,7 +322,7 @@ pub(crate) async fn open_attachment(app: AppHandle, path: String) -> Result<(), 
             let state = app.state::<AppState>();
             let root = vault_root(&app, &state)?;
             let key = attachment_id_of(&path);
-            let (name, data) = with_lib(&app, &state, |l| {
+            let (id, name, data) = with_lib(&app, &state, |l| {
                 let id = if l.attachment_by_id(&key).is_some() {
                     key.clone()
                 } else {
@@ -327,14 +336,16 @@ pub(crate) async fn open_attachment(app: AppHandle, path: String) -> Result<(), 
                 let data = l
                     .attachment_bytes(&root, &id)
                     .ok_or_else(|| "附件文件缺失".to_string())?;
-                Ok((row.name, data))
+                Ok((id, row.name, data))
             })?;
             emit_transfer(&app, "open", "写入临时文件", 0, 1, &name);
 
             let cache = crate::util::preview_cache_dir();
+            crate::util::prune_preview_cache(std::time::Duration::from_secs(24 * 3600));
             fs::create_dir_all(&cache).map_err(|e| format!("创建缓存目录失败：{e}"))?;
-            let abs = cache.join(&name);
-            fs::write(&abs, data).map_err(|e| format!("写入缓存失败：{e}"))?;
+            // 磁盘上只留 id + 扩展名，不暴露“借款合同.pdf”这种原始文件名
+            let abs = cache.join(crate::util::preview_file_name(&id, &name));
+            docfile::write_atomic(&abs, &data).map_err(|e| format!("写入缓存失败：{e}"))?;
 
             #[cfg(target_os = "windows")]
             {

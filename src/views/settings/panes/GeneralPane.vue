@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import Icon from "../../../components/Icon.vue";
-import { app, lockNow, toast } from "../../../lib/store";
+import { app, lockNow, openHelp, toast } from "../../../lib/store";
 import {
   attachmentCacheClear,
   attachmentCacheInfo,
@@ -24,6 +24,16 @@ const autoLock = computed({
   set: async (v) => {
     app.settings.autoLockMinutes = Number(v);
     await saveSettings(app.settings);
+  },
+});
+
+/** 标题栏的帮助按钮显示开关；关掉后 F1 / Ctrl+Shift+H 仍然可用 */
+const helpButton = computed({
+  get: () => app.settings.helpButton !== false,
+  set: async (v: boolean) => {
+    app.settings.helpButton = v;
+    await saveSettings(app.settings);
+    toast(v ? "标题栏会显示帮助按钮" : "已隐藏帮助按钮，按 F1 仍可打开帮助");
   },
 });
 
@@ -479,6 +489,33 @@ onBeforeUnmount(() => {
 
     <div class="set-card">
       <div class="t">
+        <b>帮助</b>
+        <span class="tag">{{ helpButton ? "标题栏显示中" : "已隐藏按钮" }}</span>
+      </div>
+      <div class="bd">
+        <div class="set-row">
+          <div class="txt">
+            <b>标题栏显示帮助按钮</b>
+            <span>关掉后标题栏不再出现问号按钮，但随时可以按 <span class="kbd">F1</span> 或 <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">H</span> 打开帮助。</span>
+          </div>
+          <div class="ctl">
+            <button class="switch" :class="{ on: helpButton }" @click="helpButton = !helpButton"></button>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="txt">
+            <b>使用手册</b>
+            <span>快速开始、编辑与插入、附件预览、加密与恢复密钥、备份恢复、截图和快捷键都在里面；也能从里面补回内置的「使用文档」。</span>
+          </div>
+          <div class="ctl">
+            <button class="btn" @click="openHelp(true)"><Icon name="help" size="sm" />打开帮助</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="t">
         <b>语音缓存</b>
         <span class="tag">{{ ttsCacheFiles }} 个文件 · {{ ttsCacheLabel }}</span>
       </div>
@@ -522,7 +559,7 @@ onBeforeUnmount(() => {
         <div class="set-row">
           <div class="txt">
             <b>临时解密文件</b>
-            <span>用系统程序打开附件时会先解密到本机临时目录；锁定、退出或下次启动都会自动清空，也可以现在手动清理。</span>
+            <span>用系统程序打开附件时会先解密到本机临时目录；超过预览内存上限的大附件也会落在这里。锁定、退出或下次启动都会自动清空，也可以现在手动清理。</span>
           </div>
           <div class="ctl">
             <span class="chip">{{ previewLabel }} / {{ previewFiles }} 个文件</span>

@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- 公式渲染：本地内嵌的 KaTeX（MathML 输出，不依赖外部字体） -->
+<script src="/assets/katex.min.js"></script>
 <title>文档笔记 · Web 查看</title>
 <style>
   :root {
@@ -18,6 +20,8 @@
     --danger: #d93b3b;
     --mono: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
     --r: 10px;
+    --sb: rgba(139, 144, 154, 0.32);
+    --sb-hover: rgba(139, 144, 154, 0.56);
     --shadow: 0 1px 2px rgba(20, 26, 40, 0.05), 0 8px 24px rgba(20, 26, 40, 0.06);
   }
   @media (prefers-color-scheme: dark) {
@@ -31,9 +35,23 @@
       --line: #31353c;
       --brand: #7aa2ff;
       --brand-soft: #26324a;
+      --sb: rgba(125, 131, 141, 0.36);
+      --sb-hover: rgba(125, 131, 141, 0.6);
     }
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--sb) transparent; }
+  /* 滚动条：细、低对比，悬停才明显；横向公式块也走这套 */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--sb);
+    border: 3px solid transparent;
+    border-radius: 10px;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--sb-hover); border: 3px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  ::-webkit-scrollbar-corner { background: transparent; }
   html, body { height: 100%; margin: 0; }
   body {
     background: var(--bg);
@@ -143,15 +161,23 @@
   .tab.on { background: var(--brand-soft); color: var(--brand); }
   .tools { margin-left: auto; display: flex; gap: 6px; }
   .btn {
-    display: inline-flex; align-items: center; gap: 5px;
-    height: 28px; padding: 0 11px; border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 30px; padding: 0 12px; border-radius: 8px;
     border: 1px solid var(--line); background: var(--panel); color: var(--text-2);
-    font-size: 12px; cursor: pointer; white-space: nowrap;
+    font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    transition: 0.14s ease;
   }
-  .btn:hover { border-color: var(--brand); color: var(--brand); }
-  .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
-  .btn.primary:hover { filter: brightness(1.06); color: #fff; }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn:hover { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary {
+    background: var(--brand); border-color: transparent; color: #fff;
+    box-shadow: 0 1px 2px rgba(20, 26, 40, 0.08), 0 6px 14px color-mix(in srgb, var(--brand) 24%, transparent);
+  }
+  .btn.primary:hover {
+    filter: brightness(1.05); color: #fff;
+    box-shadow: 0 2px 4px rgba(20, 26, 40, 0.1), 0 8px 20px color-mix(in srgb, var(--brand) 32%, transparent);
+  }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
   .btn svg { width: 13px; height: 13px; }
 
   /* 正文 */
@@ -212,6 +238,35 @@
   }
   .att:hover { border-color: var(--brand); color: var(--brand); }
 
+  /* 公式块 */
+  .math-block { margin: 16px 0; text-align: center; overflow-x: auto; padding-bottom: 8px; }
+  .paper .katex { font-size: 1.02em; }
+
+  /* 附件预览浮层 */
+  .pv-mask {
+    position: fixed; inset: 0; z-index: 80;
+    display: flex; align-items: center; justify-content: center;
+    padding: 26px; background: rgba(10, 14, 22, 0.55);
+  }
+  .pv-card {
+    display: flex; flex-direction: column;
+    width: min(920px, 100%); height: min(78vh, 760px);
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; box-shadow: var(--shadow); overflow: hidden;
+  }
+  .pv-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .pv-head .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+  .pv-head .meta { color: var(--text-3); font-size: 11px; white-space: nowrap; }
+  .pv-body { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: center; justify-content: center; background: var(--bg); }
+  .pv-body img, .pv-body video { max-width: 100%; max-height: 100%; display: block; }
+  .pv-body iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+  .pv-body audio { width: min(560px, 90%); }
+  .pv-body pre {
+    width: 100%; height: 100%; margin: 0; padding: 16px 18px; overflow: auto;
+    color: var(--text); font: 12px/1.7 var(--mono); white-space: pre-wrap; word-break: break-word;
+  }
+  .pv-unsupported { padding: 30px; text-align: center; color: var(--text-3); font-size: 12px; line-height: 1.8; }
+
   /* 接口文档页 */
   .apidoc { flex: 1; overflow-y: auto; padding: 26px 34px 60px; }
   .card {
@@ -250,13 +305,14 @@
   /* 令牌闸门 */
   .gate {
     position: fixed; inset: 0; background: rgba(18, 22, 30, 0.42);
+    backdrop-filter: blur(3px);
     display: grid; place-items: center; z-index: 20;
   }
   /* hidden 属性会被 display:grid 盖掉，必须显式关掉 */
   .gate[hidden] { display: none; }
   .gate .box {
     width: 420px; background: var(--panel); border-radius: 14px;
-    padding: 22px 24px; box-shadow: 0 18px 50px rgba(10, 14, 20, 0.28);
+    padding: 22px 24px 20px; box-shadow: 0 18px 50px rgba(10, 14, 20, 0.28);
   }
   .gate h2 { font-size: 15px; margin: 0 0 6px; }
   .gate p { color: var(--text-3); font-size: 12px; line-height: 1.7; margin: 0 0 14px; }
@@ -264,9 +320,14 @@
     width: 100%; height: 34px; padding: 0 11px; margin-bottom: 10px;
     border: 1px solid var(--line); border-radius: 8px;
     background: var(--panel-2); color: var(--text); font-family: var(--mono); font-size: 12px; outline: none;
+    transition: 0.14s ease;
   }
-  .gate input:focus { border-color: var(--brand); background: var(--panel); }
-  .gate .row { display: flex; gap: 8px; }
+  .gate input:focus {
+    border-color: var(--brand); background: var(--panel);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent);
+  }
+  .gate .row { display: flex; gap: 8px; justify-content: flex-end; }
+  .gate .btn.primary { height: 34px; padding: 0 20px; border-radius: 9px; font-weight: 600; letter-spacing: 0.02em; }
   .gate .msg { color: var(--danger); font-size: 11.5px; min-height: 16px; margin-bottom: 6px; }
 
   .toast {
@@ -320,7 +381,13 @@
       <input id="tokenIn" placeholder="ddkey_..." autocomplete="off" spellcheck="false" />
       <div class="msg" id="gateMsg"></div>
       <div class="row">
-        <button class="btn primary" id="tokenOk" style="flex:1">连接</button>
+        <button class="btn primary" id="tokenOk">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M10 13.5a4 4 0 0 0 5.7.1l2.6-2.6a4 4 0 1 0-5.7-5.7l-1.2 1.2" />
+            <path d="M14 10.5a4 4 0 0 0-5.7-.1l-2.6 2.6a4 4 0 1 0 5.7 5.7l1.2-1.2" />
+          </svg>
+          连接
+        </button>
       </div>
     </div>
   </div>
@@ -447,9 +514,49 @@
 
   /* ---------- 简易 Markdown 渲染 ---------- */
 
+  /** 用 KaTeX 把一段 TeX 渲染成 MathML；失败或脚本缺失时返回 null，原样保留 */
+  function mathHtml(tex, display) {
+    if (typeof katex === "undefined") return null;
+    try {
+      return katex.renderToString(tex, {
+        displayMode: !!display,
+        output: "mathml",
+        throwOnError: false,
+        strict: false,
+      });
+    } catch (e) {
+      return null;
+    }
+  }
+
   function inline(t) {
-    var s = esc(t);
-    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    // 先把行内代码保护起来，公式不能出现在 code 里被误渲染
+    var codes = [];
+    var texs = [];
+    var raw = String(t).replace(/`([^`]+)`/g, function (m, code) {
+      codes.push(code);
+      return "\u0001C" + (codes.length - 1) + "\u0001";
+    });
+    // $$...$$ / $...$：先占位，等 HTML 转义和粗斜体处理完再放回渲染结果
+    raw = raw
+      .replace(/\$\$([^$]+)\$\$/g, function (m, tex) {
+        var html = mathHtml(tex, true);
+        if (html === null) return m;
+        texs.push(html);
+        return "\u0000M" + (texs.length - 1) + "\u0000";
+      })
+      .replace(/\$([^$\n]+)\$/g, function (m, tex) {
+        // 只把「像公式」的内容当公式，避免把 $5 这种金额也吃掉
+        if (!/[\\^_{}=+\-*/a-zA-Z]/.test(tex)) return m;
+        var html = mathHtml(tex, false);
+        if (html === null) return m;
+        texs.push(html);
+        return "\u0000M" + (texs.length - 1) + "\u0000";
+      });
+    var s = esc(raw);
+    s = s.replace(/\u0001C(\d+)\u0001/g, function (m, n) {
+      return "<code>" + esc(codes[+n]) + "</code>";
+    });
     s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, function (m, alt, src) {
       return '<img alt="' + alt + '" data-src="' + src + '">';
     });
@@ -459,6 +566,9 @@
     s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
     s = s.replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    s = s.replace(/\u0000M(\d+)\u0000/g, function (m, n) {
+      return texs[+n] || m;
+    });
     return s;
   }
 
@@ -484,6 +594,31 @@
         while (i < lines.length && !/^\s*```/.test(lines[i])) { codeLines.push(lines[i]); i++; }
         i++;
         out.push("<pre><code>" + esc(codeLines.join("\n")) + "</code></pre>");
+        continue;
+      }
+
+      // 独立公式块：$$ ... $$（可跨行）
+      if (/^\$\$/.test(line)) {
+        closeList();
+        var texLines = [];
+        var rest = line.slice(2);
+        var closeAt = rest.indexOf("$$");
+        if (closeAt >= 0) {
+          texLines.push(rest.slice(0, closeAt));
+          i++;
+        } else {
+          if (rest) texLines.push(rest);
+          i++;
+          while (i < lines.length && lines[i].indexOf("$$") < 0) { texLines.push(lines[i]); i++; }
+          if (i < lines.length) {
+            var tail = lines[i];
+            texLines.push(tail.slice(0, tail.indexOf("$$")));
+            i++;
+          }
+        }
+        var tex = texLines.join("\n").trim();
+        var mh = mathHtml(tex, true);
+        out.push(mh ? '<div class="math-block">' + mh + "</div>" : "<pre><code>" + esc(tex) + "</code></pre>");
         continue;
       }
 
@@ -656,15 +791,115 @@
       b.className = "att";
       b.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3.5v11M8 10.5l4 4 4-4M4.5 19.5h15"/></svg>' +
         esc(a.name) + " · " + fmtSize(a.size);
+      b.title = "预览";
       b.addEventListener("click", function () {
         apiBlob("/v1/attachments/" + encodeURIComponent(a.id)).then(function (blob) {
-          saveBlob(blob, a.name);
-          toast("已下载 " + a.name);
+          showAttachmentPreview(a, blob);
         }).catch(function (e) { toast("附件取不到：" + e.message); });
       });
       box.appendChild(b);
     });
     return box;
+  }
+
+  /* ---------- 附件预览浮层 ---------- */
+
+  var PV = null; // { url, onKey }
+
+  function closePreview() {
+    if (PV) {
+      if (PV.url) URL.revokeObjectURL(PV.url);
+      document.removeEventListener("keydown", PV.onKey);
+      PV = null;
+    }
+    var m = document.getElementById("pvMask");
+    if (m) m.remove();
+  }
+
+  function showAttachmentPreview(a, blob) {
+    closePreview();
+    var url = URL.createObjectURL(blob);
+    var mime = String(a.mime || "").toLowerCase();
+    var name = String(a.name || "").toLowerCase();
+    var textLike = /^text\//.test(mime) ||
+      /(json|xml|javascript|markdown|x-yaml|x-sh)/.test(mime) ||
+      /\.(md|markdown|txt|json|csv|tsv|log|js|ts|jsx|tsx|css|html?|xml|ya?ml|rs|py|go|java|c|cc|cpp|h|sh|ps1|toml|ini)$/.test(name);
+
+    var body = document.createElement("div");
+    body.className = "pv-body";
+
+    if (/^image\//.test(mime)) {
+      var im = document.createElement("img");
+      im.src = url;
+      im.alt = a.name;
+      body.appendChild(im);
+    } else if (/^video\//.test(mime)) {
+      var v = document.createElement("video");
+      v.src = url;
+      v.controls = true;
+      v.autoplay = true;
+      body.appendChild(v);
+    } else if (/^audio\//.test(mime)) {
+      var au = document.createElement("audio");
+      au.src = url;
+      au.controls = true;
+      au.autoplay = true;
+      body.appendChild(au);
+    } else if (mime === "application/pdf" || /\.pdf$/.test(name)) {
+      var fr = document.createElement("iframe");
+      fr.src = url;
+      fr.title = a.name;
+      body.appendChild(fr);
+    } else if (textLike && blob.size <= 2 * 1024 * 1024) {
+      blob.text().then(function (t) {
+        var pre = document.createElement("pre");
+        pre.textContent = t;
+        body.appendChild(pre);
+      });
+    } else {
+      body.innerHTML = '<div class="pv-unsupported">这个格式没有内置预览。<br>可以下载后用系统程序打开。</div>';
+    }
+
+    var mask = document.createElement("div");
+    mask.className = "pv-mask";
+    mask.id = "pvMask";
+    mask.addEventListener("click", function (e) {
+      if (e.target === mask) closePreview();
+    });
+
+    var card = document.createElement("div");
+    card.className = "pv-card";
+
+    var head = document.createElement("div");
+    head.className = "pv-head";
+    head.innerHTML = '<span class="nm">' + esc(a.name) + '</span>' +
+      '<span class="meta">' + esc(a.mime || "未知类型") + " · " + fmtSize(a.size) + "</span>";
+
+    var dl = document.createElement("button");
+    dl.className = "ghost";
+    dl.textContent = "下载";
+    dl.addEventListener("click", function () {
+      saveBlob(blob, a.name);
+      toast("已下载 " + a.name);
+    });
+
+    var x = document.createElement("button");
+    x.className = "ghost";
+    x.textContent = "关闭";
+    x.addEventListener("click", closePreview);
+
+    head.appendChild(dl);
+    head.appendChild(x);
+    card.appendChild(head);
+    card.appendChild(body);
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+
+    var onKey = function (e) {
+      if (e.key === "Escape") closePreview();
+    };
+    document.addEventListener("keydown", onKey);
+    PV = { url: url, onKey: onKey };
   }
 
   function fmtSize(n) {

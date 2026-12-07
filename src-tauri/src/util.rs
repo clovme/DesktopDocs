@@ -300,8 +300,10 @@ pub(crate) fn parse_byte_range(raw: &str, total: u64) -> Result<Option<(u64, u64
     Ok(Some((start, end)))
 }
 
-/// 附件明文缓存上限：单个文件 96MB，超过的就不整份进内存。
-const ATT_CACHE_MAX: usize = 96 * 1024 * 1024;
+/// 附件预览内存上限（字节）：由设置 `previewMemoryMb` 更新，load_attachment_cached
+/// 用它决定解出来的明文要不要常驻缓存（协议层再决定走内存还是落盘）。
+pub(crate) static PREVIEW_MEMORY_LIMIT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(96 * 1024 * 1024);
 
 pub(crate) fn cached_attachment(state: &State<AppState>, id: &str) -> Option<(String, Arc<Vec<u8>>)> {
     state
@@ -352,7 +354,8 @@ pub(crate) fn load_attachment_cached(state: &State<AppState>, id: &str) -> Optio
             .and_then(|g| g.as_ref().and_then(|l| l.attachment_bytes(&vault, id)))
     }?;
     let arc = Arc::new(bytes);
-    if arc.len() <= ATT_CACHE_MAX {
+    let limit = PREVIEW_MEMORY_LIMIT.load(Ordering::Relaxed);
+    if (arc.len() as u64) <= limit {
         if let Ok(mut c) = state.att_cache.lock() {
             *c = Some((id.to_string(), mime.clone(), arc.clone()));
         }
@@ -408,11 +411,9 @@ pub(crate) fn attachment_meta(state: &State<AppState>, id: &str) -> Option<(Stri
 /// 单个附件允许常驻内存的上限；0 = 不限制
 pub(crate) fn preview_memory_limit(app: &AppHandle) -> u64 {
     let mb = read_settings(app).preview_memory_mb as u64;
-    if mb == 0 {
-        u64::MAX
-    } else {
-        mb * 1024 * 1024
-    }
+    let bytes = if mb == 0 { u64::MAX } else { mb * 1024 * 1024 };
+    PREVIEW_MEMORY_LIMIT.store(bytes, Ordering::Relaxed);
+    bytes
 }
 
 /// 把附件解密到预览缓存（<id>.<扩展名>），返回 (mime, 路径)。
@@ -507,6 +508,70 @@ pub(crate) fn media_response(
     builder.body(body).unwrap()
 }
 
+/// 和 media_response 一样，但内容来自磁盘上的预览文件：按 Range 只读需要的一段，
+/// 大视频拖进度不会每次都把整份文件读进内存。
+pub(crate) fn media_response_from_file(
+    mime: &str,
+    path: &Path,
+    method: &tauri::http::Method,
+    range_header: Option<&str>,
+) -> tauri::http::Response<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let total = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut status = 200u16;
+    let mut content_range: Option<String> = None;
+    let mut body = Vec::new();
+
+    if method != tauri::http::Method::HEAD {
+        if let Some(raw) = range_header {
+            match parse_byte_range(raw, total) {
+                Ok(Some((s, e))) => {
+                    status = 206;
+                    content_range = Some(format!("bytes {s}-{e}/{total}"));
+                    if let Ok(mut f) = fs::File::open(path) {
+                        if f.seek(SeekFrom::Start(s)).is_ok() {
+                            let mut buf = vec![0u8; (e - s + 1) as usize];
+                            if f.read_exact(&mut buf).is_ok() {
+                                body = buf;
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    status = 416;
+                    content_range = Some(format!("bytes */{total}"));
+                }
+            }
+        } else if let Ok(bytes) = fs::read(path) {
+            body = bytes;
+        }
+    }
+
+    let mut builder = tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .header("Accept-Ranges", "bytes")
+        .header("Access-Control-Allow-Origin", "*")
+        .header(
+            "Access-Control-Expose-Headers",
+            "Content-Range, Content-Length, Accept-Ranges",
+        )
+        .header("Cache-Control", "max-age=86400")
+        .header(
+            "Content-Length",
+            if method == tauri::http::Method::HEAD {
+                total.to_string()
+            } else {
+                body.len().to_string()
+            },
+        );
+    if let Some(cr) = content_range {
+        builder = builder.header("Content-Range", cr);
+    }
+    builder.body(body).unwrap()
+}
+
 pub(crate) fn documents_dir(app: &AppHandle) -> PathBuf {
     app.path()
         .document_dir()
@@ -555,5 +620,45 @@ pub(crate) fn remember_git(ok: bool, blocked: bool, message: &str) {
             blocked,
             message: message.to_string(),
         });
+    }
+}
+
+#[cfg(test)]
+mod preview_cache_tests {
+    use super::*;
+
+    #[test]
+    fn preview_file_name_hides_original_name() {
+        assert_eq!(preview_file_name("abc123", "借款合同.PDF"), "abc123.pdf");
+        assert_eq!(preview_file_name("abc123", "无扩展名"), "abc123");
+        assert_eq!(preview_file_name("abc123", "怪名.?"), "abc123");
+    }
+
+    #[test]
+    fn serves_byte_range_from_disk() {
+        let dir = std::env::temp_dir().join(format!("dd-preview-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("abc.pdf");
+        fs::write(&file, b"0123456789").unwrap();
+
+        let res = media_response_from_file(
+            "application/pdf",
+            &file,
+            &tauri::http::Method::GET,
+            Some("bytes=2-5"),
+        );
+        assert_eq!(res.status(), 206);
+        assert_eq!(res.body().as_slice(), b"2345");
+
+        let head = media_response_from_file(
+            "application/pdf",
+            &file,
+            &tauri::http::Method::HEAD,
+            None,
+        );
+        assert_eq!(head.status(), 200);
+        assert!(head.body().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

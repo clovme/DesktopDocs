@@ -216,6 +216,8 @@ export interface Settings {
   previewCodeExt: string[];
   /** 附件预览内存上限（MB）：超过的改为落盘预览；0 = 不限制 */
   previewMemoryMb: number;
+  /** 标题栏是否显示帮助按钮 */
+  helpButton: boolean;
   /** 数据文件夹位置：documents = 用户文档/DesktopDocs；program = 程序目录/data */
   dataLocation: "documents" | "program";
   /** 这个数据文件夹是不是 git 仓库（false = 纯本地） */

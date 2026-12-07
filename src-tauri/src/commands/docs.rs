@@ -336,3 +336,17 @@ pub(crate) fn delete_path(
         Ok(gone)
     })
 }
+
+/// 帮助弹窗里的「打开使用文档」：丢了就按内置模板补一份，返回文档路径
+#[tauri::command]
+pub(crate) fn ensure_welcome_doc(app: AppHandle, state: State<AppState>) -> Result<String, String> {
+    with_lib(&app, &state, |l| {
+        let path = "使用文档/使用文档.md";
+        if l.doc_content(path).is_some() {
+            return Ok(path.to_string());
+        }
+        l.ensure_chain("使用文档");
+        l.put_doc(path, db::welcome_doc())?;
+        Ok(path.to_string())
+    })
+}

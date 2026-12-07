@@ -1,4 +1,4 @@
-import { computed, reactive } from "vue";
+import { computed, reactive, ref } from "vue";
 import * as api from "../api";
 import { DEFAULT_PREVIEW_EXT } from "../preview-defaults";
 import type { Attachment, Settings, TreeNode } from "../types";
@@ -70,6 +70,8 @@ export const app = reactive({
     previewVideoExt: [...DEFAULT_PREVIEW_EXT.video],
     previewTextExt: [...DEFAULT_PREVIEW_EXT.text],
     previewCodeExt: [...DEFAULT_PREVIEW_EXT.code],
+    previewMemoryMb: 96,
+    helpButton: true,
     dataLocation: "documents",
     gitEnabled: false,
     gitRemote: "",
@@ -195,6 +197,13 @@ export const activeTab = computed(() =>
 export const activeAttachment = computed(
   () => app.attachments.find((a) => a.path === app.activeAttach) ?? null
 );
+
+/** 帮助弹窗开关：标题栏、设置页、快捷键共用同一份状态 */
+export const helpOpen = ref(false);
+
+export function openHelp(open = true) {
+  helpOpen.value = open;
+}
 
 let toastTimer: number | undefined;
 

@@ -22,6 +22,8 @@ pub struct DocRow {
     pub api_copy: i64,
     /// 是否允许下载原文件与附件（前提是 api_copy 也是 1）
     pub api_download: i64,
+    /// 正文的 SHA-256（保存时算好），接口列文档时不用再解密正文
+    pub hash: String,
 }
 
 /// 一条全文检索命中：正文摘要来自解密后的正文，索引本身只保存词与位置

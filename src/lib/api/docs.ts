@@ -109,3 +109,9 @@ export async function deletePath(path: string): Promise<string[]> {
   // 后端顺手回收「只被这篇（这些）文档引用」的附件，返回被一并删掉的附件名
   return invoke<string[]>("delete_path", { path });
 }
+
+/** 帮助弹窗用：内置「使用文档」丢了就补一份，返回文档路径 */
+export async function ensureWelcomeDoc(): Promise<string> {
+  if (!isTauri) return "使用文档/使用文档.md";
+  return invoke<string>("ensure_welcome_doc");
+}
