@@ -154,6 +154,7 @@ listen<{ path: string; name: string | null }>("shot:committed", async (e) => {
 | 操作 | 效果 |
 | --- | --- |
 | 拖动 | 框出选区 |
+| 框选时按住 `Shift` | 锁成正方形（边长取较长的一边，夹在屏幕内）；拖四角改尺寸时同样锁正方形 |
 | 单击窗口 | 选中整个窗口 |
 | 双击选区 | 按默认去向直接完成 |
 | 拖选区内部 | 移动选区 |
@@ -171,7 +172,7 @@ listen<{ path: string; name: string | null }>("shot:committed", async (e) => {
 | 工具条 | 一行白色圆角浮条，右边缘与选区右边缘对齐；优先挂在选区下方，放不下翻到上方 |
 | 形状族 / 线条族 | 下拉按钮组：点主体用当前工具，点小三角弹出面板（矩形·椭圆 / 箭头·画笔·高亮） |
 | 同一工具再点一次 | 取消选择（药丸失去强调色、属性条收起），此时拖选区内部是移动选区 |
-| 下方属性条 | 七色 + 四档线宽，与浮条左对齐 |
+| 下方属性条 | 七色 + 四档线宽，与浮条左对齐；线宽档位会记住，下一轮截图仍是这一档（存在 `%TEMP%\desktopdocs-shot-width.txt`，删掉就回最细） |
 | 选中工具后拖动 | 画标注 |
 | 拖动时按住 `Shift` | 矩形 / 椭圆锁正方形 / 正圆，箭头 / 画笔 / 高亮锁水平或垂直 |
 | `1`–`9` | 矩形、椭圆、箭头、画笔、高亮、马赛克、文字、编号、便签 |
@@ -201,14 +202,15 @@ listen<{ path: string; name: string | null }>("shot:committed", async (e) => {
 
 ## 5. 想改样式改哪里
 
-全部在 `src/native.rs` 顶部和工具栏段落，都是逻辑像素（会乘显示器缩放）：
+配色、尺寸这些常量都在 `src/native.rs` 顶部（颜色、每屏会话一份的全局状态也在那儿），
+工具条的排版常量在 `src/native/toolbar.rs`，都是逻辑像素（会乘显示器缩放）：
 
 | 常量 | 当前值 | 作用 |
 | --- | --- | --- |
 | `TB_PAD` / `TB_BTN` / `TB_ICON` | 7 / 36 / 24 | 浮条内边距、按钮边长、图标视图框（图标按 24×24 视图绘制） |
 | `TB_RADIUS` / `TB_PROPS_H` | 13 / 46 | 按钮圆角、属性条高度（浮条高 = `TB_PAD*2 + TB_BTN` = 50） |
 | `TB_MENU_W` / `TB_MENU_ITEM` | 128 / 34 | 下拉面板宽度、单项高度 |
-| `WIDTHS` | `[2, 3, 5, 8]` | 四档线宽，默认第一档（最细） |
+| `WIDTHS` | `[2, 3, 5, 8]` | 四档线宽，首次启动默认第一档（最细），之后沿用上次选的档 |
 | `COLORS` | 7 色 | 属性条色板，默认第一个 |
 | `ACCENT` / `DANGER` / `HOVER_BG` | 紫 / 红 / 浅灰 | 强调色、取消色、悬停底色 |
 | `PIN_BORDER` / `PIN_CLOSE_BG` | 灰紫 / 近黑 | 置顶贴图的描边与关闭按钮底色 |
@@ -255,7 +257,19 @@ listen<{ path: string; name: string | null }>("shot:committed", async (e) => {
 ```text
 crates/tauri-plugin-shot/
   src/lib.rs       插件入口：init、三个配置项、start/cancel、restore_main
-  src/native.rs    Win32 UI 线程、消息循环、GDI/GDI+ 双缓冲绘制、全部交互与交付
+  src/native.rs    原生截图的顶层：常量、全局状态、UI 线程与消息循环、会话生命周期
+  src/native/
+    session.rs     会话状态、工具枚举、撤销栈、线宽记忆
+    input.rs       覆盖层窗口过程、鼠标 / 键盘输入
+    geom.rs        坐标换算、控制点命中、Shift 约束
+    paint.rs       底图、选区蒙层、控制点、取色放大镜
+    ops.rs         矩形 / 椭圆 / 箭头 / 画笔 / 高亮 / 马赛克的绘制
+    toolbar.rs     工具条数据、布局、动作分发
+    toolbar_view.rs 工具条绘制（浮条、按钮、下拉面板、提示）
+    icons.rs       图标描边笔与 24×24 图标路径
+    gfx.rs         GDI / GDI+ 基础设施（Dib、Gfx、填充描边、字体）
+    pin.rs         置顶贴图小窗
+    deliver.rs     合成与复制 / 另存 / 插入、文字便签输入框
   src/capture.rs   xcap 抓屏 → 内存 RGBA 位图（不做 PNG 中间层）
   src/hit.rs       Z 序枚举顶层窗口 + DWM 外框修正 + 主窗口过渡开关
   src/naming.rs    插入用临时件命名、非法字符清洗、24 小时清理

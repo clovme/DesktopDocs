@@ -1,6 +1,6 @@
 [package]
 name = "DesktopDocs"
-version = "0.3.0"
+version = "0.4.0"
 description = "本地优先的 Markdown 笔记与文档库，SQLCipher 加密、Git 快照备份"
 authors = ["晴天雨露"]
 edition = "2024"
@@ -82,4 +82,5 @@ codegen-units = 1   # 最大化优化，代价是单线程缓慢编译。
 lto = "fat"         # 跨 crate 的全局深度优化（写 true 也可以，fat 更明确）。
 # panic = "abort"   # 禁用栈展开代码。 ⚠️ 已注释/删除，防止 UI 闪退
 strip = true        # 剔除调试信息和符号表。
+
 
