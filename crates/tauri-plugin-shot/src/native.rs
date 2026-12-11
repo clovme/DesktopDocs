@@ -41,6 +41,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_SHOT_START: u32 = WM_APP + 71;
 const WM_SHOT_CANCEL: u32 = WM_APP + 72;
+/// windows-sys 没导出 WM_MOUSELEAVE，自己补一个（0x02A3）
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 const CLASS_NAME: &[u16] = &[
     b'D' as u16,
     b'e' as u16,
@@ -94,6 +96,8 @@ static START_QUEUE: OnceLock<Mutex<VecDeque<StartRequest>>> = OnceLock::new();
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    /// 贴在桌面上的置顶小窗，独立于截图会话，会话结束后继续存在
+    static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
 }
 
 struct StartRequest {
@@ -184,6 +188,8 @@ fn ensure_thread() -> Result<u32, String> {
 }
 
 fn begin_session(req: StartRequest) {
+    // 已在桌面上的贴图先收起来，免得挡住框选、也免得被截进新图里
+    set_pins_visible(false);
     let main_win = req.app.get_webview_window(&main_window());
     let visible = main_win
         .as_ref()
@@ -638,6 +644,8 @@ fn finish_session(restore: bool) {
         }
     }
     ACTIVE.store(false, Ordering::Release);
+    // 会话收尾时把之前钉在桌面上的贴图放回来
+    set_pins_visible(true);
 }
 
 fn invalidate_all() {
@@ -1268,6 +1276,8 @@ enum UiAction {
     /// 从下拉组里挑一个工具
     Pick(Tool),
     Save,
+    /// 把选中的画面贴成置顶小窗，留在桌面上继续看/对照
+    Pin,
     Done,
     Cancel,
 }
@@ -1288,6 +1298,8 @@ enum Icon {
     /// 下拉按钮组右边的小三角
     Caret,
     Save,
+    /// 截图后贴在屏幕上的「置顶」
+    Pin,
     Close,
     Check,
 }
@@ -1402,13 +1414,13 @@ fn toolbar_layout(session: &Session, monitor_index: usize) -> Option<ToolbarLayo
     let sep = sc(TB_SEP, scale);
     let bar_h = pad * 2 + btn;
     // 形状 / 线条各是一个「主按钮 + 小三角」的下拉按钮组，再加上其他 4 个工具、
-    // 撤销/重做、另存/取消/完成，组间四条竖线
+    // 撤销/重做、另存/置顶/取消/完成，组间四条竖线
     let caret_w = sc(TB_CARET, scale);
     let bar_w = pad * 2
         + (btn + caret_w) * 2
         + (btn * 4 + gap * 3)
         + (btn * 2 + gap)
-        + (btn * 3 + gap * 2)
+        + (btn * 4 + gap * 3)
         + (gap + sep + gap) * 4;
     let props_w = sc(TB_PROPS_PAD, scale) * 2
         + sc(TB_DOT, scale) * 7
@@ -1558,6 +1570,7 @@ fn toolbar_layout(session: &Session, monitor_index: usize) -> Option<ToolbarLayo
 
     for (action, icon) in [
         (UiAction::Save, Icon::Save),
+        (UiAction::Pin, Icon::Pin),
         (UiAction::Cancel, Icon::Close),
         (UiAction::Done, Icon::Check),
     ] {
@@ -1755,6 +1768,7 @@ fn perform_action(action: UiAction) {
             invalidate_all();
         }
         UiAction::Save => deliver("save"),
+        UiAction::Pin => pin_selection(),
         UiAction::Done => deliver_default(),
         UiAction::Cancel => finish_session(true),
     }
@@ -2113,6 +2127,439 @@ fn commit_editor(cancelled: bool) {
     invalidate_all();
 }
 
+// ---------------------------------------------------------------------------
+// 置顶贴图：截图完成后把画面钉在桌面上，可以拖动、滚轮缩放、右键关掉。
+// 它属于独立的窗口组，不跟截图会话一起销毁，方便一边看一边干活。
+// ---------------------------------------------------------------------------
+
+struct Pin {
+    hwnd: HWND,
+    /// 原始像素，双击复制 / 重新缩放都用它
+    image: RgbaImage,
+    src: Dib,
+    zoom: f64,
+    hover: bool,
+    /// 拖动中：(按下时的屏幕光标, 窗口左上角)
+    press: Option<(POINT, i32, i32)>,
+}
+
+const PIN_BORDER: COLORREF = rgb(148, 146, 160);
+const PIN_CLOSE_BG: COLORREF = rgb(28, 27, 36);
+const PIN_MIN_ZOOM: f64 = 0.15;
+const PIN_MAX_ZOOM: f64 = 4.0;
+
+fn virtual_screen() -> Area {
+    unsafe {
+        Area {
+            x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+            y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+            w: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            h: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        }
+    }
+}
+
+fn pin_size(image: &RgbaImage, zoom: f64) -> (i32, i32) {
+    let w = (image.width() as f64 * zoom).round().max(24.0);
+    let h = (image.height() as f64 * zoom).round().max(24.0);
+    (w as i32, h as i32)
+}
+
+/// 把窗口左上角限制在虚拟桌面里，别让贴图跑到屏幕外面找不回来。
+fn pin_position(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    let vs = virtual_screen();
+    let min_x = vs.x + 4;
+    let min_y = vs.y + 4;
+    let max_x = vs.right() - w - 4;
+    let max_y = vs.bottom() - h - 4;
+    (clamp(x, min_x, max_x), clamp(y, min_y, max_y))
+}
+
+fn pin_with<R>(hwnd: HWND, f: impl FnOnce(&mut Pin) -> R) -> Option<R> {
+    PINS.with(|p| p.borrow_mut().iter_mut().find(|v| v.hwnd == hwnd).map(f))
+}
+
+fn set_pins_visible(visible: bool) {
+    PINS.with(|p| {
+        for pin in p.borrow().iter() {
+            unsafe {
+                ShowWindow(pin.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
+        }
+    });
+}
+
+fn close_pin(hwnd: HWND) {
+    let removed = PINS.with(|p| {
+        let mut list = p.borrow_mut();
+        match list.iter().position(|v| v.hwnd == hwnd) {
+            Some(i) => {
+                list.remove(i);
+                true
+            }
+            None => false,
+        }
+    });
+    if removed {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
+}
+
+fn pin_selection() {
+    let sel = SESSION.with(|s| {
+        s.borrow()
+            .as_ref()
+            .and_then(|session| session.selection.filter(|v| v.valid()))
+    });
+    let image = match compose() {
+        Ok(v) => v,
+        Err(e) => {
+            show_error(null_mut(), &e);
+            return;
+        }
+    };
+    let Some(sel) = sel else { return };
+    // 覆盖层先收掉，再把画面钉回桌面上的原位置
+    finish_session(true);
+    if let Err(e) = create_pin(image, POINT { x: sel.x, y: sel.y }) {
+        show_error(null_mut(), &e);
+    }
+    // 覆盖层没了，光标从十字回到普通箭头
+    unsafe {
+        SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+    }
+}
+
+fn create_pin(image: RgbaImage, at: POINT) -> Result<(), String> {
+    let (iw, ih) = image.dimensions();
+    if iw == 0 || ih == 0 {
+        return Err("截图是空的".into());
+    }
+    let mut bgra = image.clone().into_raw();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let src = Dib::new(iw as i32, ih as i32, Some(&bgra))?;
+
+    // 比屏幕还大的截图先缩到能放下
+    let vs = virtual_screen();
+    let fit = ((vs.w - 32) as f64 / iw as f64)
+        .min((vs.h - 32) as f64 / ih as f64)
+        .min(1.0);
+    let zoom = fit.max(PIN_MIN_ZOOM);
+    let (w, h) = pin_size(&image, zoom);
+    let (x, y) = pin_position(at.x, at.y, w, h);
+
+    unsafe {
+        let title = wide("截图置顶");
+        let class = wide("DesktopDocsNativeShotPin");
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP as u32,
+            x,
+            y,
+            w,
+            h,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err("创建置顶窗口失败".into());
+        }
+        PINS.with(|p| {
+            p.borrow_mut().push(Pin {
+                hwnd,
+                image,
+                src,
+                zoom,
+                hover: false,
+                press: None,
+            });
+        });
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        InvalidateRect(hwnd, null(), 0);
+    }
+    Ok(())
+}
+
+fn pin_close_area(w: i32, _h: i32) -> Area {
+    let s = 20;
+    Area {
+        x: w - s - 7,
+        y: 7,
+        w: s,
+        h: s,
+    }
+}
+
+fn paint_pin(hwnd: HWND) {
+    unsafe {
+        let mut ps: PAINTSTRUCT = zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if hdc.is_null() {
+            return;
+        }
+        let mut rc: RECT = zeroed();
+        GetClientRect(hwnd, &mut rc);
+        let (w, h) = (rc.right.max(1), rc.bottom.max(1));
+
+        let mem = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old = SelectObject(mem, bmp);
+
+        PINS.with(|p| {
+            let b = p.borrow();
+            let Some(pin) = b.iter().find(|v| v.hwnd == hwnd) else {
+                return;
+            };
+            if pin.zoom < 0.999 || pin.zoom > 1.001 {
+                SetStretchBltMode(mem, HALFTONE);
+                SetBrushOrgEx(mem, 0, 0, null_mut());
+            }
+            StretchBlt(
+                mem, 0, 0, w, h, pin.src.dc, 0, 0, pin.src.width, pin.src.height, SRCCOPY,
+            );
+
+            // 一圈细边，浅色和深色背景上都能看出贴图边界
+            let pen = CreatePen(PS_SOLID, 1, PIN_BORDER);
+            let old_pen = SelectObject(mem, pen);
+            let null_brush = GetStockObject(NULL_BRUSH);
+            let old_brush = SelectObject(mem, null_brush);
+            Rectangle(mem, 0, 0, w, h);
+            SelectObject(mem, old_brush);
+            SelectObject(mem, old_pen);
+            DeleteObject(pen);
+
+            if pin.hover {
+                let btn = pin_close_area(w, h);
+                // 圆底 + 白叉都走 GDI+，跟浮条上的按钮一样没有锯齿
+                fill_ellipse(mem, btn, PIN_CLOSE_BG);
+                if let Some(gfx) = Gfx::new(mem) {
+                    if let Some(pen) = gfx.pen(WHITE, 1.5) {
+                        let pad = 6;
+                        let (x1, y1) = ((btn.x + pad) as f32, (btn.y + pad) as f32);
+                        let (x2, y2) = ((btn.right() - pad) as f32, (btn.bottom() - pad) as f32);
+                        gdip::GdipDrawLine(gfx.0, pen.0, x1, y1, x2, y2);
+                        gdip::GdipDrawLine(gfx.0, pen.0, x2, y1, x1, y2);
+                    }
+                }
+            }
+        });
+
+        BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        EndPaint(hwnd, &mut ps);
+    }
+}
+
+fn pin_zoom(hwnd: HWND, delta: i32) {
+    let mut target: Option<(i32, i32, i32, i32)> = None;
+    pin_with(hwnd, |pin| {
+        let vs = virtual_screen();
+        let step = if delta > 0 { 1.12 } else { 1.0 / 1.12 };
+        let mut zoom = (pin.zoom * step).clamp(PIN_MIN_ZOOM, PIN_MAX_ZOOM);
+        // 再大的图也要能整张放进虚拟桌面
+        let limit = ((vs.w - 32) as f64 / pin.image.width() as f64)
+            .min((vs.h - 32) as f64 / pin.image.height() as f64);
+        if limit > 0.0 {
+            zoom = zoom.min(limit);
+        }
+        if (zoom - pin.zoom).abs() < 0.001 {
+            return;
+        }
+        let (w, h) = pin_size(&pin.image, zoom);
+        let mut wr: RECT = unsafe { zeroed() };
+        unsafe {
+            GetWindowRect(hwnd, &mut wr);
+        }
+        let cx = (wr.left + wr.right) / 2;
+        let cy = (wr.top + wr.bottom) / 2;
+        let (x, y) = pin_position(cx - w / 2, cy - h / 2, w, h);
+        pin.zoom = zoom;
+        target = Some((x, y, w, h));
+    });
+    if let Some((x, y, w, h)) = target {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+}
+
+fn pin_mouse_move(hwnd: HWND) {
+    let mut start_track = false;
+    let mut moving: Option<(i32, i32)> = None;
+    let mut need_repaint = false;
+    pin_with(hwnd, |pin| {
+        if !pin.hover {
+            pin.hover = true;
+            start_track = true;
+            need_repaint = true;
+        }
+        if let Some((cursor0, wx, wy)) = pin.press {
+            let mut now = POINT { x: 0, y: 0 };
+            let mut wr: RECT = unsafe { zeroed() };
+            unsafe {
+                GetCursorPos(&mut now);
+                GetWindowRect(hwnd, &mut wr);
+            }
+            let w = wr.right - wr.left;
+            let h = wr.bottom - wr.top;
+            let (x, y) = pin_position(wx + now.x - cursor0.x, wy + now.y - cursor0.y, w, h);
+            moving = Some((x, y));
+        }
+    });
+    if let Some((x, y)) = moving {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    if start_track {
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+        unsafe {
+            TrackMouseEvent(&mut track);
+        }
+    }
+    if need_repaint {
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+}
+
+unsafe extern "system" fn pin_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            paint_pin(hwnd);
+            0
+        }
+        WM_MOUSEMOVE => {
+            pin_mouse_move(hwnd);
+            0
+        }
+        WM_MOUSELEAVE_MSG => {
+            pin_with(hwnd, |pin| {
+                pin.hover = false;
+            });
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let local = POINT {
+                x: (lparam & 0xFFFF) as u16 as i16 as i32,
+                y: ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32,
+            };
+            let mut rc: RECT = unsafe { zeroed() };
+            unsafe {
+                GetClientRect(hwnd, &mut rc);
+            }
+            let btn = pin_close_area(rc.right, rc.bottom);
+            if btn.contains(POINT { x: local.x, y: local.y }) {
+                close_pin(hwnd);
+                return 0;
+            }
+            unsafe {
+                let mut now = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut now);
+                let mut wr: RECT = zeroed();
+                GetWindowRect(hwnd, &mut wr);
+                pin_with(hwnd, |pin| {
+                    pin.press = Some((now, wr.left, wr.top));
+                });
+                SetCapture(hwnd);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            pin_with(hwnd, |pin| pin.press = None);
+            unsafe {
+                ReleaseCapture();
+            }
+            0
+        }
+        // 双击关掉贴图（单点拖动移动位置，右键或右上角叉也能关）
+        WM_LBUTTONDBLCLK => {
+            close_pin(hwnd);
+            0
+        }
+        WM_RBUTTONUP => {
+            close_pin(hwnd);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            pin_zoom(hwnd, delta);
+            0
+        }
+        WM_KEYDOWN => {
+            let key = wparam as u32;
+            if key == VK_ESCAPE as u32 {
+                close_pin(hwnd);
+            } else if key == b'C' as u32 {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } as u16 & 0x8000 != 0;
+                if ctrl {
+                    let image = pin_with(hwnd, |pin| pin.image.clone());
+                    if let Some(image) = image {
+                        if let Err(e) = copy_image_to_clipboard(&image) {
+                            show_error(hwnd, &e);
+                        }
+                    }
+                }
+            }
+            0
+        }
+        // 贴图上保持普通箭头光标（不跟着变成移动十字）
+        WM_SETCURSOR => {
+            unsafe {
+                SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+            }
+            1
+        }
+        WM_CLOSE => {
+            close_pin(hwnd);
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
 unsafe extern "system" fn overlay_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -2180,6 +2627,16 @@ fn register_window_class() {
         class.hCursor = LoadCursorW(null_mut(), IDC_CROSS);
         class.lpszClassName = CLASS_NAME.as_ptr();
         RegisterClassW(&class);
+
+        // 置顶贴图窗口：普通箭头光标，需要双击消息
+        let pin_class = wide("DesktopDocsNativeShotPin");
+        let mut pin: WNDCLASSW = zeroed();
+        pin.style = CS_DBLCLKS;
+        pin.lpfnWndProc = Some(pin_wndproc);
+        pin.hInstance = hinstance;
+        pin.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        pin.lpszClassName = pin_class.as_ptr();
+        RegisterClassW(&pin);
     }
 }
 
@@ -2795,6 +3252,7 @@ fn action_name(action: &UiAction) -> Option<String> {
         UiAction::Undo => "撤销".into(),
         UiAction::Redo => "重做".into(),
         UiAction::Save => "另存为".into(),
+        UiAction::Pin => "置顶".into(),
         UiAction::Done => "完成".into(),
         UiAction::Cancel => "取消".into(),
         UiAction::Width(width) => format!("线条 {width}px"),
@@ -3211,29 +3669,28 @@ fn draw_icon(hdc: HDC, icon: Icon, area: Area, color: COLORREF, width: f64, scal
         }
         Icon::Caret => p.poly(&[(9.0, 10.0), (12.0, 13.4), (15.0, 10.0)]),
         Icon::Save => {
-            // 照 design/svg/保存.svg 的形状：圆角托盘 + 实心下箭头
+            // 纯描边：下箭头 + 托盘，跟其他图标一样粗细，不再有实心块
+            p.line((12.0, 3.8), (12.0, 12.6));
+            p.poly(&[(8.4, 9.4), (12.0, 13.0), (15.6, 9.4)]);
             p.poly(&[
-                (3.0, 9.9),
-                (3.0, 18.6),
-                (3.6, 20.4),
-                (5.4, 21.0),
-                (18.6, 21.0),
-                (20.4, 20.4),
-                (21.0, 18.6),
-                (21.0, 9.9),
+                (4.9, 15.2),
+                (4.9, 18.2),
+                (5.4, 19.6),
+                (6.8, 20.1),
+                (17.2, 20.1),
+                (18.6, 19.6),
+                (19.1, 18.2),
+                (19.1, 15.2),
             ]);
-            p.fill_poly(
-                &[
-                    (10.6, 2.9),
-                    (13.4, 2.9),
-                    (13.4, 11.6),
-                    (16.6, 11.6),
-                    (12.0, 17.0),
-                    (7.4, 11.6),
-                    (10.6, 11.6),
-                ],
-                p.color(),
-            );
+        }
+        Icon::Pin => {
+            // 照 design/svg/置顶.svg 的比例，但跟其它图标一样走 1.7 描边：
+            // 帽 → 收身 → 宽肩板 → 针
+            p.round_rect(6.6, 3.0, 10.8, 2.9, 1.4);
+            p.poly(&[(9.0, 5.9), (9.0, 9.6), (5.9, 12.0)]);
+            p.poly(&[(15.0, 5.9), (15.0, 9.6), (18.1, 12.0)]);
+            p.poly(&[(5.9, 12.0), (5.9, 14.0), (18.1, 14.0), (18.1, 12.0)]);
+            p.line((12.0, 14.0), (12.0, 20.9));
         }
         Icon::Close => {
             p.line((6.5, 6.5), (17.5, 17.5));
@@ -4125,3 +4582,4 @@ mod tests {
         assert_eq!((edge.x, edge.y), (300, 300));
     }
 }
+
