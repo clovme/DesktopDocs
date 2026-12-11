@@ -90,7 +90,8 @@ fn perf_large_vault_budget() {
 
     // 4) 单篇保存（编辑时最常走的路）
     let t_save = Instant::now();
-    lib.put_doc("大库测试/分组00/性能写入.md", "# 改一次\n\n保存耗时").unwrap();
+    lib.put_doc("大库测试/分组00/性能写入.md", "# 改一次\n\n保存耗时")
+        .unwrap();
     let save = t_save.elapsed();
     drop(lib);
 

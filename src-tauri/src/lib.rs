@@ -59,28 +59,28 @@ pub fn run() {
             show_main(app);
         }))
         // 全局快捷键：按下就分派——截图那条去截图，其余切换主窗口
-            .plugin(
-                tauri_plugin_global_shortcut::Builder::new()
-                    .with_handler(|app, shortcut, event| {
-                        use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
-                        if event.state() != ShortcutState::Pressed {
-                            return;
-                        }
-                        let s = read_settings(app);
-                        let is_shot = s
-                            .hotkey_shot
-                            .trim()
-                            .parse::<Shortcut>()
-                            .map(|sc| &sc == shortcut)
-                            .unwrap_or(false);
-                        if is_shot {
-                            let _ = tauri_plugin_shot::start(app, "region");
-                        } else {
-                            toggle_main(app);
-                        }
-                    })
-                    .build(),
-            )
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let s = read_settings(app);
+                    let is_shot = s
+                        .hotkey_shot
+                        .trim()
+                        .parse::<Shortcut>()
+                        .map(|sc| &sc == shortcut)
+                        .unwrap_or(false);
+                    if is_shot {
+                        let _ = tauri_plugin_shot::start(app, "region");
+                    } else {
+                        toggle_main(app);
+                    }
+                })
+                .build(),
+        )
         // 窗口位置 / 尺寸 / 最大化状态由 setup 里自己读写，
         // 存在 %LOCALAPPDATA%\DesktopDocs\window-state.json，不放进数据文件夹。
         .plugin(tauri_plugin_opener::init())
@@ -256,7 +256,9 @@ pub fn run() {
                 s
             };
             if !startup_settings.vault_path.trim().is_empty() {
-                util::clean_legacy_vault_cache(std::path::Path::new(startup_settings.vault_path.trim()));
+                util::clean_legacy_vault_cache(std::path::Path::new(
+                    startup_settings.vault_path.trim(),
+                ));
             }
 
             // 先恢复上次的位置和尺寸，再把窗口显示出来：
@@ -350,7 +352,7 @@ pub fn run() {
                         "quit" => {
                             save_window_state(app);
                             app.exit(0)
-                        },
+                        }
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {

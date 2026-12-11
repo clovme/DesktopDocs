@@ -71,7 +71,10 @@ pub fn list_snapshots(dir: &Path) -> Vec<SnapshotInfo> {
             if tag.is_empty() {
                 return None;
             }
-            let time = parts.next().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
+            let time = parts
+                .next()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .unwrap_or(0);
             let subject = parts.next().unwrap_or("").trim().to_string();
             Some(SnapshotInfo { tag, time, subject })
         })
@@ -123,7 +126,12 @@ pub fn restore_snapshot(dir: &Path, tag: &str, target: &Path) -> Result<(), Stri
 pub(super) fn tag_exists(dir: &Path, tag: &str) -> bool {
     run(
         Some(dir),
-        &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{tag}")],
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/tags/{tag}"),
+        ],
         Duration::from_secs(20),
     )
     .is_ok()
@@ -268,7 +276,13 @@ pub fn snapshot(
     // 老仓库可能把「打开附件时解出来的明文缓存」提交过：先摘出索引，文件仍留在磁盘上
     let _ = run(
         Some(dir),
-        &["rm", "-r", "--cached", "--ignore-unmatch", ".desktopdocs/cache"],
+        &[
+            "rm",
+            "-r",
+            "--cached",
+            "--ignore-unmatch",
+            ".desktopdocs/cache",
+        ],
         Duration::from_secs(120),
     );
     run(Some(dir), &["add", "-A"], Duration::from_secs(300))?;
@@ -332,9 +346,13 @@ pub fn snapshot(
     out.bytes = bytes;
 
     if push_enabled {
-        let has_remote = run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20))
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
+        let has_remote = run(
+            Some(dir),
+            &["remote", "get-url", "origin"],
+            Duration::from_secs(20),
+        )
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
         if !has_remote {
             return Err("这个仓库还没配远端地址，先在设置里填仓库地址。".to_string());
         }
@@ -344,7 +362,11 @@ pub fn snapshot(
             Duration::from_secs(900),
         )?;
         out.pushed = true;
-        let _ = run(Some(dir), &["config", "ddc.pushed", &tag], Duration::from_secs(30));
+        let _ = run(
+            Some(dir),
+            &["config", "ddc.pushed", &tag],
+            Duration::from_secs(30),
+        );
     }
 
     out.pruned = prune(dir, keep, push_enabled);
@@ -381,7 +403,11 @@ pub fn push_latest(dir: &Path, keep: u32) -> Result<Option<String>, String> {
         &["push", "origin", &format!("refs/tags/{tag}")],
         Duration::from_secs(900),
     )?;
-    let _ = run(Some(dir), &["config", "ddc.pushed", &tag], Duration::from_secs(30));
+    let _ = run(
+        Some(dir),
+        &["config", "ddc.pushed", &tag],
+        Duration::from_secs(30),
+    );
     let _ = prune(dir, keep, true);
     Ok(Some(tag))
 }
@@ -437,12 +463,8 @@ pub fn purge_remote(dir: &Path, also_local: bool) -> Result<PurgeOutcome, String
         ];
         args.extend(chunk.iter().cloned());
         let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        run(Some(dir), &refs, Duration::from_secs(900)).map_err(|e| {
-            format!(
-                "删远端标签失败（远端不会留下半截，重试即可）：{}",
-                e
-            )
-        })?;
+        run(Some(dir), &refs, Duration::from_secs(900))
+            .map_err(|e| format!("删远端标签失败（远端不会留下半截，重试即可）：{}", e))?;
         out.deleted += chunk.len() as u32;
     }
 
@@ -453,7 +475,11 @@ pub fn purge_remote(dir: &Path, also_local: bool) -> Result<PurgeOutcome, String
         }
         out.local_deleted = local.len() as u32;
         // HEAD 退回「还没提交过」：不然 head_tree 还指着旧快照，下次会被判成「没变化」而跳过
-        let _ = run(Some(dir), &["update-ref", "-d", "HEAD"], Duration::from_secs(40));
+        let _ = run(
+            Some(dir),
+            &["update-ref", "-d", "HEAD"],
+            Duration::from_secs(40),
+        );
         let _ = run(
             Some(dir),
             &["gc", "--prune=now", "--quiet"],
@@ -488,7 +514,11 @@ pub fn purge_remote(dir: &Path, also_local: bool) -> Result<PurgeOutcome, String
 pub fn commit_message(machine: &str) -> String {
     format!(
         "备份 · {} · {}",
-        if machine.is_empty() { "本机" } else { machine },
+        if machine.is_empty() {
+            "本机"
+        } else {
+            machine
+        },
         local_time_text()
     )
 }
@@ -516,7 +546,20 @@ pub(super) fn local_time_text() -> String {
         }
     }
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let months = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut mo = 0usize;
     while mo < 12 && d >= months[mo] as i64 {
         d -= months[mo] as i64;
@@ -528,10 +571,7 @@ pub(super) fn local_time_text() -> String {
 /// 供后台线程用：仓库和库文件都在才算能同步。引导阶段只有 .git、还没建库时
 /// 不能自动提交，否则会生成一份只有配置和 README 的空快照并推到远端。
 pub fn looks_syncable(dir: &Path) -> bool {
-    dir.exists()
-        && is_repo(dir)
-        && dir.join(".desktopdocs").join("library.db").is_file()
+    dir.exists() && is_repo(dir) && dir.join(".desktopdocs").join("library.db").is_file()
 }
 
 /* ------------------------------- 自测：真仓库，走本地路径 ------------------------------- */
-

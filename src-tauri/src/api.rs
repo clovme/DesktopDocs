@@ -12,7 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
@@ -370,7 +370,11 @@ fn handle(app: &AppHandle, mut s: TcpStream) -> std::io::Result<()> {
                 Ok(out)
             });
             match r {
-                Ok(list) => send_json(&mut s, 200, json!({ "ok": true, "count": list.len(), "docs": list })),
+                Ok(list) => send_json(
+                    &mut s,
+                    200,
+                    json!({ "ok": true, "count": list.len(), "docs": list }),
+                ),
                 Err(e) => fail(&mut s, 423, &e),
             }
         }
@@ -382,22 +386,30 @@ fn handle(app: &AppHandle, mut s: TcpStream) -> std::io::Result<()> {
             Err((code, msg)) => fail(&mut s, code, &msg),
             Ok((_, false)) => fail(&mut s, 403, "这篇文档只开放拷贝正文，不提供文件下载"),
             Ok((_, true)) => match doc_payload(app, &state, &req.query) {
-            Ok(v) => {
-                let md = v.get("markdown").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("doc.md").to_string();
-                let disp = format!(
-                    "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-                    doc_download_name(&name),
-                    url_encode(&name)
-                );
-                send(
-                    &mut s,
-                    200,
-                    "text/markdown; charset=utf-8",
-                    &[("Content-Disposition", disp)],
-                    md.as_bytes(),
-                );
-            }
+                Ok(v) => {
+                    let md = v
+                        .get("markdown")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let name = v
+                        .get("name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("doc.md")
+                        .to_string();
+                    let disp = format!(
+                        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+                        doc_download_name(&name),
+                        url_encode(&name)
+                    );
+                    send(
+                        &mut s,
+                        200,
+                        "text/markdown; charset=utf-8",
+                        &[("Content-Disposition", disp)],
+                        md.as_bytes(),
+                    );
+                }
                 Err((code, msg)) => fail(&mut s, code, &msg),
             },
         },
@@ -437,7 +449,10 @@ fn doc_flags(
     });
     match r {
         Err(e) => Err((423, e)),
-        Ok(None) => Err((404, format!("文档不存在，或没有标记成可被 API 调用：{path}"))),
+        Ok(None) => Err((
+            404,
+            format!("文档不存在，或没有标记成可被 API 调用：{path}"),
+        )),
         Ok(Some(v)) => Ok(v),
     }
 }
@@ -460,7 +475,10 @@ fn doc_payload(
             _ => "raw",
         }
     };
-    let path = query.get("path").map(|p| p.trim().to_string()).unwrap_or_default();
+    let path = query
+        .get("path")
+        .map(|p| p.trim().to_string())
+        .unwrap_or_default();
 
     let r = with_lib(app, state, |l| {
         let row = l.docs().into_iter().find(|d| d.path == path && d.api != 0);
@@ -517,7 +535,10 @@ fn doc_payload(
     });
     match r {
         Err(e) => Err((423, e)),
-        Ok(None) => Err((404, format!("文档不存在，或没有标记成可被 API 调用：{path}"))),
+        Ok(None) => Err((
+            404,
+            format!("文档不存在，或没有标记成可被 API 调用：{path}"),
+        )),
         Ok(Some(v)) => Ok(v),
     }
 }
@@ -643,7 +664,13 @@ fn title_of(name: &str) -> String {
 fn ascii_name(name: &str) -> String {
     let out: String = name
         .chars()
-        .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let out = out.trim().to_string();
     if out.is_empty() {

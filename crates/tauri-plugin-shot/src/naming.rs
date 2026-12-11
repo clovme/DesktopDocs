@@ -66,7 +66,10 @@ mod tests {
 
     #[test]
     fn sanitize_keeps_chinese_and_drops_illegal() {
-        assert_eq!(sanitize_name("截图 2026/12/04 17:30"), "截图 2026-12-04 17-30");
+        assert_eq!(
+            sanitize_name("截图 2026/12/04 17:30"),
+            "截图 2026-12-04 17-30"
+        );
         assert_eq!(sanitize_name("   "), "截图");
         assert_eq!(sanitize_name("a\"b<c>d|e"), "a-b-c-d-e");
     }

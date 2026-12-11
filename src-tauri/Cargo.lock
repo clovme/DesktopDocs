@@ -5082,13 +5082,11 @@ dependencies = [
 name = "tauri-plugin-shot"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "image",
  "serde",
  "serde_json",
  "tauri",
  "tauri-plugin",
- "tauri-plugin-clipboard-manager",
  "windows-sys 0.60.2",
  "xcap",
 ]

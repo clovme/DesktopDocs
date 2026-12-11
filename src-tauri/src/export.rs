@@ -3,7 +3,7 @@
 //! Mermaid / 文件附件卡片由前端先渲染，这里只负责把源码块替换成渲染好的内容。
 
 use base64::Engine as _;
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{Options, Parser, html};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,6 @@ pub struct AttachMeta {
     pub size: i64,
     pub mime: String,
 }
-
 
 /// 打印与屏幕共用的正文样式：中文字体优先、行距偏松、代码块和表格都收在版心内
 const CSS: &str = r#"
@@ -149,9 +148,13 @@ where
     while let Some(rel) = source[pos..].find(open) {
         let start = pos + rel;
         let id_start = start + open.len();
-        let Some(id_len) = source[id_start..].find('"') else { break };
+        let Some(id_len) = source[id_start..].find('"') else {
+            break;
+        };
         let id = &source[id_start..id_start + id_len];
-        let Some(close_rel) = source[start..].find("</a></p>") else { break };
+        let Some(close_rel) = source[start..].find("</a></p>") else {
+            break;
+        };
         let end = start + close_rel + "</a></p>".len();
 
         out.push_str(&source[pos..start]);
@@ -178,7 +181,9 @@ pub fn mermaid_blocks(source: &str, svgs: &[(String, String)]) -> String {
     while let Some(rel) = source[pos..].find(open) {
         let start = pos + rel;
         let body_start = start + open.len();
-        let Some(body_len) = source[body_start..].find("</code></pre>") else { break };
+        let Some(body_len) = source[body_start..].find("</code></pre>") else {
+            break;
+        };
         let body_end = body_start + body_len;
         let end = body_end + "</code></pre>".len();
 
@@ -410,7 +415,10 @@ pub fn html_to_pdf(html: &str, dest: &Path) -> Result<(), String> {
 
 fn file_url(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
-    let enc = s.replace('%', "%25").replace(' ', "%20").replace('#', "%23");
+    let enc = s
+        .replace('%', "%25")
+        .replace(' ', "%20")
+        .replace('#', "%23");
     format!("file:///{enc}")
 }
 
@@ -476,7 +484,10 @@ mod tests {
         let body = md_to_html("```mermaid\ngraph TD\nA --> B\n```\n");
         let out = mermaid_blocks(
             &body,
-            &[("graph TD\nA --> B".into(), "<svg data-dd=\"ok\"></svg>".into())],
+            &[(
+                "graph TD\nA --> B".into(),
+                "<svg data-dd=\"ok\"></svg>".into(),
+            )],
         );
         assert!(out.contains("<figure class=\"dd-diagram\"><svg data-dd=\"ok\"></svg></figure>"));
         assert!(!out.contains("language-mermaid"), "代码块应该已经被图替换");
@@ -517,11 +528,15 @@ mod tests {
         assert_eq!(back.width(), 1400);
 
         // 本来就小的图不动
-        let small: image::RgbImage =
-            image::ImageBuffer::from_fn(400, 300, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 0]));
+        let small: image::RgbImage = image::ImageBuffer::from_fn(400, 300, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 0])
+        });
         let mut small_png = Vec::new();
         small
-            .write_to(&mut std::io::Cursor::new(&mut small_png), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut small_png),
+                image::ImageFormat::Png,
+            )
             .unwrap();
         let (m2, b2) = shrink_image("image/png", small_png.clone());
         assert_eq!(m2, "image/png");
@@ -553,15 +568,15 @@ mod tests {
         let vault = std::env::var("DDC_VAULT").expect("没给 DDC_VAULT");
         let pwd = std::env::var("DDC_PWD").unwrap_or_default();
         let vault_path = PathBuf::from(&vault);
-        let lib = Library::open_with_pass(
-            &vault_path.join(".desktopdocs").join("library.db"),
-            &pwd,
-        )
-        .expect("打不开库");
+        let lib =
+            Library::open_with_pass(&vault_path.join(".desktopdocs").join("library.db"), &pwd)
+                .expect("打不开库");
 
         let mut done = false;
         for path in lib.doc_paths_under("") {
-            let Some(md) = lib.doc_content(&path) else { continue };
+            let Some(md) = lib.doc_content(&path) else {
+                continue;
+            };
             if !md.contains("docimg://") {
                 continue;
             }

@@ -126,7 +126,11 @@ pub(crate) async fn export_doc_pdf(
 
 /// 导出成可读 Markdown：正文解密成 <dest>/<原路径>.md，附件解密成 <dest>/attachments/<id><扩展名>
 #[tauri::command]
-pub(crate) fn export_docs(app: AppHandle, state: State<AppState>, dest: String) -> Result<SyncReport, String> {
+pub(crate) fn export_docs(
+    app: AppHandle,
+    state: State<AppState>,
+    dest: String,
+) -> Result<SyncReport, String> {
     let dest = PathBuf::from(dest);
     if dest.as_os_str().is_empty() {
         return Err("没有选择导出目录".into());

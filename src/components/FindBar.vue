@@ -18,6 +18,7 @@ import { editorVersion } from "../lib/editor";
 const props = defineProps<{ scroller?: HTMLElement | null }>();
 
 const inputEl = ref<HTMLInputElement | null>(null);
+const repEl = ref<HTMLInputElement | null>(null);
 const hits = ref<Hit[]>([]);
 const index = ref(0);
 
@@ -96,6 +97,30 @@ function close() {
   closeFind();
 }
 
+/**
+ * Tab 在查找条里的走法：查找框 →（替换行开着时）替换框。
+ *
+ * 这两个输入框之间夹着「上一个 / 下一个 / 替换 / 关闭」几个图标按钮，
+ * 交给浏览器自己排的话，Tab 会先在这些按钮上挨个转一圈，看起来就像
+ * 根本没跳到第二个输入框。这些按钮都有键盘等价键（Enter / Shift+Enter /
+ * Ctrl+H / Esc），所以干脆让它们退出 Tab 序列，Tab 只在输入框之间走。
+ */
+function onQueryTab(e: KeyboardEvent) {
+  if (e.key !== "Tab" || e.shiftKey) return;
+  if (!showReplace.value) return;
+  e.preventDefault();
+  repEl.value?.focus();
+  repEl.value?.select();
+}
+
+/** 替换框里继续按 Tab：绕回查找框，两个框之间来回倒 */
+function onRepTab(e: KeyboardEvent) {
+  if (e.key !== "Tab" || !e.shiftKey) return;
+  e.preventDefault();
+  inputEl.value?.focus();
+  inputEl.value?.select();
+}
+
 function onGlobalKey(e: KeyboardEvent) {
   if (!findUi.open) return;
   const ctrl = e.ctrlKey || e.metaKey;
@@ -141,13 +166,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKey, true));
         spellcheck="false"
         placeholder="在本篇里查找"
         @keydown.enter.prevent="step($event.shiftKey ? -1 : 1)"
+        @keydown.tab="onQueryTab"
         @keydown.esc.prevent.stop="close"
       />
       <span class="cnt">{{ count }}</span>
-      <button class="nav" title="上一个（Shift+Enter）" @click="step(-1)">
+      <button class="nav" tabindex="-1" title="上一个（Shift+Enter）" @click="step(-1)">
         <Icon name="chev" class="to-up" />
       </button>
-      <button class="nav" title="下一个（Enter）" @click="step(1)">
+      <button class="nav" tabindex="-1" title="下一个（Enter）" @click="step(1)">
         <Icon name="chev" class="to-down" />
       </button>
       <span v-if="canReplace" class="split"></span>
@@ -160,7 +186,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKey, true));
       >
         替换
       </button>
-      <button class="nav" title="关闭（Esc）" @click="close">
+      <button class="nav" tabindex="-1" title="关闭（Esc）" @click="close">
         <Icon name="close" size="sm" />
       </button>
     </div>
@@ -168,10 +194,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKey, true));
     <div v-if="showReplace" class="row rep">
       <Icon name="swap" size="sm" />
       <input
+        ref="repEl"
         v-model="findUi.replacement"
         spellcheck="false"
         placeholder="替换成（留空就是删掉）"
         @keydown.enter.prevent="doReplaceOne"
+        @keydown.tab="onRepTab"
       />
       <button class="txt" :disabled="!hits.length" @click="doReplaceOne">替换</button>
       <button class="txt" :disabled="!hits.length" @click="doReplaceAll">全部替换</button>

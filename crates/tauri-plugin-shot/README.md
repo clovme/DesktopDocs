@@ -1,152 +1,130 @@
 # tauri-plugin-shot
 
-给 Tauri 2 桌面应用用的截图插件：**Alt+A 那种「整屏冻结 → 框选 → 标注 → 交付」的全套流程，一个 crate 带走。**
+面向 Windows / Tauri 2 的**原生 Rust 截图插件**：整屏冻结、框选、整窗选择、九种标注、复制、另存和插入宿主文档。
 
-和宿主只通过三个口子打交道，所以换个项目也能直接用：
+> 要把这个插件搬进别的项目，看 [`USAGE.md`](./USAGE.md)：接入四步、三种去向、全部操作表、可调样式和常见坑都在那里。本文件只讲设计取舍与实现要点。
 
-- 藏谁 / 叫回谁 —— `set_main_window("main")`
-- 回车默认去哪 —— `set_default_action("copy" | "save" | "insert")`
-- 插入文档怎么通知 —— emit `shot:committed`，payload `{ path, name }`
+覆盖层不使用 WebView、HTML、Vue 或 Canvas。插件在专用 Win32 UI 线程创建原生窗口，用 GDI 双缓冲绘制冻结帧、选区、工具栏和标注；中文文字与便签使用原生 `EDIT` 控件。
 
-覆盖层页面（Vue 单文件 HTML）内嵌在 `assets/overlay.html`，由插件自己的 `shot://` 协议提供，**不占宿主的 `dist/`**。
+## 设计要点
 
----
+- **冻结帧不走 PNG 中间链路**：`xcap` 返回的 RGBA 位图直接转为内存 DIB，不再编码整屏 PNG、写临时目录、读取协议或等待浏览器解码。
+- **无 WebView 首启成本**：没有覆盖层页面、JavaScript 初始化、`ready` IPC 和 WebView2 焦点补偿。
+- **独立 UI 线程**：截图消息循环不阻塞 Tauri 主事件循环。
+- **主窗口显隐**：隐藏前关闭 DWM 过渡，等待合成器提交隐藏帧后抓屏，避免把主窗口残影拍进去。
+- **零外部依赖交付**：复制直接写 Win32 `CF_DIB` 剪贴板，不要求宿主注册剪贴板插件；另存使用原生保存对话框；插入通过临时 PNG + `shot:committed` 事件交给宿主附件管道。
 
-## 接入（三步）
+## 接入
 
 ### 1. 加依赖
 
 ```toml
-# src-tauri/Cargo.toml
 [dependencies]
 tauri-plugin-shot = { path = "../crates/tauri-plugin-shot" }
-# 插件复制图片用官方剪贴板插件，宿主必须也注册它（见第 2 步）
-tauri-plugin-clipboard-manager = "2"
 ```
 
-### 2. 注册
+### 2. 注册并配置
 
 ```rust
 tauri::Builder::default()
-    .plugin(tauri_plugin_clipboard_manager::init())   // copy 这条要用
     .plugin(tauri_plugin_shot::init())
     .setup(|app| {
-        tauri_plugin_shot::set_main_window("main");            // 截图时藏它、结束叫回它
-        tauri_plugin_shot::set_default_action("copy");         // 回车默认复制
+        tauri_plugin_shot::set_main_window("main");
+        tauri_plugin_shot::set_default_action("copy"); // copy / save / insert
+        tauri_plugin_shot::set_hide_window(true);
         Ok(())
     })
 ```
 
-### 3. 权限（capability 两份）
+### 3. 主窗口权限
 
 ```json
-// src-tauri/capabilities/default.json —— 主窗口只要「能发起截图」
-{ "windows": ["main"], "permissions": ["shot:allow-start"] }
-```
-
-```json
-// src-tauri/capabilities/shot.json —— 覆盖层窗口要全套命令 + 关窗 + 聚焦
 {
-  "identifier": "shot",
-  "windows": ["shot-*"],
-  "permissions": [
-    "core:default",
-    "core:window:default",
-    "core:window:allow-close",
-    "core:window:allow-set-focus",
-    "dialog:default",
-    "shot:default"
-  ]
+  "windows": ["main"],
+  "permissions": ["shot:allow-start"]
 }
 ```
 
-`dialog:default` 是「另存为」用的（覆盖层调 `@tauri-apps/plugin-dialog`），所以宿主也要 `.plugin(tauri_plugin_dialog::init())`。
+不再需要 `shot-*` 窗口 capability、`dialog` 权限或截图自定义协议。
 
----
-
-## 用法
+## 发起截图
 
 ```rust
-// 框选（每个屏都开一层覆盖窗）
+// 每块屏显示冻结帧，等待用户框选
 tauri_plugin_shot::start(app.handle(), "region")?;
 
-// 全屏：只给光标所在那块屏开窗，进去就整屏预选
+// 只处理光标所在屏，并预选整屏进入标注
 tauri_plugin_shot::start(app.handle(), "full")?;
 ```
 
-前端：
+前端入口保持不变：
 
 ```ts
 import { invoke } from "@tauri-apps/api/core";
 await invoke("plugin:shot|start", { mode: "region" });
 ```
 
-点「插入」时，插件把 PNG 落到 `%TEMP%\tauri-plugin-shot-inbox\`（保留 24h），然后：
+取消当前会话：
 
 ```ts
-import { listen } from "@tauri-apps/api/event";
-listen<{ path: string; name: string | null }>("shot:committed", async (e) => {
-  // 自己决定怎么进文档：导入附件、插入图片、上传……插件不管
-  await myImportAttachment(e.payload.path);
-});
+await invoke("plugin:shot|cancel");
 ```
 
----
-
-## 命令与事件
-
-| 命令 | 作用 |
-| --- | --- |
-| `plugin:shot\|start { mode }` | 起一轮：`region` / `full` |
-| `plugin:shot\|info { label }` | 覆盖层取自己那块屏的数据（冻结帧地址、预选区、默认去向） |
-| `plugin:shot\|ready { label }` | 页面画好了，亮窗 + 抢焦点 |
-| `plugin:shot\|window_at { x, y }` | 光标下的顶层窗口（整窗吸附） |
-| `plugin:shot\|commit { png, action, dest, name }` | 交付：`copy` / `save` / `insert` |
-| `plugin:shot\|cancel` | 取消，关窗、删冻结帧、恢复主窗口 |
-
-| 事件 | 时机 |
-| --- | --- |
-| `shot:committed` | `action = insert` 且临时文件已落盘，payload `{ path, name }` |
-
-`shot://` 协议同时提供 `mon-<n>.png`（冻结帧，只认当前会话目录）和 `overlay.html`（内嵌页面）。
-
----
-
-## 覆盖层里的操作
+## 操作
 
 | 操作 | 效果 |
 | --- | --- |
-| 拖动 | 框选 |
-| 单击高亮的窗口 | 选中整个窗口 |
-| 双击选区内部 | 直接完成，按默认去向交付（复制 / 另存 / 插入） |
-| 双击某个窗口 | 等同「选中整窗 + 完成」，一次把那个窗口截走 |
-| `Enter` | 框选阶段进标注；标注阶段完成 |
-| `1`–`9` | 切标注工具 |
-| `Ctrl+C` / `Ctrl+S` | 复制 / 另存 |
-| `Ctrl+Z` / `Ctrl+Shift+Z` | 撤销 / 重做 |
-| `Esc` | 取消（正在输入文字时先关掉输入框） |
+| 拖动 | 框选；已有选区时可移动或拖八个控制点调整 |
+| 单击高亮窗口 | 选中整个窗口 |
+| 双击选区 | 按默认去向完成 |
+| `Enter` | 框选阶段进入标注；标注阶段完成 |
+| `1`–`9` | 矩形、椭圆、箭头、画笔、高亮、马赛克、文字、编号、便签 |
+| 拖动时按住 `Shift` | 矩形 / 椭圆锁成正方形 / 正圆（边长按较短的一边收），箭头 / 画笔 / 高亮锁成水平或垂直直线 |
+| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | 撤销 / 重做 |
+| `Ctrl+C` / `Ctrl+S` | 复制 / 另存 PNG |
+| `Esc` | 取消；文字输入时先关闭输入框 |
+| 文字 / 便签输入 | `Enter` 提交，`Shift+Enter` 换行，`Esc` 放弃 |
 
-「双击完成」只在选区里生效：双击底部工具条、文本框，或当前挂着编号工具时都不算收工——编号本来就是「点一下落一个号」，双击是在连放两个号。
+工具条是一行白色圆角浮条（高 50 逻辑像素，按钮 36、图标 24，刻意做得厚实一些），右边缘与选区右边缘对齐，从左到右依次是：形状族（矩形 / 椭圆）｜ 线条族（箭头 · 画笔 · 高亮）｜ 其他（马赛克 · 文字 · 编号 · 便签）｜ 撤销 · 重做 ｜ 另存 · 取消 · 完成；选中工具后，下方另浮一条七色与四档线宽面板，和浮条左边对齐。形状族与线条族是**下拉按钮组**：一颗药丸分成「工具图标 + 细线 + 小三角」，点主体直接用当前工具，点小三角向下弹出选项面板（矩形 / 椭圆，箭头 / 画笔 / 高亮，带图标与名字，当前项用强调色），选完自动收起并把药丸图标换成所选工具。**工具可以选中也可以取消**：正用着的工具再点一次就取消（药丸失去强调色、属性条收起），此时拖选区内部是移动选区而不是画图，再点一下就重新选中；下拉面板里点当前生效的那项同样是取消。按钮悬停会高亮并浮出名字、鼠标变回普通箭头，撤销/重做在没有对应历史时置灰。图标与浮条用 GDI+ 抗锯齿绘制。
 
----
+「完成」直接按设置里的默认去向走（默认就是复制），所以浮条上不再单独放复制按钮；需要复制而不想结束时用 `Ctrl+C`，`Ctrl+S` 另存。
 
-## 改界面
+标注的线条都走 GDI+ 抗锯齿绘制（矩形、椭圆、画笔、高亮、箭头、序号徽标），斜边和圆弧没有台阶；箭头的杆是**从尾端一个尖点起笔、往头部逐渐变粗**的锥形（尾宽为 0，头根部约 1 倍线宽），前端会伸进头部里把凹口填死，杆和头之间没有白色接缝；头部是根部内凹的实心三角（燕尾），长度随线宽走（线宽 ×5.2，最小 18 逻辑像素，短箭头最多占一半）。
 
-覆盖层源码在宿主的 `src/shot/`（`ShotOverlay.vue` + `shot.scss`），构建资产：
+还没框出选区时，桌面保持原样、不压暗，鼠标划过的窗口会描边并浮出窗口名，单击即整窗选中；一旦已有选区，这层高亮就不再出现，避免和选框的八个控制点抢视觉（此时仍可单击某个窗口直接切整窗），同时选区外才压暗。
 
-```bash
-pnpm build:shot-ui     # vite build --config vite.shot.config.ts && node scripts/build-shot-overlay.mjs
+还没圈定选区（或正在拉选区）时，光标旁会跟一块**取色放大镜**：6 倍最近邻放大光标附近的像素、十字线对准当前像素，下面两行列出屏幕坐标和该点色值（`#RRGGBB`）。面板默认贴在光标右下，贴近屏幕边缘时自动翻到另一侧，鼠标移到工具条上时隐藏。
+
+鼠标形状会跟着命中目标走：浮条上是箭头；八个控制点上按方向给斜向 / 单向缩放指针；选择阶段压在选框内部或框线上给四向移动指针；标注阶段仍是当前工具的十字或 I 形，按下之后指针固定成这次拖拽对应的形状。
+
+## 插入宿主文档
+
+插件将最终选区编码成 PNG，写到 `%TEMP%\tauri-plugin-shot-inbox\`（保留 24 小时），然后发出：
+
+```ts
+import { listen } from "@tauri-apps/api/event";
+
+listen<{ path: string; name: string | null }>("shot:committed", async (event) => {
+  await myImportAttachment(event.payload.path);
+});
 ```
 
-产物落在 `assets/overlay.html`（单文件，约 106 KB）。**这个文件要一起提交**，否则拷走 plugin 的人没法构建。
+插件不知道宿主的数据库或附件格式；加密入库、正文引用和索引仍由宿主处理。
 
-开发时插件自动指向宿主 Vite dev server 的 `shot.html`（`app.config().build.dev_url`），改样式有 HMR；只有打包后才吃内嵌那份。所以调 UI 时跑 `pnpm tauri dev`，出正式包前记得 `pnpm build:shot-ui`。
+## 源码结构
 
----
+```text
+src/
+  lib.rs       插件入口、配置、start/cancel 命令
+  native.rs    Win32 消息循环、原生窗口、GDI 绘制、交互与结果交付
+  capture.rs   xcap 抓屏，输出内存 RGBA 位图
+  hit.rs       EnumWindows / DWM 窗口感知与主窗口过渡控制
+  naming.rs    插入临时件命名和清理
+```
 
 ## 已知边界
 
-- **Windows 优先**：抓屏走 `xcap`（跨平台），但「光标下是哪个窗口」是纯 Win32（`EnumWindows` + DWM 扩展边框 + 隐藏 DWM 过渡）。mac/Linux 上 `window_at` 返回 `None`，整窗吸附失效，框选与标注照常。
-- **全局快捷键不在插件里**：`tauri-plugin-global-shortcut` 是单例管理器，插件自己注册会和宿主互相 `unregister_all` 踩掉。快捷键归宿主，插件只暴露 `start()`。
-- **移动端不支持**：覆盖层是多窗口 + 抓屏，只有桌面。
-- **插入只给路径**：插件不知道宿主的附件管道，落一个临时 PNG 就撒手，接不接、怎么接由宿主决定。
+- 当前原生覆盖层仅支持 Windows；非 Windows 调用会明确返回不支持。
+- 抓屏继续使用 `xcap` 当前路径，独占全屏游戏、DRM 内容和 HDR 仍受底层抓屏能力限制。
+- 多屏、负坐标和混合 DPI 按物理像素实现，但需要在对应硬件组合上分别验证。
+- 标注支持整体撤销/重做，不支持选中单个对象后再次编辑。

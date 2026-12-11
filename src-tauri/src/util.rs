@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State};
 use zeroize::Zeroizing;
@@ -93,7 +93,11 @@ pub(crate) fn settings_file(app: &AppHandle) -> PathBuf {
 pub(crate) fn legacy_settings_files(app: &AppHandle) -> Vec<PathBuf> {
     let dir = config_dir(app);
     let mut out = vec![dir.join(settings_store::file_name())];
-    out.extend(settings_store::old_file_names().iter().map(|name| dir.join(name)));
+    out.extend(
+        settings_store::old_file_names()
+            .iter()
+            .map(|name| dir.join(name)),
+    );
     out
 }
 
@@ -305,7 +309,10 @@ pub(crate) fn parse_byte_range(raw: &str, total: u64) -> Result<Option<(u64, u64
 pub(crate) static PREVIEW_MEMORY_LIMIT: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(96 * 1024 * 1024);
 
-pub(crate) fn cached_attachment(state: &State<AppState>, id: &str) -> Option<(String, Arc<Vec<u8>>)> {
+pub(crate) fn cached_attachment(
+    state: &State<AppState>,
+    id: &str,
+) -> Option<(String, Arc<Vec<u8>>)> {
     state
         .att_cache
         .lock()
@@ -317,7 +324,10 @@ pub(crate) fn cached_attachment(state: &State<AppState>, id: &str) -> Option<(St
 
 /// 在后台线程里读密文、解密并放进缓存。这里故意不长时间持有 library 锁：
 /// 视频 30MB 在调试版要十几秒，如果锁着库，保存正文、列附件都会被拖住。
-pub(crate) fn load_attachment_cached(state: &State<AppState>, id: &str) -> Option<(String, Arc<Vec<u8>>)> {
+pub(crate) fn load_attachment_cached(
+    state: &State<AppState>,
+    id: &str,
+) -> Option<(String, Arc<Vec<u8>>)> {
     if let Some(hit) = cached_attachment(state, id) {
         return Some(hit);
     }
@@ -601,7 +611,6 @@ pub(crate) fn machine_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "本机".to_string())
 }
 
-
 pub(crate) static GIT_LAST: Mutex<Option<GitSyncInfo>> = Mutex::new(None);
 pub(crate) static GIT_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -650,12 +659,8 @@ mod preview_cache_tests {
         assert_eq!(res.status(), 206);
         assert_eq!(res.body().as_slice(), b"2345");
 
-        let head = media_response_from_file(
-            "application/pdf",
-            &file,
-            &tauri::http::Method::HEAD,
-            None,
-        );
+        let head =
+            media_response_from_file("application/pdf", &file, &tauri::http::Method::HEAD, None);
         assert_eq!(head.status(), 200);
         assert!(head.body().is_empty());
 

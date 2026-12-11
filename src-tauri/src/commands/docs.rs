@@ -9,7 +9,11 @@ use crate::state::{AppState, SEARCH_INDEX_BUILDING, mark_refs_dirty};
 use crate::util::{is_markdown, vault_root, with_lib};
 
 #[tauri::command]
-pub(crate) fn read_doc(app: AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
+pub(crate) fn read_doc(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<String, String> {
     with_lib(&app, &state, |l| {
         // 打开一次记一次，供导航树的「使用频率」排序
         l.bump_open(&path);

@@ -8,16 +8,6 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [vue()],
 
-  build: {
-    rollupOptions: {
-      // 截图覆盖层是独立页面：不加载整个主界面，打开更快，也不会和文档库抢状态
-      input: {
-        main: "index.html",
-        shot: "shot.html",
-      },
-    },
-  },
-
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

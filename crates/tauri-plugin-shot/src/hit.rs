@@ -18,31 +18,12 @@ pub struct Hit {
     pub title: String,
 }
 
-#[cfg(windows)]
-pub fn cursor_pos() -> (i32, i32) {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
-    unsafe {
-        let mut p = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut p) != 0 {
-            (p.x, p.y)
-        } else {
-            (0, 0)
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub fn cursor_pos() -> (i32, i32) {
-    (0, 0)
-}
-
 /// 开关某个窗口的 DWM 过渡动画。隐藏宿主主窗口前关掉，否则合成器会把它淡出
 /// 描一帧，冻结帧里就留下半透明的自己。
 #[cfg(windows)]
 pub fn set_transitions(win: &tauri::WebviewWindow, enabled: bool) {
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
     };
     let Ok(h) = win.hwnd() else { return };
     let value: i32 = if enabled { 0 } else { 1 };
@@ -63,11 +44,11 @@ pub fn set_transitions(_win: &tauri::WebviewWindow, _enabled: bool) {}
 pub fn window_at(px: i32, py: i32) -> Option<Hit> {
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+        DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible,
+        EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible,
     };
 
     struct Ctx {
@@ -216,7 +197,7 @@ pub fn window_at(_px: i32, _py: i32) -> Option<Hit> {
 #[cfg(windows)]
 fn window_title(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT,
+        SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_GETTEXT,
     };
 
     let mut buf = [0u16; 512];

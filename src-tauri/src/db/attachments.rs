@@ -445,9 +445,9 @@ impl Library {
             Ok(s) => s,
             Err(_) => return vec![],
         };
-        let rows: Vec<(String, String, u64)> = match st
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)))
-        {
+        let rows: Vec<(String, String, u64)> = match st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?))
+        }) {
             Ok(it) => it.flatten().collect(),
             Err(_) => return vec![],
         };

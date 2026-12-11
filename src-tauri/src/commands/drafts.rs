@@ -29,7 +29,11 @@ pub(crate) fn draft_get(
 }
 
 #[tauri::command]
-pub(crate) fn draft_clear(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+pub(crate) fn draft_clear(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<(), String> {
     with_lib(&app, &state, |l| {
         l.draft_clear(&path);
         Ok(())

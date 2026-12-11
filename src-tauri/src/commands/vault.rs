@@ -7,7 +7,9 @@ use crate::db;
 use crate::docfile;
 use crate::state::{AppState, reset_refs};
 use crate::types::{DataDirs, TreeNode, VaultStats};
-use crate::util::{documents_dir, ensure_vault, read_settings, safe_join, vault_root, with_lib, write_settings};
+use crate::util::{
+    documents_dir, ensure_vault, read_settings, safe_join, vault_root, with_lib, write_settings,
+};
 
 #[tauri::command]
 pub(crate) fn default_vault_path(app: AppHandle) -> String {
@@ -34,7 +36,11 @@ pub(crate) fn prepare_data_dir(app: AppHandle, _location: String) -> Result<Stri
 }
 
 #[tauri::command]
-pub(crate) fn open_vault(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+pub(crate) fn open_vault(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<(), String> {
     let root = PathBuf::from(&path);
     ensure_vault(&root)?;
     // 记一下原来是哪个库：重新装界面时也会走这里（路径没变，口令必须留着）
@@ -138,7 +144,11 @@ pub(crate) fn path_exists(path: String) -> bool {
 }
 
 #[tauri::command]
-pub(crate) fn resolve_path(app: AppHandle, state: State<AppState>, path: String) -> Result<String, String> {
+pub(crate) fn resolve_path(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<String, String> {
     let root = vault_root(&app, &state)?;
     let p = path.trim_start_matches(['/', '\\']);
     // 文档：正文文件是 documents/<文件夹>/<id>.dd，点「在资源管理器中显示」要指向它
@@ -170,7 +180,11 @@ pub(crate) fn vault_stats(app: AppHandle, state: State<AppState>) -> Result<Vaul
 }
 
 #[tauri::command]
-pub(crate) fn reveal_path(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+pub(crate) fn reveal_path(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<(), String> {
     let root = vault_root(&app, &state)?;
     let abs = path_or_abs(&root, &path)?;
     // 统一打开「所在目录」而不是 /select 定位文件：
@@ -244,7 +258,11 @@ pub(crate) fn fs_exists(path: String) -> bool {
 }
 
 #[tauri::command]
-pub(crate) fn open_path(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+pub(crate) fn open_path(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<(), String> {
     let root = vault_root(&app, &state)?;
     let abs = path_or_abs(&root, &path)?;
     let target = path_nearest_existing(&abs);

@@ -6,7 +6,8 @@ use tauri::AppHandle;
 use crate::git;
 use crate::types::GitSyncInfo;
 use crate::util::{
-    GIT_BUSY, GIT_LAST, checkpoint_lib, machine_name, read_settings, remember_git, vault_of_settings,
+    GIT_BUSY, GIT_LAST, checkpoint_lib, machine_name, read_settings, remember_git,
+    vault_of_settings,
 };
 
 #[tauri::command]

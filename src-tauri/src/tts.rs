@@ -143,8 +143,8 @@ fn sha256_rounds(state: [u32; 8], words: &[u32], first_round: usize) -> [u32; 8]
             + ((g ^ (e & (f ^ g))) as u64)
             + (constants[index] as u64)
             + (words[index] as u64);
-        let t2 = ((rot_a >> 2) ^ (rot_a >> 13) ^ (rot_a >> 22))
-            + (((a & b) | (c & (a | b))) as u64);
+        let t2 =
+            ((rot_a >> 2) ^ (rot_a >> 13) ^ (rot_a >> 22)) + (((a & b) | (c & (a | b))) as u64);
         let next_a = (t1 + t2) as u32;
         let next_e = (d as u64 + t1) as u32;
         (a, b, c, d, e, f, g, h) = (next_a, a, b, c, next_e, e, f, g);
@@ -363,7 +363,10 @@ fn cs64_digest(data: &[u8], digest: &[u8; 32]) -> (u32, u32) {
         .enumerate()
         .map(|(i, (coefficient, _))| coefficient.wrapping_mul(factors[i % 2]))
         .collect();
-    let mut offsets: Vec<u32> = CS64_COEFFICIENTS.iter().map(|(_, offset)| *offset).collect();
+    let mut offsets: Vec<u32> = CS64_COEFFICIENTS
+        .iter()
+        .map(|(_, offset)| *offset)
+        .collect();
 
     let mut prefixed = Vec::with_capacity(data.len() + 1);
     prefixed.push(0);
@@ -633,7 +636,11 @@ fn split_chunks(text: &str) -> Vec<String> {
     chunks
 }
 
-fn build_request(connection_id: &str, gec: &str, muid: &str) -> Result<tungstenite::http::Request<()>, String> {
+fn build_request(
+    connection_id: &str,
+    gec: &str,
+    muid: &str,
+) -> Result<tungstenite::http::Request<()>, String> {
     let mut key = [0u8; 16];
     getrandom::getrandom(&mut key).map_err(|e| format!("随机数失败：{e}"))?;
     let url = format!(
@@ -666,7 +673,9 @@ fn synthesize_chunk(text: &str, voice: &str, rate: i32) -> Result<Vec<u8>, Strin
     let request = build_request(&connection_id, &gec, &muid)?;
     let (mut socket, _) = connect(request).map_err(|e| format!("连接语音服务失败：{e}"))?;
     if let MaybeTlsStream::NativeTls(stream) = socket.get_mut() {
-        let _ = stream.get_ref().set_read_timeout(Some(Duration::from_secs(45)));
+        let _ = stream
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(45)));
     }
 
     let timestamp = utc_date_string();
@@ -695,9 +704,7 @@ fn synthesize_chunk(text: &str, voice: &str, rate: i32) -> Result<Vec<u8>, Strin
 
     let mut audio = Vec::new();
     loop {
-        let msg = socket
-            .read()
-            .map_err(|e| format!("读取语音流失败：{e}"))?;
+        let msg = socket.read().map_err(|e| format!("读取语音流失败：{e}"))?;
         match msg {
             Message::Text(text) => {
                 if let Some(header_end) = text.find("\r\n\r\n") {
@@ -993,7 +1000,10 @@ pub fn synthesize_piece(
     let chars = piece.chars().count();
     let path = cache_path(piece, voice, synth);
     if path.is_file() {
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|blob| open_audio(&blob)) {
+        match std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|blob| open_audio(&blob))
+        {
             Ok(audio) => {
                 return Ok(TtsAudio {
                     audio: STANDARD.encode(audio),
@@ -1056,15 +1066,9 @@ mod tests {
     #[test]
     fn gec_matches_python_edge_tts() {
         assert_eq!(
-            token_hash(
-                b"1340447340000000006A5AA1D4EAFF4E9FB37E23D68491D6F4"
-            )
-            .0
+            token_hash(b"1340447340000000006A5AA1D4EAFF4E9FB37E23D68491D6F4").0
                 + "-"
-                + &token_hash(
-                    b"1340447340000000006A5AA1D4EAFF4E9FB37E23D68491D6F4"
-                )
-                .1,
+                + &token_hash(b"1340447340000000006A5AA1D4EAFF4E9FB37E23D68491D6F4").1,
             "6D50DDDB91812C33-DD68EFB01898B0750C9797D51A5FF93471DFDAE6888A1039D532CBDCCE54545D"
         );
     }

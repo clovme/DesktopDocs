@@ -307,42 +307,6 @@
           "markdownDescription": "Denies the cancel command without any pre-configured scope."
         },
         {
-          "description": "Enables the commit command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-commit",
-          "markdownDescription": "Enables the commit command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the commit command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-commit",
-          "markdownDescription": "Denies the commit command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the info command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-info",
-          "markdownDescription": "Enables the info command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the info command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-info",
-          "markdownDescription": "Denies the info command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the ready command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-ready",
-          "markdownDescription": "Enables the ready command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the ready command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-ready",
-          "markdownDescription": "Denies the ready command without any pre-configured scope."
-        },
-        {
           "description": "Enables the start command without any pre-configured scope.",
           "type": "string",
           "const": "allow-start",
@@ -355,22 +319,10 @@
           "markdownDescription": "Denies the start command without any pre-configured scope."
         },
         {
-          "description": "Enables the window_at command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-window-at",
-          "markdownDescription": "Enables the window_at command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the window_at command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-window-at",
-          "markdownDescription": "Denies the window_at command without any pre-configured scope."
-        },
-        {
-          "description": "截图插件的默认权限：起一轮截图、覆盖层取页面数据、上报就绪、按坐标查光标下窗口、提交或取消。\n覆盖层窗口（宿主里按窗口标签授权）需要这一组；宿主主窗口只需要 allow-start。\n\n#### This default permission set includes:\n\n- `allow-start`\n- `allow-info`\n- `allow-ready`\n- `allow-window-at`\n- `allow-commit`\n- `allow-cancel`",
+          "description": "原生截图插件的默认权限：发起或取消截图。\n宿主主窗口通常只需要 allow-start；原生覆盖层不经过 WebView 权限模型。\n\n#### This default permission set includes:\n\n- `allow-start`\n- `allow-cancel`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "截图插件的默认权限：起一轮截图、覆盖层取页面数据、上报就绪、按坐标查光标下窗口、提交或取消。\n覆盖层窗口（宿主里按窗口标签授权）需要这一组；宿主主窗口只需要 allow-start。\n\n#### This default permission set includes:\n\n- `allow-start`\n- `allow-info`\n- `allow-ready`\n- `allow-window-at`\n- `allow-commit`\n- `allow-cancel`"
+          "markdownDescription": "原生截图插件的默认权限：发起或取消截图。\n宿主主窗口通常只需要 allow-start；原生覆盖层不经过 WebView 权限模型。\n\n#### This default permission set includes:\n\n- `allow-start`\n- `allow-cancel`"
         }
       ]
     }

@@ -61,13 +61,29 @@ pub fn ensure_repo(dir: &Path, url: &str) -> Result<(), String> {
     if !is_repo(dir) {
         run(Some(dir), &["init"], Duration::from_secs(30))?;
         // 空库没有 HEAD，先定到 main，后面 commit 才不会漂到 master
-        let _ = run(Some(dir), &["symbolic-ref", "HEAD", "refs/heads/main"], Duration::from_secs(20));
+        let _ = run(
+            Some(dir),
+            &["symbolic-ref", "HEAD", "refs/heads/main"],
+            Duration::from_secs(20),
+        );
     }
     if !url.is_empty() {
-        let has = run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20));
+        let has = run(
+            Some(dir),
+            &["remote", "get-url", "origin"],
+            Duration::from_secs(20),
+        );
         match has {
-            Ok(_) => run(Some(dir), &["remote", "set-url", "origin", url], Duration::from_secs(20))?,
-            Err(_) => run(Some(dir), &["remote", "add", "origin", url], Duration::from_secs(20))?,
+            Ok(_) => run(
+                Some(dir),
+                &["remote", "set-url", "origin", url],
+                Duration::from_secs(20),
+            )?,
+            Err(_) => run(
+                Some(dir),
+                &["remote", "add", "origin", url],
+                Duration::from_secs(20),
+            )?,
         };
     }
     write_exclude(dir);
@@ -113,13 +129,25 @@ pub(super) fn ensure_identity(dir: &Path) {
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
     if !has_name {
-        let _ = run(Some(dir), &["config", "user.name", "文档笔记"], Duration::from_secs(15));
+        let _ = run(
+            Some(dir),
+            &["config", "user.name", "文档笔记"],
+            Duration::from_secs(15),
+        );
     }
-    let has_email = run(Some(dir), &["config", "user.email"], Duration::from_secs(15))
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
+    let has_email = run(
+        Some(dir),
+        &["config", "user.email"],
+        Duration::from_secs(15),
+    )
+    .map(|s| !s.trim().is_empty())
+    .unwrap_or(false);
     if !has_email {
-        let _ = run(Some(dir), &["config", "user.email", "desktopdocs@localhost"], Duration::from_secs(15));
+        let _ = run(
+            Some(dir),
+            &["config", "user.email", "desktopdocs@localhost"],
+            Duration::from_secs(15),
+        );
     }
 }
 
@@ -130,7 +158,11 @@ pub(super) fn count_lines(s: &str) -> u32 {
 }
 
 pub(super) fn dirty_count(dir: &Path) -> Result<u32, String> {
-    let out = run(Some(dir), &["status", "--porcelain"], Duration::from_secs(60))?;
+    let out = run(
+        Some(dir),
+        &["status", "--porcelain"],
+        Duration::from_secs(60),
+    )?;
     Ok(count_lines(&out))
 }
 
@@ -154,14 +186,22 @@ pub(super) fn head_tree(dir: &Path) -> Option<String> {
 /// 让 HEAD 挪到这个提交上。不做这一步，工作区永远相对「空 HEAD」比对，
 /// 所有文件都算未提交 —— 界面上的「未备份」提示图标就一直亮着。
 pub(super) fn set_head(dir: &Path, rev: &str) {
-    let _ = run(Some(dir), &["update-ref", "HEAD", rev], Duration::from_secs(40));
+    let _ = run(
+        Some(dir),
+        &["update-ref", "HEAD", rev],
+        Duration::from_secs(40),
+    );
 }
 
 /// 仓库配了远端没有
 pub fn has_remote(dir: &Path) -> bool {
-    run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20))
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
+    run(
+        Some(dir),
+        &["remote", "get-url", "origin"],
+        Duration::from_secs(20),
+    )
+    .map(|s| !s.trim().is_empty())
+    .unwrap_or(false)
 }
 
 /// 本机有没有「新快照还没推」：只看本地标签和 ddc.pushed，不访问远端。
@@ -186,9 +226,13 @@ pub fn remote_offline(dir: &Path) -> bool {
 
 /// 本机最新快照的标签已经推过没有（推过就返回 None，等于跳过）
 pub(super) fn pushed_tag(dir: &Path) -> String {
-    run(Some(dir), &["config", "--get", "ddc.pushed"], Duration::from_secs(20))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
+    run(
+        Some(dir),
+        &["config", "--get", "ddc.pushed"],
+        Duration::from_secs(20),
+    )
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default()
 }
 
 pub fn state(dir: &Path) -> GitRepoState {
@@ -197,13 +241,27 @@ pub fn state(dir: &Path) -> GitRepoState {
         return st;
     }
     st.is_repo = true;
-    st.branch = run(Some(dir), &["symbolic-ref", "--short", "HEAD"], Duration::from_secs(20))
-        .or_else(|_| run(Some(dir), &["rev-parse", "--abbrev-ref", "HEAD"], Duration::from_secs(20)))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    st.remote = run(Some(dir), &["remote", "get-url", "origin"], Duration::from_secs(20))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+    st.branch = run(
+        Some(dir),
+        &["symbolic-ref", "--short", "HEAD"],
+        Duration::from_secs(20),
+    )
+    .or_else(|_| {
+        run(
+            Some(dir),
+            &["rev-parse", "--abbrev-ref", "HEAD"],
+            Duration::from_secs(20),
+        )
+    })
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default();
+    st.remote = run(
+        Some(dir),
+        &["remote", "get-url", "origin"],
+        Duration::from_secs(20),
+    )
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default();
     st.dirty = dirty_count(dir).unwrap_or(0);
 
     // 快照模式：状态全看标签，不看分支的领先 / 落后
@@ -279,8 +337,7 @@ pub fn clear_onboarding_scaffold(target: &Path) -> Result<(), String> {
         }
     }
     if meta.is_dir() {
-        std::fs::remove_dir_all(&meta)
-            .map_err(|e| format!("清理临时元数据目录失败：{e}"))?;
+        std::fs::remove_dir_all(&meta).map_err(|e| format!("清理临时元数据目录失败：{e}"))?;
     }
     Ok(())
 }
@@ -295,13 +352,20 @@ pub(super) fn desktopdocs_is_scaffold(meta: &Path) -> Result<bool, String> {
     let onboarding_cfg = Path::new("desktopdocs.cfg");
     let mut stack = vec![meta.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).map_err(|e| format!("读取 {} 失败：{e}", dir.display()))? {
+        for e in std::fs::read_dir(&dir).map_err(|e| format!("读取 {} 失败：{e}", dir.display()))?
+        {
             let e = e.map_err(|e| format!("读取 {} 失败：{e}", dir.display()))?;
-            let ft = e.file_type().map_err(|e| format!("读取文件类型失败：{e}"))?;
+            let ft = e
+                .file_type()
+                .map_err(|e| format!("读取文件类型失败：{e}"))?;
             if ft.is_dir() {
                 stack.push(e.path());
             } else {
-                let rel = e.path().strip_prefix(meta).unwrap_or(&e.path()).to_path_buf();
+                let rel = e
+                    .path()
+                    .strip_prefix(meta)
+                    .unwrap_or(&e.path())
+                    .to_path_buf();
                 if rel != window_state && rel != onboarding_cfg {
                     return Ok(false);
                 }
@@ -344,10 +408,18 @@ pub fn clone(url: &str, target: &Path) -> Result<(), String> {
         ) {
             return Err(format!("克隆成功，但检出最新快照 {tag} 失败：{e}"));
         }
-    } else if let Ok(s) = run(Some(target), &["symbolic-ref", "--short", "HEAD"], Duration::from_secs(20)) {
+    } else if let Ok(s) = run(
+        Some(target),
+        &["symbolic-ref", "--short", "HEAD"],
+        Duration::from_secs(20),
+    ) {
         // 空仓库克隆下来没有分支：先定到 main，否则第一次提交会漂
         if s.trim().is_empty() {
-            let _ = run(Some(target), &["symbolic-ref", "HEAD", "refs/heads/main"], Duration::from_secs(20));
+            let _ = run(
+                Some(target),
+                &["symbolic-ref", "HEAD", "refs/heads/main"],
+                Duration::from_secs(20),
+            );
         }
     }
     write_exclude(target);
@@ -356,4 +428,3 @@ pub fn clone(url: &str, target: &Path) -> Result<(), String> {
 }
 
 /* --------------------------- 快照：孤儿提交 + 标签 --------------------------- */
-

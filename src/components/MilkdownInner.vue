@@ -34,7 +34,7 @@ import { mermaidPlugins } from "../lib/mermaid";
 import { chartPlugins } from "../lib/chart";
 import { attachmentPlugins } from "../lib/attachment";
 import { codeBlockOptions, codeBlockEditablePlugin } from "../lib/codeblock";
-import { cardTrailingPlugin, stripBlankParagraphsBetweenCards } from "../lib/cards";
+import { cardTrailingPlugin, stripBlankParagraphsBetweenCards, ensureTrailingParagraph } from "../lib/cards";
 import { stripEmptyDiagramFences } from "../lib/diagrams";
 import { bindCodeBlockExtras } from "../lib/codefold";
 
@@ -59,24 +59,38 @@ const EMPTY_DOC = {
   value: { type: "doc", content: [{ type: "paragraph" }] },
 };
 
-/** 空文档提示：样式见 _editor-typography.scss 的 p.is-editor-empty::before */
-const emptyDocPlaceholder = $prose(
+/** 能落光标、但一个字都没有的块：空段落，或只剩一个换行（Markdown 里落成一条 `<br />`） */
+const isBlankTextblock = (node: any) =>
+  !!node?.isTextblock &&
+  (node.content.size === 0 ||
+    (node.content.size === 1 && node.firstChild?.type.name === "hardbreak"));
+
+/**
+ * 空行提示：每一个能落光标的空块都挂一条。
+ * 以前只在「整篇是空文档」时显示，光标落在文末或卡片后面的空行上就什么标记都没有，
+ * 看上去像不能输入，只能靠试探着点。现在凡是空行都自带一句淡淡的提示。
+ * 样式见 _editor-typography.scss 的 .is-empty-line::before
+ */
+const emptyLineHint = $prose(
   () =>
     new Plugin({
-      key: new PluginKey("dd-empty-placeholder"),
+      key: new PluginKey("dd-empty-line"),
       props: {
         decorations(state) {
           if (app.mode !== "edit") return null;
           const doc = state.doc;
-          if (doc.childCount !== 1) return null;
-          const p = doc.firstChild;
-          if (!p || p.type.name !== "paragraph" || p.content.size > 0) return null;
-          return DecorationSet.create(doc, [
-            Decoration.node(0, p.nodeSize, {
-              class: "is-editor-empty",
-              "data-placeholder": "开始书写…",
-            }),
-          ]);
+          const whole = doc.childCount === 1;
+          const decos: Decoration[] = [];
+          doc.forEach((node: any, offset: number) => {
+            if (!isBlankTextblock(node)) return;
+            decos.push(
+              Decoration.node(offset, offset + node.nodeSize, {
+                class: "is-empty-line",
+                "data-placeholder": whole ? "开始书写…" : "输入内容…",
+              })
+            );
+          });
+          return decos.length ? DecorationSet.create(doc, decos) : null;
         },
       },
     })
@@ -111,6 +125,9 @@ const { loading, get } = useEditor((root) => {
       // 两张卡片之间多出来的空行（历史文档里落成 `<br />`）：打开就清掉，
       // 别让人一进来就得按退格去跟它较劲
       if (next.doc) next.doc = stripBlankParagraphsBetweenCards(next.doc);
+      // 文末留一行能落光标的空段落：最后一张卡后面没空行时，正文下面那片
+      // 留白点了没反应，接着写全靠运气
+      if (next.doc) next.doc = ensureTrailingParagraph(next.doc);
       return next;
     });
     ctx.get(listenerCtx).markdownUpdated((_ctx, raw) => {
@@ -140,8 +157,8 @@ const { loading, get } = useEditor((root) => {
 
   // 卡片（公式 / 图 / 附件）后面补空段落：光标才有地方落，接着写不用先右键
   editor.use(cardTrailingPlugin);
-  // 空文档在空段落上显示「开始书写…」提示
-  editor.use(emptyDocPlaceholder);
+  // 空文档在空段落上显示「开始书写…」提示，其它空行也有「输入内容…」
+  editor.use(emptyLineHint);
 
   // 代码块换成 CodeMirror 视图：语法高亮、行号、复制按钮都交给这个节点视图，
   // 仍然读写 commonmark 的 code_block，Markdown 源文件不受影响。
@@ -185,6 +202,7 @@ function onReady() {
   fixImages();
   bindPaste();
   bindLinks();
+  bindPaperClick();
   bindCodeLanguageInput();
   // 代码块折叠与复制反馈（Milkdown 的代码块是 CodeMirror 视图，只能在 DOM 层加）
   unbindCodeExtras?.();
@@ -300,6 +318,69 @@ function bindLinks() {
   if (linkBound || !rootEl) return;
   rootEl.addEventListener("click", onLinkClick, true);
   linkBound = true;
+}
+
+/* ------------------------- 纸面空白处点一下就落光标 ------------------------- */
+
+let paperBound = false;
+
+/**
+ * 正文下面那片留白，点一下应该能接着写。
+ *
+ * 浏览器默认只认真正有字的行：点在段落外面的纸面上什么都不会发生，
+ * 于是「源码里明明有最后一个空行，排版视图却点不进去」。
+ * 这里把鼠标坐标翻成文档位置，点在正文上方/下方就直接落到开头/末尾。
+ *
+ * 监听挂在 document 上而不是纸面节点：切一次源码视图，`.paper` 会整个重建，
+ * 挂在旧节点上就再也收不到事件了。
+ */
+function onPaperMouseDown(e: MouseEvent) {
+  if (app.mode !== "edit" || e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  // 正文、卡片、代码块里的点击都归 ProseMirror 自己管；按钮之类的照常点
+  if (!target || target.closest(".ProseMirror, button, a, input, textarea, select")) return;
+  const view = getView();
+  if (!view || !view.editable) return;
+  const paper = view.dom.closest(".paper") as HTMLElement | null;
+  if (!paper || !paper.contains(target)) return;
+  // 只在「只是纸」的那几层上接管（纸面本身、编辑器外层容器），
+  // 免得把编辑器里那些浮层的点击也一起吃掉
+  const surface =
+    target === paper ||
+    target.classList.contains("milkdown") ||
+    target.classList.contains("milkdown-wrap");
+  if (!surface) return;
+
+  e.preventDefault();
+  const { doc, schema } = view.state;
+  const para = schema.nodes.paragraph;
+  let tr = view.state.tr;
+  // 文末没有落脚的空段落时先补一行（刚打开的老文档就是这样）
+  if (para && !isBlankTextblock(doc.lastChild)) {
+    tr = tr.insert(doc.content.size, para.create());
+  }
+
+  const rect = view.dom.getBoundingClientRect();
+  const size = tr.doc.content.size;
+  let pos = size;
+  if (e.clientY < rect.top) {
+    pos = 0;
+  } else if (e.clientY <= rect.bottom) {
+    // 落在正文的左右留白里：按纵向位置就近插进去
+    const hit = view.posAtCoords({ left: e.clientX, top: e.clientY });
+    if (hit) pos = Math.min(Math.max(hit.pos, 0), size);
+    else pos = 0;
+  }
+
+  tr = tr.setSelection(Selection.near(tr.doc.resolve(pos), e.clientY < rect.top ? 1 : -1));
+  view.dispatch(tr.scrollIntoView());
+  view.focus();
+}
+
+function bindPaperClick() {
+  if (paperBound) return;
+  document.addEventListener("mousedown", onPaperMouseDown, true);
+  paperBound = true;
 }
 
 /**
@@ -584,6 +665,8 @@ onBeforeUnmount(() => {
     rootEl.removeEventListener("keydown", onCtrlEnterKey, true);
     rootEl.removeEventListener("keydown", onHeadingKey, true);
   }
+  if (paperBound) document.removeEventListener("mousedown", onPaperMouseDown, true);
+  paperBound = false;
   pasteBound = false;
   linkBound = false;
   codeLanguageBound = false;

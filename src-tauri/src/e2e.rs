@@ -126,7 +126,9 @@ fn recovery_key_resets_forgotten_password_end_to_end() {
     let reloaded = recovery::load(&meta).unwrap();
     let parsed_new = recovery::normalize_key(&new_shown).unwrap();
     assert_eq!(
-        recovery::open_password(&reloaded, &parsed_new).unwrap().as_str(),
+        recovery::open_password(&reloaded, &parsed_new)
+            .unwrap()
+            .as_str(),
         new_password
     );
 

@@ -44,6 +44,21 @@ export function stripBlankParagraphsBetweenCards(doc: any): any {
   return doc.type.create(doc.attrs, keep);
 }
 
+/**
+ * 文末始终留一行能落光标的空段落。
+ *
+ * 编辑过程中由下面的 cardTrailingPlugin 负责补，这里给「刚打开的文档」用：
+ * 一份文档的最后一张卡后面要是没跟空行，正文下面那片留白就点不出光标，
+ * 想接着往下写只能靠运气（比如先随便改一笔让插件补上）。
+ */
+export function ensureTrailingParagraph(doc: any): any {
+  const para = doc?.type?.schema?.nodes?.paragraph;
+  if (!doc || !para) return doc;
+  const last = doc.lastChild;
+  if (last && last.type.name === "paragraph" && last.content.size === 0) return doc;
+  return doc.type.create(doc.attrs, doc.content.addToEnd(para.create()));
+}
+
 export const cardTrailingPlugin = $prose(
   () =>
     new Plugin({

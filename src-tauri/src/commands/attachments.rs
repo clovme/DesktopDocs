@@ -9,7 +9,14 @@ use crate::state::{AppState, mark_refs_dirty, ref_counts_cached};
 use crate::types::{Attachment, AttachmentDocGroup, AttachmentTransfer, DocRef};
 use crate::util::{kind_of, load_attachment_cached, vault_root, with_lib};
 
-pub(crate) fn emit_transfer(app: &AppHandle, kind: &str, stage: &str, done: usize, total: usize, name: &str) {
+pub(crate) fn emit_transfer(
+    app: &AppHandle,
+    kind: &str,
+    stage: &str,
+    done: usize,
+    total: usize,
+    name: &str,
+) {
     let _ = app.emit(
         "attachment-transfer",
         AttachmentTransfer {
@@ -66,7 +73,11 @@ pub(crate) fn to_attachment_refs(a: db::AttachRow, refs: i64) -> Attachment {
 }
 
 #[tauri::command]
-pub(crate) async fn write_attachment_file(app: AppHandle, id: String, dest: String) -> Result<(), String> {
+pub(crate) async fn write_attachment_file(
+    app: AppHandle,
+    id: String,
+    dest: String,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let root = vault_root(&app, &state)?;
@@ -85,7 +96,10 @@ pub(crate) async fn write_attachment_file(app: AppHandle, id: String, dest: Stri
 
 /// 附件被引用情况：{ id → 被多少篇文档引用 }
 #[tauri::command]
-pub(crate) fn attachment_refs(app: AppHandle, state: State<AppState>) -> Result<Vec<(String, i64)>, String> {
+pub(crate) fn attachment_refs(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<Vec<(String, i64)>, String> {
     with_lib(&app, &state, |l| Ok(ref_counts_cached(l)))
 }
 
@@ -126,7 +140,10 @@ pub(crate) fn attachment_groups(
 
 /// 一键清理：删掉所有没有任何文档引用的附件（含磁盘文件），返回清掉的名称
 #[tauri::command]
-pub(crate) fn purge_orphan_attachments(app: AppHandle, state: State<AppState>) -> Result<Vec<String>, String> {
+pub(crate) fn purge_orphan_attachments(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<Vec<String>, String> {
     let root = vault_root(&app, &state)?;
     let r = with_lib(&app, &state, |l| Ok(l.purge_orphans(&root)));
     mark_refs_dirty();
@@ -154,7 +171,10 @@ pub(crate) fn seal_attachment_file(
 }
 
 #[tauri::command]
-pub(crate) fn list_attachments(app: AppHandle, state: State<AppState>) -> Result<Vec<Attachment>, String> {
+pub(crate) fn list_attachments(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<Vec<Attachment>, String> {
     with_lib(&app, &state, |l| {
         let counts: std::collections::HashMap<String, i64> =
             ref_counts_cached(l).into_iter().collect();
@@ -169,7 +189,10 @@ pub(crate) fn list_attachments(app: AppHandle, state: State<AppState>) -> Result
 }
 
 #[tauri::command]
-pub(crate) async fn import_attachments(app: AppHandle, paths: Vec<String>) -> Result<Vec<Attachment>, String> {
+pub(crate) async fn import_attachments(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<Vec<Attachment>, String> {
     let total = paths.len();
     // 读文件 + AES 加密 + 落盘都放到阻塞线程池里，文件大 / 网络盘慢时也不堵 UI。
     let task_app = app.clone();
@@ -197,14 +220,7 @@ pub(crate) async fn import_attachments(app: AppHandle, paths: Vec<String>) -> Re
                 let salt = docfile::new_salt();
                 seal_attachment_file(&root, &rel, &id, &salt, &data)?;
                 let row = with_lib(&task_app, &state, |l| {
-                    Ok(l.commit_attachment(
-                        &id,
-                        &uname,
-                        mime,
-                        data.len() as i64,
-                        &salt,
-                        &rel,
-                    ))
+                    Ok(l.commit_attachment(&id, &uname, mime, data.len() as i64, &salt, &rel))
                 })?;
                 added.push(to_attachment(row));
                 emit_transfer(&task_app, "import", "读取并加密", i + 1, total, &name);
@@ -248,14 +264,7 @@ pub(crate) async fn import_attachment_bytes(
             let salt = docfile::new_salt();
             seal_attachment_file(&root, &rel, &id, &salt, &data)?;
             let row = with_lib(&task_app, &state, |l| {
-                Ok(l.commit_attachment(
-                    &id,
-                    &uname,
-                    mime,
-                    data.len() as i64,
-                    &salt,
-                    &rel,
-                ))
+                Ok(l.commit_attachment(&id, &uname, mime, data.len() as i64, &salt, &rel))
             })?;
             Ok(to_attachment(row))
         })();
@@ -294,7 +303,11 @@ pub(crate) fn attachment_id_of(rel: &str) -> String {
 }
 
 #[tauri::command]
-pub(crate) fn delete_attachment(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+pub(crate) fn delete_attachment(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+) -> Result<(), String> {
     let root = vault_root(&app, &state)?;
     let key = attachment_id_of(&path);
     let r = with_lib(&app, &state, |l| {
@@ -398,7 +411,11 @@ pub(crate) fn attachment_cache_clear() -> PreviewCacheStats {
 
 /// 把附件解密后另存到用户选择的位置
 #[tauri::command]
-pub(crate) async fn save_attachment(app: AppHandle, path: String, dest: String) -> Result<(), String> {
+pub(crate) async fn save_attachment(
+    app: AppHandle,
+    path: String,
+    dest: String,
+) -> Result<(), String> {
     // 解密 + 写盘都在后台线程，30MB 以上的附件也不会把窗口噎住。
     let task_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {

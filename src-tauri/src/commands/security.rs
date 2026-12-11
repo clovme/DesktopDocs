@@ -70,7 +70,11 @@ pub(crate) fn vault_probe(
 
 /// 用数据库密码打开库（明文库会在这一步被就地加密成密文库）
 #[tauri::command]
-pub(crate) fn unlock_db(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
+pub(crate) fn unlock_db(
+    app: AppHandle,
+    state: State<AppState>,
+    password: String,
+) -> Result<(), String> {
     if password.is_empty() {
         return Err("数据库密码不能为空".into());
     }
@@ -107,7 +111,11 @@ pub(crate) fn verify_db_password(
 
 /// 给明文库加密：跑完这一步，库文件头就变成密文，口令只由你保管
 #[tauri::command]
-pub(crate) fn encrypt_db(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
+pub(crate) fn encrypt_db(
+    app: AppHandle,
+    state: State<AppState>,
+    password: String,
+) -> Result<(), String> {
     if password.is_empty() {
         return Err("数据库密码不能为空".into());
     }
@@ -206,7 +214,11 @@ pub(crate) fn cred_get(app: AppHandle, state: State<AppState>) -> Result<Option<
 }
 
 #[tauri::command]
-pub(crate) fn cred_set(app: AppHandle, state: State<AppState>, password: String) -> Result<(), String> {
+pub(crate) fn cred_set(
+    app: AppHandle,
+    state: State<AppState>,
+    password: String,
+) -> Result<(), String> {
     let root = vault_root(&app, &state)?;
     let sealed = cred_seal(&password)?;
     let entry = keyring::Entry::new(CRED_SERVICE, CRED_ACCOUNT).map_err(|e| e.to_string())?;
@@ -236,7 +248,10 @@ pub(crate) fn cred_clear(app: AppHandle, state: State<AppState>) -> Result<(), S
 /* --------------------------- 门锁（访问密码 / 密保，存在库内） --------------------------- */
 
 #[tauri::command]
-pub(crate) fn security_get(app: AppHandle, state: State<AppState>) -> Result<Option<db::Security>, String> {
+pub(crate) fn security_get(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<Option<db::Security>, String> {
     with_lib(&app, &state, |l| Ok(l.security_get()))
 }
 

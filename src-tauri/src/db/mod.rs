@@ -10,7 +10,6 @@
 // 密钥 = SHA256(域 ‖ salt ‖ id)，salt 与 id 都在库里：换数据库密码不必重写任何文件。
 // 老库兼容：docs.content / attachments.data 保留列，首次打开时搬进密文文件并清空。
 
-
 mod attachments;
 mod crypto;
 mod docs;
@@ -20,9 +19,9 @@ mod security;
 mod types;
 mod utils;
 
-pub use crypto::{db_salt_of, is_plain_db, verify_file};
 #[cfg(feature = "sqlcipher")]
 pub use crypto::convert_file;
+pub use crypto::{db_salt_of, is_plain_db, verify_file};
 pub use types::*;
 pub use utils::{join_path, mime_of, split_path};
 
@@ -906,7 +905,14 @@ mod search_tests {
         let content = lib.doc_content("使用文档/使用文档.md").unwrap();
         assert!(content.contains("数据放在哪里"));
         assert!(content.contains("Ctrl+Shift+O"));
-        for section in ["## 图片", "## 附件", "## 表格", "## 公式", "## 统计图", "## Mermaid 图表"] {
+        for section in [
+            "## 图片",
+            "## 附件",
+            "## 表格",
+            "## 公式",
+            "## 统计图",
+            "## Mermaid 图表",
+        ] {
             assert!(content.contains(section), "帮助文档缺少章节：{section}");
         }
         drop(lib);
@@ -921,7 +927,8 @@ mod search_tests {
     #[test]
     fn bogus_welcome_folder_gets_cleaned() {
         let (dir, lib) = temp_lib("bogus-welcome");
-        lib.put_doc("使用文档/使用文档.md", "# 正常的使用文档").unwrap();
+        lib.put_doc("使用文档/使用文档.md", "# 正常的使用文档")
+            .unwrap();
         // 旧版把文件名当目录建出来的空壳
         lib.add_folder("使用文档/使用文档.md");
         assert!(lib.folder_exists("使用文档/使用文档.md"));

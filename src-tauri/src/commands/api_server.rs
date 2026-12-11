@@ -23,7 +23,10 @@ pub(crate) fn api_status(app: AppHandle) -> ApiStatus {
 }
 
 #[tauri::command]
-pub(crate) fn api_clients(app: AppHandle, state: State<AppState>) -> Result<Vec<db::ApiClientRow>, String> {
+pub(crate) fn api_clients(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<Vec<db::ApiClientRow>, String> {
     with_lib(&app, &state, |l| Ok(l.api_clients()))
 }
 
@@ -50,6 +53,10 @@ pub(crate) fn api_client_rename(
 }
 
 #[tauri::command]
-pub(crate) fn api_client_delete(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+pub(crate) fn api_client_delete(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+) -> Result<(), String> {
     with_lib(&app, &state, |l| l.api_client_delete(&id))
 }

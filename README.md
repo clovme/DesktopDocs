@@ -155,14 +155,14 @@ pnpm tauri:build       # 加密版打包 → 只出 nsis（tauri.conf.json 的 b
 
 不用再登录微信 / QQ：任何程序里按 `Alt+A` 直接进截图，框完选、标完就走——复制到剪贴板、另存 PNG，或者插进正在写的文档。
 
-- **冻结帧覆盖，不抠透明窗**：先把主窗藏掉（藏之前用 `DWMWA_TRANSITIONS_FORCEDISABLED` 关掉这个窗口的 DWM 过渡动画，否则会拍到自己的淡出残影），等真不可见后每块屏整屏抓一张 PNG，再给每块屏开一个无边框、置顶、跳过任务栏的覆盖窗把这张图铺满。框选和标注都在这张静止画面上做，不会出现「选的时候画面在动」
+- **冻结帧覆盖，不抠透明窗**：先把主窗藏掉（藏之前用 `DWMWA_TRANSITIONS_FORCEDISABLED` 关掉这个窗口的 DWM 过渡动画，否则会拍到自己的淡出残影），等待 DWM 提交隐藏帧后整屏抓取内存位图，再给每块屏开一个原生 Win32 无边框、置顶、跳过任务栏的覆盖窗。框选和标注都在这张静止画面上做，不会出现「选的时候画面在动」
 - **窗口感知**：`EnumWindows` 按 Z 序走，取光标下第一个满足「包住该点、非本进程、非桌面/任务栏壳层、未被 DWM cloaked」的顶层窗口，再用 `DWMWA_EXTENDED_FRAME_BOUNDS` 抹掉阴影多出来的一圈。悬停即高亮并标出窗口标题，单击直接选中整窗；框选时拖四角缩放、拖选区内部移动
 - **九种标注**：矩形、椭圆、箭头、画笔、高亮、马赛克、文字、编号、便签；7 色 + 线宽，`Ctrl+Z` / `Ctrl+Shift+Z` 撤销重做，数字键 `1`–`9` 直接切工具（不用去点按钮）
 - **三条出路**：`Ctrl+C` 进剪贴板、`Ctrl+S` 另存 PNG（默认名带时间戳）、「插入」把合成图交给主窗口——走既有附件管道加密入库后插到光标处，所以截图和别的附件一样受同一套加密保护
 - **快捷键可改**：默认 `Alt+A`，设置 › 通用 ›「后台与快捷键」里点方框直接按键录制。它和显示/隐藏键一起注册，改任意一条都不会把另一条顶掉
 - **另外两个入口**：托盘右键「截图 / 全屏截图」，编辑器工具条上的相机按钮
-- 抓屏用 `xcap`（发布版单次抓屏 30–50 ms），标注层是自绘 Canvas，Win32 原生代码只用在上面的窗口感知和 DWM 开关；从按键到覆盖层可见实测约 1 秒（含抓屏 + 首帧 + 冻结帧解码）
-- **本体是独立插件**：整套冻结帧覆盖层住在 [`crates/tauri-plugin-shot/`](crates/tauri-plugin-shot/README.md)，覆盖层页面（Vue 单文件 HTML）也内嵌在插件里，宿主只留快捷键、托盘、设置项和「插入文档」的落点。别的 Tauri 项目想用截图，把这个目录拷走、加一条 `.plugin(tauri_plugin_shot::init())` 和两份 capability 即可
+- **原生 Rust 覆盖层**：不使用 WebView / HTML / Vue。抓屏用 `xcap`，冻结帧直接保留为内存位图，原生 Win32 窗口用 GDI 双缓冲绘制选区、工具栏和标注，中文文字输入使用原生编辑控件；不再经历整屏 PNG 编码落盘、浏览器解码和覆盖页首启
+- **本体是独立插件**：整套原生冻结帧覆盖层住在 [`crates/tauri-plugin-shot/`](crates/tauri-plugin-shot/README.md)，宿主只留快捷键、托盘、设置项和「插入文档」的落点。别的 Windows Tauri 项目想用截图，把这个目录拷走、加一条 `.plugin(tauri_plugin_shot::init())` 和主窗口的 `shot:allow-start` 权限即可
 
 细节、自测记录和已知限制见 [`docs/截图功能-实现与自测.md`](docs/截图功能-实现与自测.md)；插件怎么拆的、怎么搬到别的项目见 [`docs/截图插件-封装与接入.md`](docs/截图插件-封装与接入.md)。
 
@@ -230,15 +230,13 @@ git push origin refs/tags/snap-20261129-0812
 src/
   components/   TitleBar / SideBar / TreeItem / EditorPane / MilkdownEditor / MilkdownInner / Inspector / CommandPalette / ContextMenu
   views/        LockView / WelcomeView / AttachmentsView / SettingsView
-  shot/         截图覆盖层：main.ts / api.ts / ShotOverlay.vue（框选 + 九种标注）/ shot.scss
   lib/          types.ts / api.ts（Tauri + 浏览器双后端）/ store.ts / editor.ts（编辑器总线）/ clipboard.ts / images.ts（docimg 地址转换）/ fonts.ts（字体库与 appfont 地址）
   styles/       _tokens.scss / _mixins.scss / base.scss / app.scss / editor.scss / views.scss
-shot.html      截图覆盖层的第二个 Vite 入口（dev 下插件直接连它，改样式有 HMR）
 src-tauri/      lib.rs（命令层）/ db.rs（SQLite 元数据、加密落盘、导出）/ docfile.rs（NanoID、salt、AES-256-GCM、原子写）+ 单例 / 窗口状态 / 剪贴板 / docimg 与 appfont 协议 / 防默认行为 / 窗口阴影
 src-tauri/fonts/  内置字体库：fonts.json、woff2、OFL.txt
-src-tauri/capabilities/  default.json（主窗口）/ shot.json（截图覆盖层窗口）
-crates/tauri-plugin-shot/  截图插件：抓屏、覆盖窗、光标下窗口、剪贴板、插入暂存、内嵌覆盖层页面
-scripts/        subset-fonts.py（字体子集化，GBK 全字转 woff2）/ build-shot-overlay.mjs（把覆盖层压成单文件 HTML）
+src-tauri/capabilities/  default.json（主窗口，含 shot:allow-start）
+crates/tauri-plugin-shot/  原生 Rust 截图插件：内存抓屏、Win32 覆盖窗、九种标注、剪贴板、保存与插入暂存
+scripts/        subset-fonts.py（字体子集化，GBK 全字转 woff2）
 docs/           截图功能-实现与自测.md（任务 / 自测记录 / 已知限制）、截图插件-封装与接入.md（插件设计 / 搬迁步骤）
 design/         ui-concept.html（设计稿）、icon.svg（应用图标源）、preview/（界面预览）
 ```

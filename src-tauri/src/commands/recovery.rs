@@ -107,7 +107,8 @@ pub(crate) fn recovery_unlock(
         *state.lib.lock().map_err(|e| e.to_string())? = None;
         *state.db_pwd.lock().map_err(|e| e.to_string())? = None;
         db::convert_file(&db_path, Some(old.as_str()), Some(&new_password))?;
-        *state.db_pwd.lock().map_err(|e| e.to_string())? = Some(Zeroizing::new(new_password.clone()));
+        *state.db_pwd.lock().map_err(|e| e.to_string())? =
+            Some(Zeroizing::new(new_password.clone()));
         *state.lib.lock().map_err(|e| e.to_string())? = None;
 
         // 按约定：用过一次恢复密钥就换新的。
@@ -118,8 +119,7 @@ pub(crate) fn recovery_unlock(
         recovery::save(&dir, &new_file)
             .map_err(|e| format!("密码已重置，但新恢复密钥保存失败：{e}"))?;
 
-        with_lib(&app, &state, |_| Ok(()))
-            .map_err(|e| format!("密码已重置，但库连接失败：{e}"))?;
+        with_lib(&app, &state, |_| Ok(())).map_err(|e| format!("密码已重置，但库连接失败：{e}"))?;
         Ok(recovery::RecoverySecret {
             key: new_key,
             created: new_file.created(),

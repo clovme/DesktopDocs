@@ -43,7 +43,11 @@ pub(crate) fn tts_trim_cache(limit_mb: u32) -> tts::TtsCacheStats {
 
 /// 音色试听：返回 base64 音频，不落缓存。
 #[tauri::command]
-pub(crate) async fn tts_preview(text: String, voice: String, rate: i32) -> Result<tts::TtsPreview, String> {
+pub(crate) async fn tts_preview(
+    text: String,
+    voice: String,
+    rate: i32,
+) -> Result<tts::TtsPreview, String> {
     tauri::async_runtime::spawn_blocking(move || tts::preview(&text, &voice, rate))
         .await
         .map_err(|e| format!("语音任务异常：{e}"))?

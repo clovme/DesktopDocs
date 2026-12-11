@@ -48,7 +48,11 @@ impl Library {
     }
 
     /// 给一篇文档补上 id / salt（老库或新插入的行），返回两者
-    pub(super) fn ensure_doc_keys(&self, path: &str, folder: &str) -> Result<(String, Vec<u8>), String> {
+    pub(super) fn ensure_doc_keys(
+        &self,
+        path: &str,
+        folder: &str,
+    ) -> Result<(String, Vec<u8>), String> {
         match self.doc_meta(path) {
             Some((_, id, salt, _, _)) if !id.is_empty() && salt.len() >= 8 => Ok((id, salt)),
             other => {
@@ -72,7 +76,12 @@ impl Library {
     }
 
     /// 写正文：加密落到 documents/<folder>/<id>.dd，库里只留大小与时间
-    pub(super) fn store_content(&self, path: &str, content: &str, updated: i64) -> Result<(), String> {
+    pub(super) fn store_content(
+        &self,
+        path: &str,
+        content: &str,
+        updated: i64,
+    ) -> Result<(), String> {
         let folder = self
             .doc_meta(path)
             .map(|m| m.0)
@@ -468,6 +477,8 @@ impl Library {
     }
 
     /// 第一次建立文档库时放入说明文档。只在 open_with_pass 判定新库时调用。
+    /// dev 构建不带 sqlcipher，那个调用点不参与编译，所以这里放行 dead_code。
+    #[cfg_attr(not(feature = "sqlcipher"), allow(dead_code))]
     pub(super) fn seed_welcome(&self) -> Result<(), String> {
         let folder = "使用文档";
         self.ensure_chain(folder);
@@ -781,7 +792,10 @@ impl Library {
         let bogus = "使用文档/使用文档.md";
         let prefix = format!("{bogus}/");
         // 同名的文档本身不算「里面还有东西」，只看它下面是否真有子文档 / 子目录
-        let has_child_docs = self.doc_paths_under(bogus).iter().any(|p| p.starts_with(&prefix));
+        let has_child_docs = self
+            .doc_paths_under(bogus)
+            .iter()
+            .any(|p| p.starts_with(&prefix));
         let has_child_folders = self.folders().iter().any(|f| f.starts_with(&prefix));
         let exists = self.folders().iter().any(|f| f == bogus);
         if exists && !has_child_docs && !has_child_folders {
@@ -792,7 +806,8 @@ impl Library {
         }
     }
 
-    pub fn delete_folder(&self, path: &str) {        let prefix = format!("{path}/");
+    pub fn delete_folder(&self, path: &str) {
+        let prefix = format!("{path}/");
         let ids: Vec<String> = self
             .docs()
             .into_iter()

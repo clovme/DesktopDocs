@@ -46,14 +46,23 @@
     height: 26px;
     padding: 0 4px;
     border: 0;
+    border-radius: 6px;
     outline: none;
     background: transparent;
     color: var(--text);
     font: inherit;
     font-size: 13px;
+    transition: background 0.14s ease, box-shadow 0.14s ease;
 
     &::placeholder {
       color: var(--text-3);
+    }
+
+    /* 两个输入框之间 Tab 切换时得看得出来焦点在哪，
+       否则光标跳过去了也像没动 */
+    &:focus {
+      background: var(--panel-2);
+      box-shadow: inset 0 -1.5px 0 var(--brand);
     }
   }
 

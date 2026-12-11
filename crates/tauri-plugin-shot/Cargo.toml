@@ -1,7 +1,7 @@
 [package]
 name = "tauri-plugin-shot"
 version = "0.1.0"
-description = "Tauri 2 截图插件：冻结帧覆盖层、整窗感知、框选与标注结果交付，UI 自带不外挂"
+description = "Tauri 2 截图插件：原生 Rust 冻结帧覆盖层、整窗感知、框选、九种标注与结果交付"
 authors = ["晴天雨露"]
 edition = "2024"
 license = "MIT"
@@ -9,23 +9,33 @@ license = "MIT"
 links = "tauri-plugin-shot"
 
 [dependencies]
-# 覆盖层收尾时要直接操作 webview（get_webview），这是 tauri 的 unstable API
-tauri = { version = "2", features = ["unstable"] }
+tauri = { version = "2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# 覆盖层把 PNG 以 dataURL 提交，命令层解码
-base64 = "0.22"
+# 仅最终保存 / 插入时编码选区 PNG；冻结帧始终保留为内存位图
 image = { version = "0.25", default-features = false, features = ["png"] }
 # 跨平台抓屏（Windows 走 GDI/PrintWindow）
 xcap = "0.9"
-# 复制到剪贴板复用官方插件，避免自己写 CF_DIB
-tauri-plugin-clipboard-manager = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Dwm",
+    # 原生覆盖层：Win32 窗口、GDI 双缓冲、原生文字输入和保存对话框
+    "Win32_Graphics_Gdi",
+    # 工具条图标和浮条用 GDI+ 画，才有抗锯齿
+    "Win32_Graphics_GdiPlus",
+    "Win32_System_LibraryLoader",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
 ] }
 
 [build-dependencies]

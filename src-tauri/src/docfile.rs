@@ -32,10 +32,13 @@ pub fn new_id() -> String {
         let mut buf = [0u8; 1];
         if getrandom::getrandom(&mut buf).is_err() {
             // 极端情况下退化成时间戳兜底，绝不返回空 id
-            out.push_str(&format!("{:x}", std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)));
+            out.push_str(&format!(
+                "{:x}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
             continue;
         }
         // 256 不是 36 的整数倍，取尾部丢弃一点点，保证均匀
@@ -80,7 +83,8 @@ fn key_for(domain: &str, salt: &[u8], id: &str) -> [u8; 32] {
 /// 加密：返回 nonce ‖ 密文（含 16 字节 GCM tag）
 pub fn seal(domain: &str, salt: &[u8], id: &str, plain: &[u8]) -> Result<Vec<u8>, String> {
     let key = Zeroizing::new(key_for(domain, salt, id));
-    let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|e| format!("初始化加密器失败：{e}"))?;
+    let cipher =
+        Aes256Gcm::new_from_slice(&key[..]).map_err(|e| format!("初始化加密器失败：{e}"))?;
     let mut nonce = [0u8; 12];
     getrandom::getrandom(&mut nonce).map_err(|e| format!("生成随机数失败：{e}"))?;
     let body = cipher
@@ -98,7 +102,8 @@ pub fn open(domain: &str, salt: &[u8], id: &str, blob: &[u8]) -> Result<Vec<u8>,
         return Err("文件内容不完整".into());
     }
     let key = Zeroizing::new(key_for(domain, salt, id));
-    let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|e| format!("初始化解密器失败：{e}"))?;
+    let cipher =
+        Aes256Gcm::new_from_slice(&key[..]).map_err(|e| format!("初始化解密器失败：{e}"))?;
     let (nonce, body) = blob.split_at(12);
     cipher
         .decrypt(Nonce::from_slice(nonce), body)
@@ -144,7 +149,9 @@ pub fn safe_folder(folder: &str) -> String {
 /// 附件扩展名（带点，小写）；没有扩展名返回空串
 pub fn ext_of(name: &str) -> String {
     match name.rsplit_once('.') {
-        Some((_, e)) if !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()) => {
+        Some((_, e))
+            if !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
             format!(".{}", e.to_lowercase())
         }
         _ => String::new(),

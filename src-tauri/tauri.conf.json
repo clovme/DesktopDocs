@@ -2,12 +2,12 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "DesktopDocs",
   "mainBinaryName": "DesktopDocs",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "DesktopDocs",
   "build": {
     "beforeDevCommand": "pnpm vite:dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm vite:build && pnpm build:shot-ui",
+    "beforeBuildCommand": "pnpm vite:build",
     "frontendDist": "../dist"
   },
   "app": {

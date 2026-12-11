@@ -15,8 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -196,7 +196,8 @@ pub fn seal(password: &str, key: &[u8]) -> Result<RecoveryFile, String> {
     getrandom::getrandom(&mut salt).map_err(|e| format!("生成盐失败：{e}"))?;
     getrandom::getrandom(&mut nonce).map_err(|e| format!("生成随机数失败：{e}"))?;
     let kek = derive(key, &salt);
-    let cipher = Aes256Gcm::new_from_slice(kek.as_ref()).map_err(|_| "初始化加密器失败".to_string())?;
+    let cipher =
+        Aes256Gcm::new_from_slice(kek.as_ref()).map_err(|_| "初始化加密器失败".to_string())?;
     let ct = cipher
         .encrypt(
             Nonce::from_slice(&nonce),
@@ -220,22 +221,23 @@ pub fn open_password(file: &RecoveryFile, key: &[u8]) -> Result<Zeroizing<String
     if file.v != VERSION {
         return Err("恢复密钥文件版本不支持，请重新生成".into());
     }
-    let salt = B64.decode(&file.salt).map_err(|_| "恢复记录损坏（salt）".to_string())?;
-    let nonce = B64.decode(&file.nonce).map_err(|_| "恢复记录损坏（nonce）".to_string())?;
-    let ct = B64.decode(&file.cipher).map_err(|_| "恢复记录损坏（密文）".to_string())?;
+    let salt = B64
+        .decode(&file.salt)
+        .map_err(|_| "恢复记录损坏（salt）".to_string())?;
+    let nonce = B64
+        .decode(&file.nonce)
+        .map_err(|_| "恢复记录损坏（nonce）".to_string())?;
+    let ct = B64
+        .decode(&file.cipher)
+        .map_err(|_| "恢复记录损坏（密文）".to_string())?;
     if nonce.len() != 12 {
         return Err("恢复记录损坏（nonce 长度）".into());
     }
     let kek = derive(key, &salt);
-    let cipher = Aes256Gcm::new_from_slice(kek.as_ref()).map_err(|_| "初始化解密器失败".to_string())?;
+    let cipher =
+        Aes256Gcm::new_from_slice(kek.as_ref()).map_err(|_| "初始化解密器失败".to_string())?;
     let pt = cipher
-        .decrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: &ct,
-                aad: AAD,
-            },
-        )
+        .decrypt(Nonce::from_slice(&nonce), Payload { msg: &ct, aad: AAD })
         .map_err(|_| "恢复密钥不对，解不开这条记录".to_string())?;
     let s = String::from_utf8(pt).map_err(|_| "恢复记录里的密码已损坏".to_string())?;
     Ok(Zeroizing::new(s))
@@ -263,7 +265,8 @@ fn encode_shell(file: &RecoveryFile) -> Result<Vec<u8>, String> {
     getrandom::getrandom(&mut salt).map_err(|e| format!("生成盐失败：{e}"))?;
     getrandom::getrandom(&mut nonce).map_err(|e| format!("生成随机数失败：{e}"))?;
     let key = shell_key(&salt);
-    let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| "初始化壳加密器失败".to_string())?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| "初始化壳加密器失败".to_string())?;
     let ct = cipher
         .encrypt(
             Nonce::from_slice(&nonce),
@@ -420,7 +423,10 @@ mod tests {
         assert!(!raw.windows(18).any(|w| w == b"my-secret-password"));
 
         let loaded = load(&dir).unwrap();
-        assert_eq!(open_password(&loaded, &bytes).unwrap().as_str(), "my-secret-password");
+        assert_eq!(
+            open_password(&loaded, &bytes).unwrap().as_str(),
+            "my-secret-password"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

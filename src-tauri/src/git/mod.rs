@@ -22,9 +22,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-pub use repo::{
-    clone, dirty_now, has_pending_push, has_remote, probe, remote_offline, state,
-};
+pub use repo::{clone, dirty_now, has_pending_push, has_remote, probe, remote_offline, state};
 pub use snapshot::{
     commit_message, list_snapshots, looks_syncable, purge_remote, push_latest, remote_set,
     restore_snapshot, snapshot,
@@ -103,10 +101,10 @@ pub struct PurgeOutcome {
 
 #[cfg(test)]
 mod git_local_tests {
-    use super::*;
     use super::process::*;
     use super::repo::*;
     use super::snapshot::*;
+    use super::*;
     use std::fs;
     use std::path::PathBuf;
 
@@ -156,29 +154,49 @@ mod git_local_tests {
         let root = scratch("snap");
         let remote = root.join("remote.git");
         let work = root.join("vault");
-        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        run(
+            None,
+            &["init", "--bare", remote.to_str().unwrap()],
+            Duration::from_secs(60),
+        )
+        .unwrap();
         clone(remote.to_str().unwrap(), &work).unwrap();
 
         fs::create_dir_all(work.join(".desktopdocs")).unwrap();
         fs::write(work.join(".desktopdocs").join("library.db"), b"fake-db").unwrap();
         fs::write(work.join("library.db-wal"), b"wal-temp").unwrap();
         fs::create_dir_all(work.join(".desktopdocs").join("cache")).unwrap();
-        fs::write(work.join(".desktopdocs").join("cache").join("img.png"), b"plain-image").unwrap();
+        fs::write(
+            work.join(".desktopdocs").join("cache").join("img.png"),
+            b"plain-image",
+        )
+        .unwrap();
         fs::create_dir_all(work.join(".desktopdocs").join("index")).unwrap();
-        fs::write(work.join(".desktopdocs").join("index").join("search.db"), b"rebuildable-index").unwrap();
+        fs::write(
+            work.join(".desktopdocs").join("index").join("search.db"),
+            b"rebuildable-index",
+        )
+        .unwrap();
         // 老版本会把索引目录写进 exclude；新版本备份要能自己清掉这条旧规则
         let exclude = work.join(".git").join("info").join("exclude");
         let old = fs::read_to_string(&exclude).unwrap_or_default();
         fs::write(&exclude, format!("{old}\n.desktopdocs/index/\n")).unwrap();
 
         let first = snapshot(&work, true, 5, "第一次").unwrap();
-        assert!(first.ok && first.pushed, "第一次快照应当推送成功：{first:?}");
+        assert!(
+            first.ok && first.pushed,
+            "第一次快照应当推送成功：{first:?}"
+        );
         assert!(first.tag.starts_with("snap-"), "标签名不对：{first:?}");
         assert!(first.files >= 1, "快照里应当有文件：{first:?}");
         // 提交之后工作区应当干净：界面上的「未备份」提示靠这个计数
         assert_eq!(dirty_now(&work), 0, "提交完 HEAD 要对上工作区");
         // 已经推过的快照不用再推
-        assert_eq!(push_latest(&work, 5).unwrap(), None, "没有新快照时应当跳过推送");
+        assert_eq!(
+            push_latest(&work, 5).unwrap(),
+            None,
+            "没有新快照时应当跳过推送"
+        );
 
         // 孤儿提交：rev-list --parents 只有自己一个哈希
         let parents = run(
@@ -194,7 +212,12 @@ mod git_local_tests {
         );
 
         // SQLite 伴随文件被 exclude，不进快照
-        let tracked = run(Some(&work), &["ls-tree", "-r", "--name-only", &first.tag], Duration::from_secs(30)).unwrap();
+        let tracked = run(
+            Some(&work),
+            &["ls-tree", "-r", "--name-only", &first.tag],
+            Duration::from_secs(30),
+        )
+        .unwrap();
         assert!(tracked.contains("library.db"), "库文件要进快照");
         assert!(!tracked.contains("-wal"), "SQLite 的 -wal 不该进快照");
         assert!(
@@ -223,7 +246,10 @@ mod git_local_tests {
             Duration::from_secs(60),
         )
         .unwrap();
-        let remote_count = remote_tags.lines().filter(|l| l.contains("refs/tags/snap-")).count();
+        let remote_count = remote_tags
+            .lines()
+            .filter(|l| l.contains("refs/tags/snap-"))
+            .count();
         assert_eq!(remote_count, 2, "远端也只该留 2 个：{remote_tags}");
 
         // 换机器：克隆下来应当直接把最新快照检出到工作区
@@ -243,7 +269,12 @@ mod git_local_tests {
         let root = scratch("prunestale");
         let remote = root.join("remote.git");
         let work = root.join("vault");
-        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        run(
+            None,
+            &["init", "--bare", remote.to_str().unwrap()],
+            Duration::from_secs(60),
+        )
+        .unwrap();
         clone(remote.to_str().unwrap(), &work).unwrap();
 
         fs::create_dir_all(work.join(".desktopdocs")).unwrap();
@@ -284,7 +315,12 @@ mod git_local_tests {
         let root = scratch("purgeall");
         let remote = root.join("remote.git");
         let work = root.join("vault");
-        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        run(
+            None,
+            &["init", "--bare", remote.to_str().unwrap()],
+            Duration::from_secs(60),
+        )
+        .unwrap();
         clone(remote.to_str().unwrap(), &work).unwrap();
 
         fs::create_dir_all(work.join(".desktopdocs")).unwrap();
@@ -308,7 +344,10 @@ mod git_local_tests {
 
         // 下一次备份是全新的第一份：不是「没变化跳过」，而是一份新标签
         let fresh = snapshot(&work, true, 5, "全新").unwrap();
-        assert!(fresh.ok && !fresh.skipped, "清空后必须能打出新快照：{fresh:?}");
+        assert!(
+            fresh.ok && !fresh.skipped,
+            "清空后必须能打出新快照：{fresh:?}"
+        );
         assert!(fresh.pushed, "应当推到云端：{fresh:?}");
         assert_eq!(snapshots(&work).len(), 1, "历史里只该有这一份");
         let cloud = remote_snapshots(&work).unwrap();
@@ -319,7 +358,10 @@ mod git_local_tests {
             Duration::from_secs(30),
         )
         .unwrap();
-        assert!(tracked.contains("a.md") && tracked.contains("b.md"), "新快照要是完整的一份：{tracked}");
+        assert!(
+            tracked.contains("a.md") && tracked.contains("b.md"),
+            "新快照要是完整的一份：{tracked}"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -329,7 +371,12 @@ mod git_local_tests {
         let root = scratch("purge");
         let remote = root.join("remote.git");
         let work = root.join("vault");
-        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        run(
+            None,
+            &["init", "--bare", remote.to_str().unwrap()],
+            Duration::from_secs(60),
+        )
+        .unwrap();
         clone(remote.to_str().unwrap(), &work).unwrap();
 
         fs::create_dir_all(work.join(".desktopdocs")).unwrap();
@@ -349,7 +396,11 @@ mod git_local_tests {
         assert!(work.join("a.md").exists() && work.join("b.md").exists());
         assert!(work.join(".desktopdocs").join("library.db").exists());
         assert_eq!(snapshots(&work).len(), 2, "本地标签不该被删");
-        assert_eq!(pushed_tag(&work), "", "「已推送」标记要抹掉，否则下次不会推");
+        assert_eq!(
+            pushed_tag(&work),
+            "",
+            "「已推送」标记要抹掉，否则下次不会推"
+        );
 
         // 下一次推送：同一份本地最新快照成为云端的第一份
         let pushed = push_latest(&work, 5).unwrap();
@@ -366,7 +417,12 @@ mod git_local_tests {
         let root = scratch("state");
         let remote = root.join("remote.git");
         let work = root.join("vault");
-        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        run(
+            None,
+            &["init", "--bare", remote.to_str().unwrap()],
+            Duration::from_secs(60),
+        )
+        .unwrap();
         clone(remote.to_str().unwrap(), &work).unwrap();
 
         let st = state(&work);
@@ -404,7 +460,10 @@ mod git_local_tests {
         let target = root.join("vault");
         fs::create_dir_all(target.join(".desktopdocs").join("cache")).unwrap();
         fs::write(
-            target.join(".desktopdocs").join("cache").join("window-state.json"),
+            target
+                .join(".desktopdocs")
+                .join("cache")
+                .join("window-state.json"),
             br#"{"x":0,"y":0,"width":800,"height":600}"#,
         )
         .unwrap();
@@ -418,18 +477,39 @@ mod git_local_tests {
 
         // 只有引导设置、没有主库：也算空骨架，可以清掉
         fs::create_dir_all(target.join(".desktopdocs")).unwrap();
-        fs::write(target.join(".desktopdocs").join("desktopdocs.cfg"), b"onboarding-only").unwrap();
+        fs::write(
+            target.join(".desktopdocs").join("desktopdocs.cfg"),
+            b"onboarding-only",
+        )
+        .unwrap();
         clear_onboarding_scaffold(&target).unwrap();
-        assert!(!target.join(".desktopdocs").exists(), "只有引导设置也应当能清掉");
+        assert!(
+            !target.join(".desktopdocs").exists(),
+            "只有引导设置也应当能清掉"
+        );
 
         // 有真正的库：一点都不能动
         fs::create_dir_all(target.join(".desktopdocs").join("cache")).unwrap();
         fs::write(target.join(".desktopdocs").join("library.db"), b"real-db").unwrap();
-        fs::write(target.join(".desktopdocs").join("cache").join("window-state.json"), b"{}").unwrap();
+        fs::write(
+            target
+                .join(".desktopdocs")
+                .join("cache")
+                .join("window-state.json"),
+            b"{}",
+        )
+        .unwrap();
         clear_onboarding_scaffold(&target).unwrap();
-        assert!(target.join(".desktopdocs").join("library.db").exists(), "真库不能被清理");
         assert!(
-            target.join(".desktopdocs").join("cache").join("window-state.json").exists(),
+            target.join(".desktopdocs").join("library.db").exists(),
+            "真库不能被清理"
+        );
+        assert!(
+            target
+                .join(".desktopdocs")
+                .join("cache")
+                .join("window-state.json")
+                .exists(),
             "真库旁边的窗口状态也不该动"
         );
 
@@ -448,7 +528,9 @@ mod git_local_tests {
         assert!(!looks_offline(
             "fatal: Authentication failed for 'https://github.com/a/b.git/'"
         ));
-        assert!(!looks_offline("fatal: repository 'https://github.com/a/b.git/' not found"));
+        assert!(!looks_offline(
+            "fatal: repository 'https://github.com/a/b.git/' not found"
+        ));
     }
 
     #[test]
@@ -456,7 +538,12 @@ mod git_local_tests {
         let root = scratch("offline");
         let remote = root.join("remote.git");
         let work = root.join("vault");
-        run(None, &["init", "--bare", remote.to_str().unwrap()], Duration::from_secs(60)).unwrap();
+        run(
+            None,
+            &["init", "--bare", remote.to_str().unwrap()],
+            Duration::from_secs(60),
+        )
+        .unwrap();
         clone(remote.to_str().unwrap(), &work).unwrap();
         // 127.0.0.1:1 一定拒绝连接：不用真的拔网线也能验证「离线就跳过」
         remote_set(&work, "http://127.0.0.1:1/vault.git").unwrap();

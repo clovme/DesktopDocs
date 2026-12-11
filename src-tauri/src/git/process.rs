@@ -172,7 +172,9 @@ pub(super) fn friendly(msg: &str) -> String {
         );
     }
     if low.contains("permission denied (publickey)") || low.contains("no such identity") {
-        return format!("SSH 密钥没配好（这台机器上没有对得上的 key）。换成 HTTPS 地址，或先把 key 加进 GitHub。\n{msg}");
+        return format!(
+            "SSH 密钥没配好（这台机器上没有对得上的 key）。换成 HTTPS 地址，或先把 key 加进 GitHub。\n{msg}"
+        );
     }
     if low.contains("could not resolve host")
         || low.contains("failed to connect")
@@ -188,4 +190,3 @@ pub(super) fn friendly(msg: &str) -> String {
 }
 
 /* ------------------------------- 环境探测 ------------------------------- */
-

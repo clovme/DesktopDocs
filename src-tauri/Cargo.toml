@@ -1,6 +1,6 @@
 [package]
 name = "DesktopDocs"
-version = "0.1.0"
+version = "0.2.0"
 description = "本地优先的 Markdown 笔记与文档库，SQLCipher 加密、Git 快照备份"
 authors = ["晴天雨露"]
 edition = "2024"

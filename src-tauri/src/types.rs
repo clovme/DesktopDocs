@@ -176,7 +176,9 @@ fn ext_list(items: &[&str]) -> Vec<String> {
 }
 
 fn default_preview_audio_ext() -> Vec<String> {
-    ext_list(&["mp3", "wav", "m4a", "flac", "ogg", "aac", "opus", "aiff", "aif", "wma"])
+    ext_list(&[
+        "mp3", "wav", "m4a", "flac", "ogg", "aac", "opus", "aiff", "aif", "wma",
+    ])
 }
 
 fn default_tts_cache_mb() -> u32 {
@@ -184,11 +186,15 @@ fn default_tts_cache_mb() -> u32 {
 }
 
 fn default_preview_video_ext() -> Vec<String> {
-    ext_list(&["mp4", "mov", "webm", "mkv", "avi", "wmv", "flv", "m4v", "mpg", "mpeg", "3gp", "ogv"])
+    ext_list(&[
+        "mp4", "mov", "webm", "mkv", "avi", "wmv", "flv", "m4v", "mpg", "mpeg", "3gp", "ogv",
+    ])
 }
 
 fn default_preview_text_ext() -> Vec<String> {
-    ext_list(&["txt", "md", "markdown", "log", "csv", "tsv", "srt", "vtt", "nfo", "text"])
+    ext_list(&[
+        "txt", "md", "markdown", "log", "csv", "tsv", "srt", "vtt", "nfo", "text",
+    ])
 }
 
 /// 预览内存上限默认 96MB：超过后改为落盘预览，避免大视频把内存吃满
@@ -202,20 +208,105 @@ fn default_help_button() -> bool {
 
 fn default_preview_code_ext() -> Vec<String> {
     ext_list(&[
-        "css", "scss", "sass", "less", "styl", "stylus",
-        "js", "jsx", "mjs", "cjs", "tsx", "cts",
-        "vue", "svelte", "astro",
-        "json", "json5", "jsonc", "jsonl",
-        "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties",
-        "xml", "xsl", "xslt", "plist",
-        "sql", "graphql", "gql", "prisma", "proto",
-        "sh", "bash", "zsh", "fish", "ksh", "nsh", "ps1", "psm1", "bat", "cmd",
-        "py", "pyw", "rb", "go", "rs", "java", "kt", "kts",
-        "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "php", "swift", "dart",
-        "lua", "r", "rmd", "scala", "groovy", "gradle", "pl", "pm",
-        "ex", "exs", "erl", "hrl", "hs", "lhs", "clj", "cljs", "cljc", "edn",
-        "fs", "fsi", "fsx", "vb", "zig", "nim", "cr", "v", "sol", "move",
-        "asm", "s", "mk", "cmake", "tf", "hcl",
+        "css",
+        "scss",
+        "sass",
+        "less",
+        "styl",
+        "stylus",
+        "js",
+        "jsx",
+        "mjs",
+        "cjs",
+        "tsx",
+        "cts",
+        "vue",
+        "svelte",
+        "astro",
+        "json",
+        "json5",
+        "jsonc",
+        "jsonl",
+        "yaml",
+        "yml",
+        "toml",
+        "ini",
+        "conf",
+        "cfg",
+        "env",
+        "properties",
+        "xml",
+        "xsl",
+        "xslt",
+        "plist",
+        "sql",
+        "graphql",
+        "gql",
+        "prisma",
+        "proto",
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "ksh",
+        "nsh",
+        "ps1",
+        "psm1",
+        "bat",
+        "cmd",
+        "py",
+        "pyw",
+        "rb",
+        "go",
+        "rs",
+        "java",
+        "kt",
+        "kts",
+        "c",
+        "h",
+        "cc",
+        "cpp",
+        "cxx",
+        "hpp",
+        "hh",
+        "cs",
+        "php",
+        "swift",
+        "dart",
+        "lua",
+        "r",
+        "rmd",
+        "scala",
+        "groovy",
+        "gradle",
+        "pl",
+        "pm",
+        "ex",
+        "exs",
+        "erl",
+        "hrl",
+        "hs",
+        "lhs",
+        "clj",
+        "cljs",
+        "cljc",
+        "edn",
+        "fs",
+        "fsi",
+        "fsx",
+        "vb",
+        "zig",
+        "nim",
+        "cr",
+        "v",
+        "sol",
+        "move",
+        "asm",
+        "s",
+        "mk",
+        "cmake",
+        "tf",
+        "hcl",
         "nginx",
     ])
 }
