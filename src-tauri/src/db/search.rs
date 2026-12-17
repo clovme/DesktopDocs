@@ -365,6 +365,13 @@ impl Library {
                 &body_owned
             }
         };
+        // 脑图文档的正文是节点树 JSON：只索引标题和标签，
+        // 别把 id、括号、引号喂给分词器，搜索摘要也会难看
+        let fts_body = if path.to_lowercase().ends_with(".mindmap") {
+            ""
+        } else {
+            body
+        };
         let hash = content_hash(body);
         if hash != stored_hash {
             let _ = self.conn.execute(
@@ -373,7 +380,7 @@ impl Library {
             );
         }
         let fingerprint = search_fingerprint(&id, &title, &folder, &tags, &hash);
-        self.fts_write(&id, &fingerprint, &title, &folder, &tags, body)
+        self.fts_write(&id, &fingerprint, &title, &folder, &tags, fts_body)
     }
 
     pub(super) fn remove_index_doc(&self, doc_id: &str) -> Result<(), String> {

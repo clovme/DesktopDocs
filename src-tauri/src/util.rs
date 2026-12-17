@@ -269,6 +269,11 @@ pub(crate) fn is_markdown(name: &str) -> bool {
     lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
+/// 脑图文档：正文是节点树的 JSON，不是 Markdown，别混进 .md 里
+pub(crate) fn is_mindmap(name: &str) -> bool {
+    name.to_lowercase().ends_with(".mindmap")
+}
+
 /// 解析单段 HTTP Range，返回闭区间 [start, end]。
 /// 只支持最常见的 bytes=start-end / start- / -suffix；多段 Range 不处理。
 pub(crate) fn parse_byte_range(raw: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {

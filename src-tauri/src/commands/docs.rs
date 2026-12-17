@@ -6,7 +6,7 @@ use tauri::{AppHandle, State};
 
 use crate::db;
 use crate::state::{AppState, SEARCH_INDEX_BUILDING, mark_refs_dirty};
-use crate::util::{is_markdown, vault_root, with_lib};
+use crate::util::{is_markdown, is_mindmap, vault_root, with_lib};
 
 #[tauri::command]
 pub(crate) fn read_doc(
@@ -119,6 +119,24 @@ pub(crate) fn write_text_file(path: String, content: String) -> Result<(), Strin
     std::fs::write(p, content).map_err(|e| e.to_string())
 }
 
+/// 写二进制文件：前端把画布导成 data URL（PNG 等）传过来，这里解码落盘。
+/// 只走用户自己在系统对话框里选好的路径，不接受别处调用。
+#[tauri::command]
+pub(crate) fn write_binary_file(path: String, data: String) -> Result<(), String> {
+    use base64::Engine as _;
+    let raw = data.rsplit(',').next().unwrap_or(&data);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw.trim())
+        .map_err(|e| format!("内容解码失败：{e}"))?;
+    let p = std::path::Path::new(&path);
+    if let Some(dir) = p.parent() {
+        if !dir.exists() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::write(p, bytes).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub(crate) fn create_doc(
     app: AppHandle,
@@ -126,7 +144,8 @@ pub(crate) fn create_doc(
     dir: String,
     name: String,
 ) -> Result<String, String> {
-    let name = if is_markdown(&name) {
+    // 脑图文档用 .mindmap 结尾，正文存 JSON，别被补成 .md
+    let name = if is_markdown(&name) || is_mindmap(&name) {
         name
     } else {
         format!("{name}.md")

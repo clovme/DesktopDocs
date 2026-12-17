@@ -15,6 +15,7 @@ import Icon from "./components/Icon.vue";
 import AttachmentsView from "./views/AttachmentsView.vue";
 import SettingsView from "./views/settings/SettingsView.vue";
 import * as api from "./lib/api";
+import { countMindNodes, isMindPath, parseMind } from "./lib/mindmap";
 import { openFind } from "./lib/find";
 import {
   app,
@@ -30,6 +31,7 @@ import {
   lockNow,
   newDoc,
   openHelp,
+  openLocalMarkdown,
   openSettings,
   refreshAttachments,
   saveActive,
@@ -137,6 +139,13 @@ const words = computed(() => {
 });
 const lines = computed(() => (activeTab.value?.content ?? "").split("\n").length);
 
+/** 脑图文档：状态栏报主题数，别把 JSON 长度当字数吓人 */
+const isMindTab = computed(() => isMindPath(activeTab.value?.path ?? ""));
+const mindTopics = computed(() => {
+  if (!isMindTab.value) return 0;
+  return countMindNodes(parseMind(activeTab.value?.content ?? "", "").root);
+});
+
 const transferTitle = computed(() => {
   const j = transferJob.value;
   if (!j) return "";
@@ -176,6 +185,8 @@ function onKey(e: KeyboardEvent) {
   }
   if (ctrl && !e.shiftKey && k === "o") {
     e.preventDefault();
+    // Ctrl+O 留给「打开桌面上的 .md」：另开临时窗口预览，不动当前文档
+    if (!app.locked && app.view !== "lock" && app.view !== "welcome") void openLocalMarkdown();
     return;
   }
   // 锁屏 / 空闲自动锁定 / 首次引导：上面该挡的照挡，但应用自己的快捷键一律不响应。
@@ -345,10 +356,11 @@ onBeforeUnmount(() => {
 
     <div class="statusbar">
       <template v-if="app.view === 'workspace' && activeTab">
-        <span>Markdown</span>
+        <span>{{ isMindTab ? "脑图" : "Markdown" }}</span>
         <span>UTF-8</span>
-        <span>{{ words.toLocaleString() }} 字</span>
-        <span>{{ lines }} 行</span>
+        <span v-if="isMindTab">{{ mindTopics.toLocaleString() }} 个主题</span>
+        <span v-else>{{ words.toLocaleString() }} 字</span>
+        <span v-if="!isMindTab">{{ lines }} 行</span>
         <span class="spacer"></span>
         <span class="ok-dot">{{ activeTab.dirty ? "有未保存改动" : "自动保存" }}</span>
         <span>{{ savedAt }}</span>

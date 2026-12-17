@@ -4,7 +4,12 @@ import { MilkdownProvider } from "@milkdown/vue";
 import MilkdownInner from "./MilkdownInner.vue";
 import { app } from "../lib/store";
 
-const { markdown, docPath } = defineProps<{ markdown: string; docPath: string }>();
+const { markdown, docPath, seed } = defineProps<{
+  markdown: string;
+  docPath: string;
+  /** 换个值就重建编辑器（重新从 markdown 解析）：外部文件「重读」用它 */
+  seed?: number;
+}>();
 const emit = defineEmits<{
   (e: "change", md: string): void;
   (e: "ready", editor: unknown): void;
@@ -21,7 +26,7 @@ function instanceKey() {
   ].join("");
   // 编辑器内部插件改动后 bump 一下版本号：热更新时强制重建实例，
   // 否则已经打开的文档还在跑旧插件（旧插件列表不会热替换）
-  return `${docPath}|${on}|e12`;
+  return `${docPath}|${on}|${seed ?? 0}|e12`;
 }
 
 function ready() {

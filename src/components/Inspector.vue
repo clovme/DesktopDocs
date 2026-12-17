@@ -19,6 +19,9 @@ const tab = ref<"outline" | "props" | "attach">("outline");
 
 const node = computed(() => (activeTab.value ? findNode(activeTab.value.path) : null));
 
+/** 脑图文档没有 Markdown 标题，大纲面板要换一句话，别让人以为文档坏了 */
+const isMind = computed(() => /\.mindmap$/i.test(activeTab.value?.path ?? ""));
+
 /** 接口分享三档：没开放 / 纯只读 / 可拷正文 / 可拷正文还能下文件 */
 const permNote = computed(() => {
   const n = node.value;
@@ -191,7 +194,9 @@ watch(
               {{ o.text }}
             </div>
           </div>
-          <div v-else class="outline-empty">这篇文档还没有标题。</div>
+          <div v-else class="outline-empty">
+            {{ isMind ? "脑图不按标题列大纲，结构直接在画布上看。" : "这篇文档还没有标题。" }}
+          </div>
         </div>
 
         <div class="ins-sec">

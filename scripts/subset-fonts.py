@@ -1,9 +1,9 @@
-# 把下载的完整字库裁成「常用中文 + 拉丁 + 标点」的子集，输出 woff2 到 src-tauri/fonts
+# 把下载的完整字库裁成「常用中文 + 拉丁 + 标点」的子集，输出 woff2 到 src-tauri/resources/fonts
 import os
 from fontTools import subset
 
 SRC = r"D:\develop\DesktopDocs\_fonts_tmp"
-OUT = r"D:\develop\DesktopDocs\src-tauri\fonts"
+OUT = r"D:\develop\DesktopDocs\src-tauri\resources\fonts"
 
 RANGES = [
     (0x0020, 0x007E),
@@ -65,3 +65,5 @@ for src, dst in FILES:
     subset.main(args)
     size = os.path.getsize(os.path.join(OUT, dst))
     print("%-28s %6.2f MB" % (dst, size / 1024 / 1024))
+
+

@@ -23,6 +23,9 @@ const emit = defineEmits<{
 }>();
 
 const isDir = computed(() => props.node.isDir);
+/** 脑图文档单独一个图标，混在 Markdown 里也能一眼认出来 */
+const isMind = computed(() => !props.node.isDir && /\.mindmap$/i.test(props.node.name));
+const displayName = computed(() => props.node.name.replace(/\.(md|markdown|mindmap)$/i, ""));
 const open = computed(() => props.openPaths.includes(props.node.path));
 const isSelected = computed(() => props.selected.includes(props.node.path));
 const isEmpty = computed(() => isDir.value && props.node.children.length === 0);
@@ -38,7 +41,7 @@ watch(
   async (on) => {
     if (!on) return;
     finished = false;
-    draft.value = props.node.name.replace(/\.md$/i, "");
+    draft.value = props.node.name.replace(/\.(md|markdown|mindmap)$/i, "");
     await nextTick();
     inputEl.value?.focus();
     inputEl.value?.select();
@@ -82,9 +85,9 @@ function openCtxMenu(ev: MouseEvent) {
       <Icon v-if="isDir" name="chev" class="chev" :style="{ opacity: isEmpty ? 0.25 : 1 }" />
       <span v-else style="width: 12px"></span>
       <Icon
-        :name="isDir ? 'folder' : 'file'"
+        :name="isDir ? 'folder' : isMind ? 'mindmap' : 'file'"
         size="sm"
-        :style="{ color: isDir ? 'var(--text-3)' : 'var(--brand)' }"
+        :style="{ color: isDir ? 'var(--text-3)' : isMind ? 'var(--brand)' : 'var(--brand)' }"
       />
       <input
         v-if="editing"
@@ -98,7 +101,7 @@ function openCtxMenu(ev: MouseEvent) {
         @keydown.esc.prevent="cancel"
         @blur="commit"
       />
-      <span v-else class="name">{{ node.name.replace(/\.md$/i, "") }}</span>
+      <span v-else class="name">{{ displayName }}</span>
       <Icon v-if="!isDir && node.starred" name="star" size="sm" class="star-mark" />
       <span v-if="isDir && node.children.length && !editing" class="count">{{ node.children.length }}</span>
       <button v-if="!editing" class="row-more" @click.stop="openCtxMenu($event)">

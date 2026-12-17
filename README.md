@@ -126,6 +126,8 @@ pnpm tauri:build       # 加密版打包 → 只出 nsis（tauri.conf.json 的 b
 - **后台运行 + 托盘**：点窗口右上角 × 默认不退出，收进系统托盘继续待命（加密配置里的 `closeToTray` 可关，关掉就是点 × 直接退出）；托盘图标左键单击在「显示 / 隐藏」之间切换，右键菜单是「显示主窗口 / 隐藏到托盘 / 退出 文档笔记」，真正退出只走托盘那一项
 - **全局显示 / 隐藏快捷键**：默认 `Ctrl+Shift+D`，在任何程序里按下都能把窗口唤到最前，再按一次收回托盘；设置 › 通用 ›「后台与快捷键」里点键位方框直接按键改（至少带一个修饰键，Esc 取消，被别的程序占用会提示换一个），也可一键清除
 - **截图（`Alt+A`）**：不用再登微信 / QQ，任何程序里按一下就能框选截图并标注，复制 / 存 PNG / 直接插进当前文档，详见下文「[截图](#截图alta)」
+- **打开桌面上的 Markdown**：双击 `.md`（装了文件关联的话）、拖到程序上，或主窗口 `Ctrl+O` / 命令面板选文件，都另开一个临时编辑窗口直接改，不动主窗口里正在写的文档，详见下文「[打开桌面上的 Markdown](#打开桌面上的-markdown临时编辑窗口)」
+- **脑图（`.mindmap`）**：独立文档类型，XMind 那样在画布上直接编辑主题树——`Tab` 加子主题、`Enter` 加同级、拖动换父级、8 色主题色、折叠、全部向右 / 中心左右分列、导出 PNG，同样走加密落盘，详见下文「[脑图](#脑图mindmap)」
 - 附件库：上传入库、缩略图（直接走 docimg）、插入到当前文档、复制引用、打开（导出到 cache）、删除（同时删掉磁盘文件）；支持「按文章 / 按文件」两种视图：按文章时以引用它的文档分组，跨文章共用的单独放「跨文章共享」，没人引用的放最后并压暗标「未引用」，可一键清理；按文件时保留图片 / PDF / 音视频 / 其他类型筛选。非图片附件的正文形式是 `[文件名](docimg://@id)`，编辑器渲染为附件卡片，PDF / DOCX / TXT / Markdown 可展开预览
 - **引用回收**：删文档（或整个文件夹）时，只被它引用的附件连文件一起删掉，还被别处用着的原样保留；正文 `.dd` 文件同样随文档一起删除，库与磁盘不会留下解不开的孤儿密文
 - **引用统计在后台线程算**：任何改正文 / 加删附件的操作只打一个「脏」标记，Rust 侧后台线程去扫全库重算「每个附件被几篇文档引用」，算完推给前端；附件库里零引用的会实时标成「未引用」，不用手动刷新，也不会卡住界面
@@ -145,11 +147,11 @@ pnpm tauri:build       # 加密版打包 → 只出 nsis（tauri.conf.json 的 b
 自带字体库不依赖用户系统里装了什么字体：
 
 - 界面默认字体是 `Microsoft YaHei UI`（Windows 8 及以上自带），选择里显示英文族名；字体不随安装包分发，没装时回落到思源黑体
-- 字体放在 `src-tauri/fonts/`（安装后位于可执行程序同级的 `fonts/`），`fonts.json` 列清单，Rust 的 `fonts_dir()` 先找 exe 同级、再回落 `src-tauri/fonts`、最后找资源目录
+- 字体源码在 `src-tauri/resources/fonts/`，装机后平铺到 `<安装目录>/fonts/`；`fonts.json` 列清单，Rust 的 `fonts_dir()` 找 exe 同级的 `fonts/`，开发时回落 `src-tauri/resources/fonts`
 - 前端通过 `appfont://` 协议（WebView 里是 `http://appfont.localhost/<file>`）按需取 woff2，注册成 `dd-<id>` 家族，界面与正文各自按设置里的 id 取用
 - 内置 11 族（含鸿蒙黑体、Ubuntu、雅黑/宋体/楷体本地引用等），随包字体共 **26 MB**；鸿蒙两个字重按「CJK 全块 + 拉丁 + 常用符号」子集化成 woff2（7.9 MB → 3.0 MB），缺字逐字回退系统字体
-- 打包字体均为 SIL OFL 1.1 授权（许可文本 `fonts/OFL.txt`）；雅黑/宋体/楷体不打包，只引用系统里已有的
-- 换字体不用改代码：丢文件进 `fonts/`，在 `fonts.json` 里加一条即可；重新子集化用 `scripts/subset-fonts.py`
+- 打包字体均为 SIL OFL 1.1 授权（许可文本 `src-tauri/resources/fonts/OFL.txt`）；雅黑/宋体/楷体不打包，只引用系统里已有的
+- 换字体不用改代码：丢文件进 `src-tauri/resources/fonts/`，在 `fonts.json` 里加一条即可；重新子集化用 `scripts/subset-fonts.py`
 
 ## 截图（`Alt+A`）
 
@@ -166,6 +168,35 @@ pnpm tauri:build       # 加密版打包 → 只出 nsis（tauri.conf.json 的 b
 
 细节、自测记录和已知限制见 [`docs/截图功能-实现与自测.md`](docs/截图功能-实现与自测.md)；插件怎么拆的、怎么搬到别的项目见 [`docs/截图插件-封装与接入.md`](docs/截图插件-封装与接入.md)。
 
+## 打开桌面上的 Markdown（临时编辑窗口）
+
+桌面上随便一个 `.md`，不用先导入文档库：双击它、拖到程序图标上，或者在主窗口按 `Ctrl+O` / 命令面板「打开桌面上的 Markdown」选文件——都会另开一个**独立的编辑窗口**，直接在窗口里改，存回桌面上那个文件，主窗口里正在写的文档不受影响，关掉就没了。
+
+- **不是主窗口的一个视图**：后端另建一个 `label = md-*` 的无边框窗口（`src-tauri/src/app/mdwin.rs`），前端按 `?mdwin=1` 挂载 `views/MdWindow.vue`，编辑器和主窗口同一套（Milkdown + `.paper .ProseMirror` 正文排版 + 主题变量 `lib/look.ts`），没有单独的预览态
+- **工具栏**：粗体 / 斜体 / 删除线 / 行内代码、段落 / 标题 1-3、无序 / 有序 / 任务 / 引用 / 代码块、链接 / 图片 / 表格 / 分割线；右边是保存键，有改动时亮成主色，并显示「保存 / 保存中… / 已保存」
+- **保存**：改完按 `Ctrl+S` 立即写，或者等自动保存（间隔跟设置 › 编辑器里的「自动保存」走）；关窗时如果还有没落盘的改动，先存再关，存失败就留着窗口不关，不会丢内容。写盘用 `write_atomic`（先 `.tmp` 再 rename），断电不会留半截文件
+- **插图**：工具栏的图片键选本地图，或直接往正文里粘贴——图片拷到 md 同目录的 `<文件名>.assets/` 下（重名自动加 `-1`），正文写相对路径 `./<文件名>.assets/xxx.png`，把 md 连同这个目录一起搬走图片也在
+- **相对路径图片能显示**：编辑器把 `![](./a/b.png)` 这类相对路径按 md 所在目录换成可读地址显示，但只改显示、不改文档
+- **链接**：外链走系统浏览器；正文里的相对 `.md` 链接**按住 `Ctrl` 点**就再开一个窗口（编辑态下普通点击不会拦浏览器默认跳转，所以故意要求带 `Ctrl`）；其他相对路径按 `Ctrl` 点会在资源管理器里定位
+- **快捷键**：`Ctrl+S` 保存、`Ctrl+O` 换一个文件、`Ctrl+R` 重新读取（放弃未保存改动前会先存一次）、`Ctrl+W` 关窗
+- **兜底**：文件超过 8MB 只读打开（不写回，避免截断内容覆盖原文）；打开后文件被删掉或改名，标题栏标「文件不在了」并锁成只读
+- **不打断主流程**：双击关联文件启动时主窗口不上屏（留在托盘），只有编辑窗口；同一个文件重复点只会把已有窗口抬到前面
+- 安装包注册了 `.md` / `.markdown` / `.mdown` / `.mkdn` / `.mdwn` 的文件关联（`tauri.conf.json` 的 `bundle.fileAssociations`），需要在安装（或重装）时写入注册表
+- **文件图标**：安装时把随包带的 `<安装目录>\assets\md-file.ico`（一张纸 + `M↓` 徽标，源文件 `design/md-file.svg`）挂到两处 `DefaultIcon` 上——安装器注册的关联类 `Markdown`，以及「打开方式」按 exe 建的 `Software\Classes\Applications\DesktopDocs.exe`。后者是必须的：用户在「打开方式 → 始终」里直接把文档笔记选成默认程序时，Windows 记进 `UserChoice` 的是 exe 那条键，图标也从它取。Windows 显示文件图标跟着**默认程序**走，所以只有文档笔记是 `.md` 的默认程序时才看得到这个图标；默认还留给别的编辑器时，看到的仍是那个编辑器的图标
+
+## 脑图（`.mindmap`）
+
+新建脑图不用先有正文：侧栏右键「新建脑图」、侧栏空白处右键、顶部新建菜单、命令面板都能建。它和普通文档一样进目录树、进标签页、进全文检索（只索引标题），正文同样走 `documents/<文件夹>/<id>.dd` 的 AES 加密通道。
+
+- **正文是一棵树，不是文本**：`.mindmap` 的明文形态是 `{v:1, layout:"right"|"both", root:{id,text,collapsed?,color?,children:[]}}`，节点带稳定 id；编辑器直接操作这棵树，没有 Markdown 中间层
+- **键盘**：`Tab` 加子主题、`Enter` 加同级、`F2` / 双击改名、`Delete` 删主题、方向键在层级里走、`Ctrl+Z` / `Ctrl+Shift+Z` 撤销重做
+- **拖动换父级**：按住主题拖到另一个主题上，落点会虚线高亮并在鼠标旁边提示「放到「X」下」；拖到自己的子主题上会红字提示并拒绝
+- **右键菜单**：节点上是编辑文字 / 加子主题 / 加同级 / 折叠展开 / 主题色 8 色 / 删除；画布空白处是加子主题·同级 / 折叠全部·展开全部 / 全部向右·中心左右分列 / 适应窗口 / 导出图片
+- **布局**：父节点对齐到第一个和最后一个子主题中心的连线中点，子主题按子树高度依次排开；「全部向右」是单侧展开，「中心左右分列」把一级主题平分到根的两侧（左侧节点的色条镜像贴向根）
+- **视口**：拖动空白处平移，滚轮上下 / `Shift`+滚轮左右，`Ctrl`+滚轮或工具条按钮缩放，`Ctrl+0` 适应窗口（上限 105%，不放大到虚）
+- **导出**：`导出图片` 直接出 2 倍图 PNG（白底、按整张图的实际边界裁切）
+- **自动保存**：和正文一致，改完 2 秒后落盘；误操作都能 `Ctrl+Z` 退回
+
 ## 快捷键
 
 | 快捷键 | 动作 |
@@ -176,6 +207,7 @@ pnpm tauri:build       # 加密版打包 → 只出 nsis（tauri.conf.json 的 b
 | `Ctrl+S` | 保存当前文档 |
 | `Ctrl+N` | 新建文档 |
 | `Ctrl+Shift+O` | 导入 Markdown 文件 |
+| `Ctrl+O` | 打开桌面上的 Markdown（新开临时编辑窗口） |
 | `Ctrl+Shift+C` | 复制当前文档全文到剪贴板 |
 | `Ctrl+Shift+A` | 附件库 |
 | `Ctrl+,` | 设置 |
@@ -229,12 +261,12 @@ git push origin refs/tags/snap-20261129-0812
 ```
 src/
   components/   TitleBar / SideBar / TreeItem / EditorPane / MilkdownEditor / MilkdownInner / Inspector / CommandPalette / ContextMenu
-  views/        LockView / WelcomeView / AttachmentsView / SettingsView
+  views/        LockView / WelcomeView / AttachmentsView / SettingsView / MdWindow（外部 md 的临时编辑窗口）
   lib/          types.ts / api.ts（Tauri + 浏览器双后端）/ store.ts / editor.ts（编辑器总线）/ clipboard.ts / images.ts（docimg 地址转换）/ fonts.ts（字体库与 appfont 地址）
   styles/       _tokens.scss / _mixins.scss / base.scss / app.scss / editor.scss / views.scss
-src-tauri/      lib.rs（命令层）/ db.rs（SQLite 元数据、加密落盘、导出）/ docfile.rs（NanoID、salt、AES-256-GCM、原子写）+ 单例 / 窗口状态 / 剪贴板 / docimg 与 appfont 协议 / 防默认行为 / 窗口阴影
-src-tauri/fonts/  内置字体库：fonts.json、woff2、OFL.txt
-src-tauri/capabilities/  default.json（主窗口，含 shot:allow-start）
+src-tauri/      lib.rs（命令层）/ db.rs（SQLite 元数据、加密落盘、导出）/ docfile.rs（NanoID、salt、AES-256-GCM、原子写）+ 单例 / 窗口状态 / 剪贴板 / docimg 与 appfont 协议 / 防默认行为 / 窗口阴影 / app/mdwin.rs（外部 md 编辑窗口）
+src-tauri/resources/  打包资源，装机后平铺到根目录：fonts/（内置字体库 fonts.json、woff2、OFL.txt）→ fonts/、assets/（文件关联图标 md-file.ico）→ assets/
+src-tauri/capabilities/  default.json（主窗口，含 shot:allow-start）、md-window.json（md-\* 编辑窗口）
 crates/tauri-plugin-shot/  原生 Rust 截图插件：内存抓屏、Win32 覆盖窗、九种标注、剪贴板、保存与插入暂存
 scripts/        subset-fonts.py（字体子集化，GBK 全字转 woff2）
 docs/           截图功能-实现与自测.md（任务 / 自测记录 / 已知限制）、截图插件-封装与接入.md（插件设计 / 搬迁步骤）

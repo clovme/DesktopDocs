@@ -1,0 +1,549 @@
+// ==========================================================================
+// 脑图编辑器（独立脑图文档）
+//
+// 画布 = 点阵底 + 可平移缩放的世界容器；节点是绝对定位的 div，
+// 连线是一条单独的 svg。尺寸全部由 lib/mindmap.ts 算好，这里只管长相。
+// ==========================================================================
+@use "mixins" as m;
+
+.mind-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--win);
+}
+
+/* ------------------------------- 工具条 ------------------------------- */
+
+.mind-bar {
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px 0 14px;
+  @include m.hairline(bottom);
+  background: var(--win);
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mb-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+    padding-right: 2px;
+    color: var(--text-2);
+
+    svg {
+      width: 15px;
+      height: 15px;
+      color: var(--brand);
+    }
+
+    span {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      letter-spacing: 0.2px;
+    }
+
+    i {
+      font-style: normal;
+      font-size: 11.5px;
+      color: var(--text-3);
+      padding-left: 7px;
+      border-left: 1px solid var(--line);
+    }
+  }
+
+  .mb-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--line);
+    margin: 0 6px;
+    flex: none;
+  }
+
+  .mb-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 9px;
+    flex: none;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+
+    svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    &:hover {
+      background: var(--panel-2);
+      color: var(--text);
+    }
+
+    &.danger:hover {
+      color: var(--danger);
+    }
+  }
+
+  .mb-icon {
+    width: 26px;
+    height: 26px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+
+    svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    &:hover {
+      background: var(--panel-2);
+      color: var(--text);
+    }
+  }
+
+  .mb-seg {
+    display: flex;
+    flex: none;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    gap: 2px;
+
+    button {
+      height: 22px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-3);
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+
+      &:hover {
+        color: var(--text-2);
+      }
+
+      &.on {
+        background: var(--win);
+        color: var(--brand);
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(24, 20, 44, 0.12);
+      }
+    }
+  }
+
+  .mb-colors {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    padding: 0 2px;
+
+    .mb-color {
+      width: 14px;
+      height: 14px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      cursor: pointer;
+      box-shadow: 0 0 0 1px rgba(20, 18, 40, 0.14) inset;
+      transition: transform 0.12s, box-shadow 0.12s;
+
+      &:hover {
+        transform: scale(1.15);
+      }
+
+      &.on {
+        box-shadow: 0 0 0 2px var(--win), 0 0 0 3.5px currentColor;
+      }
+    }
+  }
+
+  .mb-zoom {
+    min-width: 44px;
+    height: 24px;
+    padding: 0 4px;
+    flex: none;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-3);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--panel-2);
+      color: var(--text);
+    }
+  }
+
+  .spacer {
+    flex: 1;
+    min-width: 8px;
+  }
+}
+
+/* ------------------------------- 画布 ------------------------------- */
+
+.mind-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  outline: none;
+  cursor: default;
+  /* 把画布里那层 transform 合成层关在自己的层叠上下文里，
+     否则节点的绘制会跑到右键菜单上面去 */
+  isolation: isolate;
+  background-color: var(--win);
+  background-image: radial-gradient(circle, var(--line) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: 0 0;
+  touch-action: none;
+
+  &.panning {
+    cursor: grabbing;
+  }
+}
+
+.mind-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  /* 不要 will-change: transform —— 它会把画布提升成独立合成层，
+     压到 fixed 的右键菜单/弹窗上面去（菜单被节点盖住） */
+}
+
+.mind-links {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* ------------------------------- 节点 ------------------------------- */
+
+.mind-node {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 13px;
+  border-radius: 10px;
+  /* 节点色，由内联 --c 传进来 */
+  border: 1px solid var(--line-2);
+  background: var(--win);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 21px;
+  cursor: default;
+  user-select: none;
+  transition: box-shadow 0.12s, border-color 0.12s, background 0.12s;
+
+  /* 二级以后：左侧一根细色条，比整块上色干净 */
+  &::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 6px;
+    bottom: 6px;
+    width: 3px;
+    border-radius: 3px;
+    background: var(--c);
+    opacity: 0.85;
+  }
+
+  .mn-text {
+    flex: none;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+
+  &:hover {
+    border-color: var(--c);
+  }
+
+  /* 一级主题：整块上色，和中心节点区分开 */
+  &.lv1 {
+    border-color: transparent;
+    background: var(--c);
+    color: #fff;
+    font-weight: 600;
+    box-shadow: 0 6px 16px -12px rgba(24, 20, 44, 0.9);
+
+    &::before {
+      display: none;
+    }
+  }
+
+  /* 中心主题 */
+  &.root {
+    border-color: transparent;
+    border-radius: 12px;
+    background: linear-gradient(150deg, #7a6bf0, #5446d2);
+    color: #fff;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    box-shadow: 0 12px 26px -16px rgba(84, 70, 210, 0.95);
+
+    &::before {
+      display: none;
+    }
+  }
+
+  &.sel {
+    box-shadow: 0 0 0 2px var(--c);
+  }
+
+  &.root.sel,
+  &.lv1.sel {
+    box-shadow: 0 0 0 2px var(--win), 0 0 0 4px var(--c), 0 12px 26px -16px rgba(84, 70, 210, 0.95);
+  }
+
+  /* 拖拽时鼠标下面的落点 */
+  &.over {
+    outline: 2px dashed var(--c);
+    outline-offset: 3px;
+    background: color-mix(in srgb, var(--c) 8%, var(--win));
+  }
+
+  /* 正在被拖的节点：跟手、浮起来 */
+  &.dragging {
+    z-index: 6;
+    cursor: grabbing;
+    opacity: 0.9;
+    box-shadow: 0 16px 34px -14px rgba(24, 20, 44, 0.55);
+    transition: none;
+    pointer-events: none;
+  }
+
+  &.editing .mn-text {
+    opacity: 0;
+  }
+}
+
+/* 折叠开关：节点朝子主题那一侧的小圆点 */
+.mn-fold {
+  position: absolute;
+  right: -12px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border: 2px solid var(--win);
+  border-radius: 8px;
+  background: var(--c);
+  color: #fff;
+  font-size: 9.5px;
+  line-height: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  z-index: 2;
+  transition: transform 0.12s;
+
+  &:hover {
+    transform: translateY(-50%) scale(1.12);
+  }
+}
+
+/* 左右分布时，左侧节点的折叠点在左边 */
+.mind-node.left .mn-fold {
+  right: auto;
+  left: -12px;
+}
+
+/* 左侧节点整体镜像：色条朝根部（右侧），文字仍从左边读 */
+.mind-node.left {
+  padding-left: 13px;
+  padding-right: 16px;
+
+  &::before {
+    left: auto;
+    right: 0;
+  }
+}
+
+/* 行内编辑框：盖在节点上，跟着节点位置走 */
+.mn-input {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 7px 12px;
+  border: 2px solid var(--c);
+  border-radius: 10px;
+  background: var(--win);
+  color: var(--text);
+  font-family: inherit;
+  font-weight: 500;
+  line-height: 21px;
+  resize: none;
+  overflow: hidden;
+  outline: none;
+  box-shadow: 0 18px 36px -22px rgba(24, 20, 44, 0.65);
+}
+
+/* ------------------------------- 首次提示 ------------------------------- */
+
+.mind-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 30px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--win);
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+  text-align: center;
+
+  b {
+    font-size: 12.5px;
+    color: var(--text);
+  }
+
+  span {
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+
+  i {
+    font-style: normal;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
+  kbd {
+    padding: 1px 5px;
+    margin: 0 1px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-2);
+  }
+}
+
+/* ------------------------------- 拖拽落点提示 ------------------------------- */
+
+.mind-drag-tip {
+  position: absolute;
+  z-index: 12;
+  max-width: 220px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--text);
+  color: var(--win);
+  font-size: 11.5px;
+  line-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 8px 20px -10px rgba(20, 16, 44, 0.6);
+  pointer-events: none;
+
+  &.bad {
+    background: var(--danger);
+    color: #fff;
+  }
+}
+
+/* ------------------------------- 画布右键菜单 ------------------------------- */
+/* 外观复用 .ctx-menu，位置用 absolute 留在画布容器里：
+   fixed 要和画布那层 transform 抢绘制顺序，菜单会被节点盖住 */
+.ctx-menu.mn-menu {
+  position: absolute;
+  z-index: 95;
+  min-width: 228px;
+  /* 菜单必须挡住底下的节点文字：--win 在有背景图的皮肤下是半透明的，
+     所以再垫一层不透明的 --panel-2 打底 */
+  background-color: var(--panel-2);
+  background-image: linear-gradient(var(--win), var(--win));
+
+  .mn-colors {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px 6px;
+
+    .cap {
+      flex: none;
+      margin-right: 2px;
+      font-size: 11.5px;
+      color: var(--text-3);
+    }
+  }
+
+  .mn-dot {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    cursor: pointer;
+    /* 细环用阴影画，比 1px 边框在小尺寸下更干净 */
+    box-shadow: inset 0 0 0 1px rgba(20, 16, 40, 0.12);
+    transition: transform 0.12s, box-shadow 0.12s;
+
+    &:hover {
+      transform: scale(1.14);
+    }
+
+    &.on {
+      box-shadow: 0 0 0 2px var(--win), 0 0 0 3.5px var(--text-2);
+    }
+  }
+
+  .mi .ck {
+    flex: none;
+    margin-left: auto;
+    color: var(--brand);
+    opacity: 1;
+  }
+
+  /* 「当前」那种状态项，右边没有快捷键时勾号就靠右收尾 */
+  .mi.on em {
+    margin-left: auto;
+  }
+}

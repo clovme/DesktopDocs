@@ -115,3 +115,9 @@ export async function ensureWelcomeDoc(): Promise<string> {
   if (!isTauri) return "使用文档/使用文档.md";
   return invoke<string>("ensure_welcome_doc");
 }
+
+/** 把前端画好的二进制（data URL）写到用户选好的位置：脑图导出 PNG 用 */
+export async function writeBinaryFile(path: string, dataUrl: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("write_binary_file", { path, data: dataUrl });
+}

@@ -54,9 +54,20 @@ use util::{
 pub fn run() {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
-        // 单例：重复启动时聚焦已有窗口
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            show_main(app);
+        // 单例：重复启动时聚焦已有窗口；带 .md 参数（双击关联文件）就开预览窗口
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            match app::mdwin::path_from_args(&argv) {
+                Some(path) => {
+                    // 回调在主线程上，建窗口得换个线程发起（见 mdwin::open_md_window 的说明）
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = app::mdwin::open_at(&handle, &path) {
+                            eprintln!("打开 md 预览失败：{e}");
+                        }
+                    });
+                }
+                None => show_main(app),
+            }
         }))
         // 全局快捷键：按下就分派——截图那条去截图，其余切换主窗口
         .plugin(
@@ -261,6 +272,20 @@ pub fn run() {
                 ));
             }
 
+            // 双击 / 拖拽 .md 启动：只弹预览窗口，主窗口先不露头
+            // （主窗口留在托盘里，用快捷键或托盘照样能叫出来）
+            let startup_md = {
+                let args: Vec<String> = std::env::args().collect();
+                app::mdwin::path_from_args(&args)
+            };
+            let mut opened_preview = false;
+            if let Some(path) = startup_md {
+                match app::mdwin::open_at(app.handle(), &path) {
+                    Ok(()) => opened_preview = true,
+                    Err(e) => eprintln!("打开 md 窗口失败：{e}"),
+                }
+            }
+
             // 先恢复上次的位置和尺寸，再把窗口显示出来：
             // 窗口在配置里默认隐藏，避免“先看到居中的窗口、再跳去上次位置”。
             if let Some(win) = app.get_webview_window("main") {
@@ -308,8 +333,11 @@ pub fn run() {
                         let _ = win.center();
                     }
                 }
-                let _ = win.show();
-                let _ = win.set_focus();
+                // 这次是来开 md 预览的：主窗口先藏着，别抢焦点
+                if !opened_preview {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
             }
 
             // ---- 托盘：左键切换显示/隐藏，右键出菜单 ----
@@ -562,14 +590,24 @@ pub fn run() {
             Ok(())
         })
         // 关窗 = 收进托盘（设置里可改成真退出）；托盘「退出」走 app.exit，不经过这里
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                // 临时编辑窗口点了叉就真的关掉，别跟着主窗口一起收进托盘
+                if window.label() != "main" {
+                    return;
+                }
                 save_window_state(window.app_handle());
                 if read_settings(window.app_handle()).close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
+            tauri::WindowEvent::Destroyed => {
+                if window.label() != "main" {
+                    app::mdwin::forget(window.label());
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::settings::load_settings,
@@ -605,6 +643,7 @@ pub fn run() {
             commands::docs::rebuild_search_index,
             commands::docs::write_doc,
             commands::docs::write_text_file,
+            commands::docs::write_binary_file,
             commands::export::export_doc_html,
             commands::export::export_doc_pdf,
             commands::attachments::write_attachment_file,
@@ -665,6 +704,12 @@ pub fn run() {
             commands::vault::open_path,
             app::hotkeys::set_toggle_hotkey,
             app::hotkeys::set_shot_hotkey,
+            app::mdwin::open_md_window,
+            app::mdwin::read_md_window,
+            app::mdwin::save_md_window,
+            app::mdwin::save_md_image,
+            app::mdwin::import_md_images,
+            app::mdwin::reveal_md_file,
             app::window::set_tray_icon_visible,
             app::autostart::autostart_enabled,
             app::autostart::set_autostart

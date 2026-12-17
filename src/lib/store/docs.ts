@@ -1,6 +1,7 @@
 import * as api from "../api";
 import { copyText } from "../clipboard";
 import { toStoreMd } from "../images";
+import { MIND_EXT, isMindPath } from "../mindmap";
 import type { TreeNode } from "../types";
 import { app, activeTab, askConfirm, toast } from "./base";
 import { remapTreeSortIndex } from "./settings";
@@ -14,7 +15,8 @@ let draftTimer: number | undefined;
 
 export function titleOf(path: string) {
   const name = path.split("/").pop() ?? path;
-  return name.replace(/\.md$/i, "");
+  // 脑图文档也在这里剥后缀，标题栏、标签页、侧栏都共用
+  return name.replace(/\.(md|markdown|mindmap)$/i, "");
 }
 
 export function parentOf(path: string) {
@@ -187,6 +189,18 @@ export async function newDoc(folder = currentFolder()) {
   app.renaming = path;
 }
 
+/** 新建脑图：文件名带 .mindmap，打开后走 MindMap 视图 */
+export async function newMindDoc(folder = currentFolder()) {
+  const base = "未命名脑图";
+  let name = `${base}${MIND_EXT}`;
+  let i = 1;
+  while (findNode(folder ? `${folder}/${name}` : name)) name = `${base} ${++i}${MIND_EXT}`;
+  const path = await api.createDoc(folder, name);
+  await refreshTree();
+  await openDoc(path, true, "edit");
+  app.renaming = path;
+}
+
 export async function newFolder(folder = currentFolder()) {
   const base = "新建文件夹";
   let name = base;
@@ -284,7 +298,10 @@ export async function commitRename(path: string, raw: string) {
   const node = findNode(path);
   if (!node) return;
   const isDir = node.isDir;
-  const name = isDir || /\.(md|markdown)$/i.test(value) ? value : `${value}.md`;
+  // 改名只补回原后缀：脑图还是脑图，Markdown 还是 Markdown
+  const suffix = isDir ? "" : isMindPath(path) ? MIND_EXT : ".md";
+  const name =
+    isDir || /\.(md|markdown|mindmap)$/i.test(value) ? value : `${value}${suffix}`;
   if (name === node.name) return;
   try {
     const newPath = await api.renamePath(path, name);

@@ -17,6 +17,7 @@ import {
   move,
   newDoc,
   newFolder,
+  newMindDoc,
   openDoc,
   parentOf,
   rememberTree,
@@ -245,6 +246,11 @@ watch(
 function closeCtx() {
   ctx.node = null;
   rootMenu.value = false;
+}
+
+/** 脑图文档不做 Markdown / HTML / PDF 导出，菜单里直接不显示那几项 */
+function isMindName(name: string) {
+  return /\.mindmap$/i.test(name);
 }
 
 /* ---------- 空白处：清选中 + 顶层新建 ---------- */
@@ -1035,6 +1041,7 @@ function fmtSeen(t: number) {
       <div class="acts">
         <!-- 筛选视图（今日 / 星标 / 标签）下列表是扁平的，树相关的新建、展开、折叠都不适用，只留收起侧栏 -->
         <button v-if="!filtered" class="icon-btn" :title="`新建文档（${targetName}）`" @click="newDoc()"><Icon name="fileAdd" /></button>
+        <button v-if="!filtered" class="icon-btn" :title="`新建脑图（${targetName}）`" @click="newMindDoc()"><Icon name="mindmap" /></button>
         <button v-if="!filtered" class="icon-btn" :title="`新建文件夹（${targetName}）`" @click="newFolder()"><Icon name="folderAdd" /></button>
         <button v-if="!filtered" class="icon-btn" title="全部展开" @click="expandAll"><Icon name="expandAll" /></button>
         <button v-if="!filtered" class="icon-btn" title="全部折叠" @click="collapseAll"><Icon name="collapseAll" /></button>
@@ -1231,6 +1238,9 @@ function fmtSeen(t: number) {
       <button v-if="ctx.node.isDir" class="it" @click="newDoc(ctx.node!.path); closeCtx()">
         <Icon name="fileAdd" size="sm" />新建文档
       </button>
+      <button v-if="ctx.node.isDir" class="it" @click="newMindDoc(ctx.node!.path); closeCtx()">
+        <Icon name="mindmap" size="sm" />新建脑图
+      </button>
       <button v-if="ctx.node.isDir" class="it" @click="newFolder(ctx.node!.path); closeCtx()">
         <Icon name="folderAdd" size="sm" />新建文件夹
       </button>
@@ -1243,14 +1253,14 @@ function fmtSeen(t: number) {
       <button v-else class="it" @click="openDoc(ctx.node!.path); closeCtx()">
         <Icon name="file" size="sm" />打开
       </button>
-      <button v-if="!ctx.node.isDir" class="it" @click="exportDoc(ctx.node!.path); closeCtx()">
+      <button v-if="!ctx.node.isDir && !isMindName(ctx.node.name)" class="it" @click="exportDoc(ctx.node!.path); closeCtx()">
         <!-- TODO: Markdown 专属图标未到，先沿用 export，设计给了再换 -->
         <Icon name="export" size="sm" />导出 Markdown
       </button>
-      <button v-if="!ctx.node.isDir" class="it" @click="exportDocAsHtml(ctx.node!.path); closeCtx()">
+      <button v-if="!ctx.node.isDir && !isMindName(ctx.node.name)" class="it" @click="exportDocAsHtml(ctx.node!.path); closeCtx()">
         <Icon name="fileCode" />导出 HTML（图片内联）
       </button>
-      <button v-if="!ctx.node.isDir" class="it" @click="exportDocAsPdf(ctx.node!.path); closeCtx()">
+      <button v-if="!ctx.node.isDir && !isMindName(ctx.node.name)" class="it" @click="exportDocAsPdf(ctx.node!.path); closeCtx()">
         <Icon name="filePdf" />导出 PDF
       </button>
       <button v-if="!ctx.node.isDir && apiOn" class="it" @click="toggleDocApi(ctx.node!.path); closeCtx()">
@@ -1303,6 +1313,9 @@ function fmtSeen(t: number) {
         </button>
         <button class="it" @click="newDoc(''); rootMenu = false">
           <Icon name="fileAdd" size="sm" />新建文档
+        </button>
+        <button class="it" @click="newMindDoc(''); rootMenu = false">
+          <Icon name="mindmap" size="sm" />新建脑图
         </button>
         <button class="it" @click="importInto('')">
           <Icon name="inbox" size="sm" />导入 Markdown…

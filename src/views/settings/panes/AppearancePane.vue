@@ -223,7 +223,7 @@ onMounted(ensureFonts);
           </div>
           <div v-if="!fontLibrary.length" class="set-note warn-note">
             <Icon name="info" size="sm" />
-            没读到字体库：开发版请确认 src-tauri/fonts 存在，安装版请确认程序目录下有 fonts 文件夹。
+            没读到字体库：开发版请确认 src-tauri/resources/fonts 存在，安装版请确认程序目录下有 fonts 文件夹。
           </div>
         </div>
         <div class="set-note">

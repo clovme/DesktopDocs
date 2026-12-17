@@ -9,7 +9,9 @@ import {
   exportDocAsPdf,
   lockNow,
   newDoc,
+  newMindDoc,
   openDoc,
+  openLocalMarkdown,
   openSettings,
   toast,
   toggleTheme,
@@ -58,6 +60,8 @@ const docs = computed(() => flatten(app.tree));
 
 const actions = computed<Item[]>(() => [
   { id: "a-new", label: "新建文档", hint: "Ctrl N", icon: "plus", kind: "action", run: () => newDoc() },
+  { id: "a-mind", label: "新建脑图", hint: "独立脑图文档", icon: "mindmap", kind: "action", run: () => newMindDoc() },
+  { id: "a-md", label: "打开桌面上的 Markdown", hint: "Ctrl O · 新窗口编辑", icon: "fileAdd", kind: "action", run: () => openLocalMarkdown() },
   { id: "a-att", label: "打开附件库", hint: "Ctrl Shift A", icon: "clip", kind: "action", run: () => { app.view = "attachments"; } },
   { id: "a-set", label: "打开设置", hint: "Ctrl ,", icon: "settings", kind: "action", run: () => openSettings() },
   { id: "a-theme", label: "切换明暗主题", hint: "", icon: "moon", kind: "action", run: () => toggleTheme() },

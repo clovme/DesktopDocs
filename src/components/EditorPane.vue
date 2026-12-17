@@ -2,8 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import MilkdownEditor from "./MilkdownEditor.vue";
+import MindMap from "./MindMap.vue";
 import FindBar from "./FindBar.vue";
 import { findUi } from "../lib/find";
+import { isMindPath } from "../lib/mindmap";
 import {
   app,
   activeTab,
@@ -40,6 +42,15 @@ import * as api from "../lib/api";
 import { copyText } from "../lib/clipboard";
 
 const mode = computed(() => app.mode);
+
+/** 当前标签是不是脑图：脑图走 MindMap 视图，其余仍交给 Milkdown */
+const isMind = computed(() => isMindPath(activeTab.value?.path ?? ""));
+
+function onMindChange(text: string) {
+  const tab = activeTab.value;
+  if (!tab) return;
+  markDirty(tab.path, text);
+}
 
 /* ---------- 语音朗读 ---------- */
 const ttsBusy = ref(false);
@@ -1133,38 +1144,40 @@ onBeforeUnmount(() => {
         <div class="crumb">
           <template v-for="(c, i) in crumbs" :key="i">
             <span v-if="i" class="sep">/</span>
-            <b v-if="i === crumbs.length - 1">{{ c.replace(/\.md$/i, "") }}</b>
+            <b v-if="i === crumbs.length - 1">{{ c.replace(/\.(md|markdown|mindmap)$/i, "") }}</b>
             <span v-else>{{ c }}</span>
           </template>
         </div>
         <div class="spacer"></div>
 
-        <button class="chip-btn" title="导入 Markdown 文件（Ctrl+Shift+O）" @click="importDocs()">
-          <Icon name="inbox" size="sm" />导入
-        </button>
-        <button class="chip-btn" title="复制全文到剪贴板（Ctrl+Shift+C）" @click="copyDocText()">
-          <Icon name="copy" size="sm" />复制
-        </button>
-        <button
-          v-if="app.settings.ttsEnabled"
-          class="chip-btn tts-btn"
-          :class="{ on: reading }"
-          :title="reading ? '停止朗读' : '朗读当前文档'"
-          @click="toggleRead()"
-        >
-          <Icon :name="reading ? 'pause' : 'volume'" size="sm" />
-          {{ ttsBusy ? "生成中…" : reading ? "停止" : "朗读" }}
-        </button>
-        <span class="bar-sep"></span>
+        <template v-if="!isMind">
+          <button class="chip-btn" title="导入 Markdown 文件（Ctrl+Shift+O）" @click="importDocs()">
+            <Icon name="inbox" size="sm" />导入
+          </button>
+          <button class="chip-btn" title="复制全文到剪贴板（Ctrl+Shift+C）" @click="copyDocText()">
+            <Icon name="copy" size="sm" />复制
+          </button>
+          <button
+            v-if="app.settings.ttsEnabled"
+            class="chip-btn tts-btn"
+            :class="{ on: reading }"
+            :title="reading ? '停止朗读' : '朗读当前文档'"
+            @click="toggleRead()"
+          >
+            <Icon :name="reading ? 'pause' : 'volume'" size="sm" />
+            {{ ttsBusy ? "生成中…" : reading ? "停止" : "朗读" }}
+          </button>
+          <span class="bar-sep"></span>
 
-        <div class="seg">
-          <button :class="{ on: mode === 'edit' }" @click="setMode('edit')">
-            <Icon name="pen" size="sm" />编辑
-          </button>
-          <button :class="{ on: mode === 'read' }" @click="setMode('read')">
-            <Icon name="eye" size="sm" />阅读
-          </button>
-        </div>
+          <div class="seg">
+            <button :class="{ on: mode === 'edit' }" @click="setMode('edit')">
+              <Icon name="pen" size="sm" />编辑
+            </button>
+            <button :class="{ on: mode === 'read' }" @click="setMode('read')">
+              <Icon name="eye" size="sm" />阅读
+            </button>
+          </div>
+        </template>
 
         <span class="bar-sep"></span>
         <button class="icon-btn" title="附件库" @click="app.view = 'attachments'">
@@ -1176,7 +1189,7 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <div v-if="activeTab && mode === 'edit' && !srcOpen" class="fmt-wrap">
+    <div v-if="activeTab && mode === 'edit' && !srcOpen && !isMind" class="fmt-wrap">
       <div class="fmt-bar">
       <!-- ① 文字与行内格式 -->
       <div class="fmt-group">
@@ -1481,7 +1494,14 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div ref="scrollEl" class="editor-scroll">
+    <MindMap
+      v-if="activeTab && isMind"
+      :path="activeTab.path"
+      :content="activeTab.content"
+      @change="onMindChange"
+    />
+
+    <div v-else ref="scrollEl" class="editor-scroll">
       <div v-if="activeTab && mode === 'edit' && srcOpen" class="src-pane">
         <textarea
           v-model="srcDraft"

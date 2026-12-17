@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import { isTauri } from "../lib/api";
 import { APP_NAME } from "../lib/brand";
-import { app, activeTab, lockNow, revealVault, toggleTheme } from "../lib/store";
+import { app, activeTab, lockNow, openLocalMarkdown, revealVault, toggleTheme } from "../lib/store";
 
 const emit = defineEmits<{ (e: "search"): void; (e: "open-settings"): void; (e: "help"): void }>();
 
@@ -69,6 +69,10 @@ async function winCtl(action: "min" | "max" | "close") {
     <button v-if="backVisible" class="tb-back" @click="app.view = 'workspace'">
       <Icon name="arrowRight" size="sm" />
       <span>返回文档</span>
+    </button>
+
+    <button v-if="!locked && !firstRun" class="tb-vault tb-vault-only" @click="openLocalMarkdown()" title="打开桌面上的 Markdown · 新窗口编辑" aria-label="打开桌面上的 Markdown">
+      <Icon name="fileAdd" size="sm" />
     </button>
 
     <button
